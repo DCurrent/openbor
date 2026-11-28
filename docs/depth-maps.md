@@ -212,8 +212,8 @@ text command enables the frame drawmethod, as other `drawmethod` commands do.
 
 | Getter component | Result |
 | --- | --- |
-| `DM_DEPTH_SAMPLE_0` | Stored first endpoint, or `NULL()` when inheriting |
-| `DM_DEPTH_SAMPLE_65535` | Stored second endpoint, or `NULL()` when inheriting |
+| `DM_DEPTH_SAMPLE_MIN` | Stored adjustment for grayscale sample 0, or `NULL()` when inheriting |
+| `DM_DEPTH_SAMPLE_MAX` | Stored adjustment for grayscale sample 65535, or `NULL()` when inheriting |
 | `DM_DEPTH_INHERIT` | 1 when inheriting, 0 when overriding |
 
 ```c
@@ -221,7 +221,7 @@ int inherited = get_draw_method(NULL(), openborconstant("DM_DEPTH_RANGE"),
                                 openborconstant("DM_DEPTH_INHERIT"));
 ```
 
-The default getter component is `DM_DEPTH_SAMPLE_0`.
+The default getter component is `DM_DEPTH_SAMPLE_MIN`.
 
 ### Effective adjustment
 

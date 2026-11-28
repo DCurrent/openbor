@@ -96,9 +96,10 @@ typedef enum
 #define DM_CURVE_SCROLL_Y DRAWMETHOD_PROPERTY_CURVE_SCROLL_Y
 #define DM_CURVE_WRAP DRAWMETHOD_PROPERTY_CURVE_WRAP
 #define DM_DEPTH_RANGE DRAWMETHOD_PROPERTY_DEPTH_RANGE
-/* Getter components; setters always replace both endpoints atomically. */
-#define DM_DEPTH_SAMPLE_0 0
-#define DM_DEPTH_SAMPLE_65535 1
+/* Getter components select the minimum/maximum grayscale sample endpoints.
+ * Setters always replace both endpoints atomically. */
+#define DM_DEPTH_SAMPLE_MIN 0
+#define DM_DEPTH_SAMPLE_MAX 1
 #define DM_DEPTH_INHERIT 2
 #define DRAWMETHOD_CURVE_ARGUMENTS 11
 #define DM_COLOR_MATCH 0

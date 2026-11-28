@@ -596,8 +596,8 @@ static void color_script_constants(void)
         COLOR_CONSTANT(DC_CURVE_WRAP_REPEAT),
         COLOR_CONSTANT(DRAWMETHOD_PROPERTY_DEPTH_RANGE),
         COLOR_CONSTANT(DM_DEPTH_RANGE),
-        COLOR_CONSTANT(DM_DEPTH_SAMPLE_0),
-        COLOR_CONSTANT(DM_DEPTH_SAMPLE_65535),
+        COLOR_CONSTANT(DM_DEPTH_SAMPLE_MIN),
+        COLOR_CONSTANT(DM_DEPTH_SAMPLE_MAX),
         COLOR_CONSTANT(DM_DEPTH_INHERIT)
     };
 #undef COLOR_CONSTANT
@@ -1215,20 +1215,20 @@ static void depth_script_contract(enum color_script_api api)
     unsigned i;
     color_script_reset(api);
     depth_script_read(api, DM_DEPTH_INHERIT, 1);
-    depth_script_read(api, DM_DEPTH_SAMPLE_0, 1);
-    depth_script_read(api, DM_DEPTH_SAMPLE_65535, 1);
+    depth_script_read(api, DM_DEPTH_SAMPLE_MIN, 1);
+    depth_script_read(api, DM_DEPTH_SAMPLE_MAX, 1);
 
     depth_script_pair(api, -40.5, 80.25);
     assert(color_script_set(api, 4) == S_OK);
     depth_script_read(api, DM_DEPTH_INHERIT, 0);
-    assert(depth_script_read(api, DM_DEPTH_SAMPLE_0, 0) == -40.5);
-    assert(depth_script_read(api, DM_DEPTH_SAMPLE_65535, 0) == 80.25);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_MIN, 0) == -40.5);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_MAX, 0) == 80.25);
     for(i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
     {
         depth_script_pair(api, 10, invalid[i]);
         assert(FAILED(color_script_set(api, 4)));
-        assert(depth_script_read(api, DM_DEPTH_SAMPLE_0, 0) == -40.5);
-        assert(depth_script_read(api, DM_DEPTH_SAMPLE_65535, 0) == 80.25);
+        assert(depth_script_read(api, DM_DEPTH_SAMPLE_MIN, 0) == -40.5);
+        assert(depth_script_read(api, DM_DEPTH_SAMPLE_MAX, 0) == 80.25);
     }
     depth_script_pair(api, 10, 20);
     assert(FAILED(color_script_set(api, 3))); /* Partial pairs never publish. */
@@ -1241,16 +1241,16 @@ static void depth_script_contract(enum color_script_api api)
     depth_script_pair(api, 10, 20);
     color_script_integer(4, 30);
     assert(FAILED(color_script_set(api, 5)));
-    assert(depth_script_read(api, DM_DEPTH_SAMPLE_0, 0) == -40.5);
-    assert(depth_script_read(api, DM_DEPTH_SAMPLE_65535, 0) == 80.25);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_MIN, 0) == -40.5);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_MAX, 0) == 80.25);
 
     depth_script_pair(api, 60, -60); /* Reverse mapping remains valid. */
     assert(color_script_set(api, 4) == S_OK);
-    assert(depth_script_read(api, DM_DEPTH_SAMPLE_65535, 0) == -60);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_MAX, 0) == -60);
     depth_script_pair(api, 0, 0); /* Zero is an explicit pair, not inherit. */
     assert(color_script_set(api, 4) == S_OK);
     depth_script_read(api, DM_DEPTH_INHERIT, 0);
-    assert(depth_script_read(api, DM_DEPTH_SAMPLE_0, 0) == 0);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_MIN, 0) == 0);
     for(i = 0; i < 3; ++i)
     {
         depth_script_pair(api, -40, 80);
@@ -1260,7 +1260,7 @@ static void depth_script_contract(enum color_script_api api)
         else if(i == 2) color_script_pointer(2, NULL);
         assert(color_script_set(api, 3) == S_OK);
         depth_script_read(api, DM_DEPTH_INHERIT, 1);
-        depth_script_read(api, DM_DEPTH_SAMPLE_0, 1);
+        depth_script_read(api, DM_DEPTH_SAMPLE_MIN, 1);
     }
 }
 

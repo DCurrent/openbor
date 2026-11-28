@@ -48,12 +48,12 @@ int drawmethod_depth_property_get(const s_drawmethod *method,
                                  const ScriptVariant *const *values, int count,
                                  ScriptVariant *result)
 {
-    int component = DM_DEPTH_SAMPLE_0;
+    int component = DM_DEPTH_SAMPLE_MIN;
     if(!method || !result || count < 0 || count > 1) { return 0; }
     if(count)
     {
         if(!values || !values[0] || values[0]->vt != VT_INTEGER ||
-           values[0]->lVal < DM_DEPTH_SAMPLE_0 || values[0]->lVal > DM_DEPTH_INHERIT)
+           values[0]->lVal < DM_DEPTH_SAMPLE_MIN || values[0]->lVal > DM_DEPTH_INHERIT)
         {
             return 0;
         }
@@ -71,7 +71,7 @@ int drawmethod_depth_property_get(const s_drawmethod *method,
     else
     {
         ScriptVariant_ChangeType(result, VT_DECIMAL);
-        result->dblVal = component == DM_DEPTH_SAMPLE_0
+        result->dblVal = component == DM_DEPTH_SAMPLE_MIN
                       ? method->depth.adjust0 : method->depth.adjust65535;
     }
     return 1;
