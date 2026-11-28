@@ -286,6 +286,9 @@ HRESULT openbor_isarray(ScriptVariant** varlist, ScriptVariant** pretvar, int pa
 
 HRESULT openbor_allocscreen(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount);
 HRESULT openbor_clearscreen(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount);
+HRESULT openbor_begin_draw_depth(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount);
+HRESULT openbor_set_draw_depth(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount);
+HRESULT openbor_end_draw_depth(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount);
 HRESULT openbor_setdrawmethod(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount);
 HRESULT openbor_updateframe(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount);
 HRESULT openbor_executeanimation(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount);

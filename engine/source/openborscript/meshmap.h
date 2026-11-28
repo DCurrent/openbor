@@ -67,6 +67,11 @@ typedef enum e_meshmap_properties
     MESHMAP_PROPERTY_SURFACE_COLUMN,
     MESHMAP_PROPERTY_SURFACE_ROW,
     MESHMAP_PROPERTY_SURFACE_TRIANGLE,
+    /* DEPTH accepts a path and optional adjustment endpoints as one atomic
+     * replacement. Its endpoint getters describe the immutable companion. */
+    MESHMAP_PROPERTY_DEPTH,
+    MESHMAP_PROPERTY_DEPTH_ADJUST0,
+    MESHMAP_PROPERTY_DEPTH_ADJUST65535,
     MESHMAP_PROPERTY_END
 } e_meshmap_properties;
 

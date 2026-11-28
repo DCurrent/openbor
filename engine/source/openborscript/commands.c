@@ -730,6 +730,7 @@ List *createLevelCommandList(void)
     LIST_ADD(CMD_LEVEL_MESHMAP_BANK, "meshmap_bank");
     LIST_ADD(CMD_LEVEL_MESHMAP_BOUNDS, "meshmap_bounds");
     LIST_ADD(CMD_LEVEL_MESHMAP_CONFIG, "meshmap_config");
+    LIST_ADD(CMD_LEVEL_MESHMAP_DEPTH, "meshmap_depth");
     LIST_ADD(CMD_LEVEL_MESHMAP_GEOMETRY, "meshmap_geometry");
     LIST_ADD(CMD_LEVEL_MESHMAP_INDEX, "meshmap_index");
     LIST_ADD(CMD_LEVEL_MESHMAP_LAYER, "meshmap_layer");

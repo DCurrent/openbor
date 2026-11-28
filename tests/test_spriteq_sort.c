@@ -20,6 +20,36 @@
 #define PP_TEST 1 /* Keep standard assert/printf instead of engine log wrappers. */
 #include "../engine/source/gamelib/spriteq.c"
 
+const s_drawmethod plainmethod = {.scalex = 256, .scaley = 256};
+static int depth_begin_count, depth_end_count, depth_layer_count;
+static double pass_low[8], pass_high[8], drawn_layers[16];
+static const s_screen *external_depth_target;
+
+int gpu_depth_active(const s_screen *target)
+{
+    return external_depth_target && (!target || target == external_depth_target);
+}
+
+int gpu_depth_begin(s_screen *target, double low, double high)
+{
+    (void)target;
+    assert(depth_begin_count < 8);
+    pass_low[depth_begin_count] = low;
+    pass_high[depth_begin_count++] = high;
+    return 1;
+}
+void gpu_depth_set_layer(double z)
+{
+    assert(depth_layer_count < 16);
+    drawn_layers[depth_layer_count++] = z;
+}
+void gpu_depth_end(s_screen *target) { (void)target; ++depth_end_count; }
+void gpu_report_rejected_operation(const s_screen *target, gpu_operation operation)
+{
+    (void)target; (void)operation;
+    assert(!"unexpected native depth rejection");
+}
+
 static uint32_t random_state = UINT32_C(0x5A17B20C);
 static int drawn_ordinals[MAXQSPRITES];
 static int draw_count = 0;
@@ -261,12 +291,98 @@ static void test_draw_order_and_filters(void)
     spriteq_clear();
 }
 
+static void reset_depth_fixture(void)
+{
+    spriteq_unlock();
+    spriteq_clear();
+    depth_begin_count = depth_end_count = depth_layer_count = 0;
+    draw_count = 0;
+}
+
+static void test_depth_intervals_and_snapshots(void)
+{
+    s_depthmap depth = {.adjust0 = -20.0f, .adjust65535 = 20.0f};
+    s_sprite sprite = {.depth = &depth};
+    s_drawmethod method = plainmethod;
+    reset_depth_fixture();
+    spriteq_add_dot(0, 0, INT_MIN, 0, NULL);
+    spriteq_add_dot(1, 0, 100, 0, NULL);
+    spriteq_add_frame(2, 0, 110, &sprite, NULL, 0);
+    spriteq_add_dot(3, 0, INT_MAX, 0, NULL);
+    spriteq_draw(NULL, 0, INT_MIN, INT_MAX, 0, 0);
+    assert(depth_begin_count == 1 && depth_end_count == 1);
+    assert(pass_low[0] == 90.0 && pass_high[0] == 130.0);
+    assert(depth_layer_count == 2 && drawn_layers[0] == 100.0 && drawn_layers[1] == 110.0);
+
+    /* A later mask reaches behind both earlier base layers. Group detection
+     * must look ahead before allowing either early layer to bypass depth. */
+    reset_depth_fixture();
+    depth.adjust0 = -40.0f; depth.adjust65535 = 40.0f;
+    spriteq_add_dot(0, 0, 0, 0, NULL);
+    spriteq_add_dot(1, 0, 10, 0, NULL);
+    spriteq_add_frame(2, 0, 20, &sprite, NULL, 0);
+    spriteq_draw(NULL, 0, INT_MIN, INT_MAX, 0, 0);
+    assert(depth_begin_count == 1 && depth_end_count == 1 && depth_layer_count == 3);
+    assert(pass_low[0] == -20.0 && pass_high[0] == 60.0);
+
+    /* The complete signed16 range retains its width at a large drawing Z.
+     * CPU range setup uses double before the GPU receives relative values. */
+    reset_depth_fixture();
+    depth.adjust0 = DEPTHMAP_ADJUST0_DEFAULT;
+    depth.adjust65535 = DEPTHMAP_ADJUST65535_DEFAULT;
+    spriteq_add_frame(0, 0, 1500000000, &sprite, NULL, 0);
+    spriteq_add_dot(1, 0, 1500000001, 0, NULL);
+    spriteq_draw(NULL, 0, INT_MIN, INT_MAX, 0, 0);
+    assert(pass_high[0] - pass_low[0] == 65535.0);
+    assert(drawn_layers[1] - drawn_layers[0] == 1.0);
+
+    reset_depth_fixture();
+    method.config = DRAWMETHOD_CONFIG_ENABLED;
+    method.depth.override = 1;
+    method.depth.adjust0 = 12.0f; method.depth.adjust65535 = -8.0f;
+    spriteq_add_frame(0, 0, 100, &sprite, &method, 0);
+    method.depth.adjust0 = method.depth.adjust65535 = 0.0f;
+    spriteq_add_frame(1, 0, 200, &sprite, &method, 0);
+    method.depth.override = 0;
+    spriteq_draw(NULL, 0, INT_MIN, INT_MAX, 0, 0);
+    assert(depth_begin_count == 2 && depth_end_count == 2);
+    assert(pass_low[0] == 92.0 && pass_high[0] == 112.0);
+    assert(pass_low[1] == 200.0 && pass_high[1] == 200.0);
+    assert(queue[0].drawmethod.depth.override && queue[1].drawmethod.depth.override);
+
+    /* Range filtering excludes a mask, so it cannot activate or widen this
+     * independent playback pass. Old locked commands obey the same rule. */
+    depth_begin_count = depth_end_count = depth_layer_count = 0;
+    spriteq_draw(NULL, 0, 201, INT_MAX, 0, 0);
+    assert(depth_begin_count == 0);
+    spriteq_lock();
+    spriteq_add_dot(2, 0, 100, 0, NULL);
+    spriteq_draw(NULL, 1, INT_MIN, INT_MAX, 0, 0);
+    assert(depth_begin_count == 0);
+    reset_depth_fixture();
+
+    /* An explicit pass owns its target/range and survives queued replay. */
+    {
+        s_screen target = {.pixelformat = PIXEL_32};
+        external_depth_target = &target;
+        spriteq_add_frame(0, 0, 40, &sprite, NULL, 0);
+        spriteq_add_dot(1, 0, 41, 0, NULL);
+        spriteq_draw(&target, 0, INT_MIN, INT_MAX, 0, 0);
+        assert(depth_begin_count == 0 && depth_end_count == 0);
+        assert(depth_layer_count == 2 && drawn_layers[0] == 40.0 && drawn_layers[1] == 41.0);
+        assert(gpu_depth_active(&target));
+        external_depth_target = NULL;
+    }
+    reset_depth_fixture();
+}
+
 int main(void)
 {
     test_small_queues();
     test_large_queues();
     test_locked_queue();
     test_draw_order_and_filters();
+    test_depth_intervals_and_snapshots();
     puts("spriteq stable-sort tests passed");
     return 0;
 }

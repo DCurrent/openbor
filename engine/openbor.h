@@ -4529,6 +4529,19 @@ int loadfrontpanel(char *filename);
 void resourceCleanUp(void);
 void freesprites();
 s_sprite *loadsprite2(char *filename, int *width, int *height);
+s_sprite *loadsprite_with_companions(const char *filename, const char *alpha_filename,
+                                     const char *depth_filename, int bitmap_format,
+                                     char *error, size_t error_capacity);
+s_sprite *loadsprite_node(s_sprite_list *node);
+int loadsprite_cached(const char *filename, int offset_x, int offset_y,
+                       int bitmap_format, const char *alpha_filename,
+                       const char *depth_filename, char *error, size_t error_capacity);
+int loadframe_sprite(const ArgList *arguments, int offset_x, int offset_y,
+                      int bitmap_format, int *mask_index, int *sprite_index,
+                      char *error, size_t error_capacity);
+int loadframe_command(const char *command_line, int offset_x, int offset_y,
+                       int bitmap_format, int *mask_index, int *sprite_index,
+                       char *error, size_t error_capacity);
 int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat);
 void load_special_sprites();
 int load_special_sounds();

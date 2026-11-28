@@ -1,0 +1,543 @@
+/*
+ * Damon V. Caskey - 2026-11-28
+ * Exercise actual sprite/frame/script authoring with deterministic indexed
+ * artwork and real grayscale16 PNG companions. GPU stubs isolate resource
+ * ownership from rendering, which has its own image comparison suite.
+ */
+#include <assert.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <math.h>
+#include <png.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "scriptcommon.h"
+#include "depthmap.h"
+#include "drawmethod_depth.h"
+#include "gpu.h"
+
+#undef malloc
+#undef calloc
+#undef realloc
+
+int pixelformat = PIXEL_8;
+int pixelbytes[5] = {1, 1, 0, 0, 4};
+char packfile[MAX_FILENAME_LEN] = "";
+s_sprite_list *sprite_list;
+s_sprite_map *sprite_map;
+uint64_t sprites_loaded;
+int sprite_map_max_items;
+static unsigned bitmap_live, screen_releases;
+static s_screen *depth_target;
+static unsigned depth_begins, depth_sets, depth_ends;
+static double drawing_depth;
+
+void *__wrap_checkAlloc(void *pointer, size_t size, const char *function,
+                        const char *file, int line)
+{
+    (void)size; (void)function; (void)file; (void)line;
+    assert(pointer);
+    return pointer;
+}
+
+void borShutdown(int status, const char *format, ...)
+{
+    va_list values;
+    (void)status;
+    va_start(values, format);
+    vfprintf(stderr, format, values);
+    va_end(values);
+    abort();
+}
+
+void gpu_release_sprite(s_sprite *sprite) { (void)sprite; }
+void gpu_release_screen(s_screen *screen) { if(screen) ++screen_releases; }
+void gpu_mark_cpu_dirty(s_screen *screen) { (void)screen; }
+int gpu_clear_screen(s_screen *screen) { (void)screen; return 1; }
+void gpu_report_rejected_operation(const s_screen *screen, gpu_operation operation)
+{ (void)screen; (void)operation; assert(!"unexpected GPU rejection"); }
+int gpu_depth_active(const s_screen *screen)
+{ return depth_target && (!screen || depth_target == screen); }
+int gpu_depth_begin(s_screen *screen, double minimum, double maximum)
+{
+    assert(!depth_target && isfinite(minimum) && isfinite(maximum) && minimum < maximum);
+    depth_target = screen;
+    ++depth_begins;
+    return 1;
+}
+void gpu_depth_set_layer(double depth)
+{ assert(depth_target && isfinite(depth)); drawing_depth = depth; ++depth_sets; }
+void gpu_depth_end(s_screen *screen)
+{ assert(depth_target == screen); depth_target = NULL; ++depth_ends; }
+void Interpreter_Clear(Interpreter *interpreter)
+{ (void)interpreter; assert(!"unexpected interpreter disposal"); }
+void Interpreter_Reset(Interpreter *interpreter)
+{ (void)interpreter; assert(!"unexpected interpreter reset"); }
+HRESULT Interpreter_EvaluateCall(Interpreter *interpreter)
+{ (void)interpreter; assert(!"unexpected interpreter evaluation"); return E_FAIL; }
+void anigif_close(anigif_info *info) { (void)info; assert(!"unexpected GIF disposal"); }
+
+/* Sanitizer metadata retains the unused action/think pointer tables in
+ * openborscript.c. Resolve their callbacks without linking gameplay; invoking
+ * any of them would be a fixture failure, never a simulated engine action. */
+#define UNUSED_GAME_CALLBACK(name) \
+    void name(void) { assert(!"unexpected gameplay callback: " #name); }
+UNUSED_GAME_CALLBACK(common_think)
+UNUSED_GAME_CALLBACK(player_think)
+UNUSED_GAME_CALLBACK(steam_think)
+UNUSED_GAME_CALLBACK(steamer_think)
+UNUSED_GAME_CALLBACK(text_think)
+UNUSED_GAME_CALLBACK(trap_think)
+UNUSED_GAME_CALLBACK(bomb_explode)
+UNUSED_GAME_CALLBACK(common_animation_normal)
+UNUSED_GAME_CALLBACK(common_attack_proc)
+UNUSED_GAME_CALLBACK(common_block)
+UNUSED_GAME_CALLBACK(common_drop)
+UNUSED_GAME_CALLBACK(common_fall)
+UNUSED_GAME_CALLBACK(common_get)
+UNUSED_GAME_CALLBACK(common_grab)
+UNUSED_GAME_CALLBACK(common_grabattack)
+UNUSED_GAME_CALLBACK(common_grabbed)
+UNUSED_GAME_CALLBACK(common_jump)
+UNUSED_GAME_CALLBACK(common_land)
+UNUSED_GAME_CALLBACK(common_lie)
+UNUSED_GAME_CALLBACK(common_pain)
+UNUSED_GAME_CALLBACK(common_prejump)
+UNUSED_GAME_CALLBACK(common_rise)
+UNUSED_GAME_CALLBACK(common_spawn)
+UNUSED_GAME_CALLBACK(common_turn)
+UNUSED_GAME_CALLBACK(normal_prepare)
+UNUSED_GAME_CALLBACK(npc_recall)
+UNUSED_GAME_CALLBACK(player_blink)
+UNUSED_GAME_CALLBACK(suicide)
+#undef UNUSED_GAME_CALLBACK
+
+int openpackfile(const char *filename, const char *archive)
+{ (void)archive; return open(filename, O_RDONLY); }
+int readpackfile(int handle, void *buffer, int length)
+{ return (int)read(handle, buffer, (size_t)length); }
+int closepackfile(int handle) { return close(handle); }
+
+unsigned colour32(unsigned char red, unsigned char green, unsigned char blue)
+{
+#if REVERSE_COLOR
+    return ((unsigned)red << 16) | ((unsigned)green << 8) | blue;
+#else
+    return ((unsigned)blue << 16) | ((unsigned)green << 8) | red;
+#endif
+}
+
+/* Artwork has transparent borders; alpha intentionally has different borders. */
+s_bitmap *loadbitmap(char *filename, char *archive, int format)
+{
+    s_bitmap *bitmap;
+    int x, y, width = strcmp(filename, "wrong-alpha") == 0 ? 5 : 6;
+    (void)archive;
+    if(strcmp(filename, "missing") == 0) { return NULL; }
+    bitmap = allocbitmap(width, 4, format);
+    assert(bitmap);
+    memset(bitmap->data, 0, (size_t)width * 4);
+    if(strcmp(filename, "art") == 0)
+    {
+        for(y = 1; y <= 2; ++y)
+            for(x = 1; x <= 3; ++x) bitmap->data[y * width + x] = 1;
+    }
+    else
+    {
+        memset(bitmap->data, strcmp(filename, "alpha-b") == 0 ? 128 : 255,
+               (size_t)width * 4);
+        bitmap->data[width + 2] = 0;
+    }
+    ++bitmap_live;
+    return bitmap;
+}
+
+void __real_freebitmap(s_bitmap *bitmap);
+void __wrap_freebitmap(s_bitmap *bitmap)
+{
+    if(bitmap) { assert(bitmap_live); --bitmap_live; }
+    __real_freebitmap(bitmap);
+}
+
+/* The runner extracts these complete function bodies from production source. */
+#include "depth_authoring_loader.inc"
+
+static void write_depth(const char *path, unsigned width, unsigned height, unsigned seed)
+{
+    FILE *file = fopen(path, "wb");
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info = png_create_info_struct(png);
+    unsigned char *pixels = malloc((size_t)width * height * 2);
+    png_bytep *rows = malloc((size_t)height * sizeof(*rows));
+    unsigned i;
+    assert(file && png && info && pixels && rows && !setjmp(png_jmpbuf(png)));
+    for(i = 0; i < width * height; ++i)
+    {
+        unsigned value = i == 0 ? 0 : i == 1 ? 65535 : (32768 + seed + i) & 65535;
+        pixels[i * 2] = (unsigned char)(value >> 8);
+        pixels[i * 2 + 1] = (unsigned char)value;
+    }
+    for(i = 0; i < height; ++i) rows[i] = pixels + (size_t)i * width * 2;
+    png_init_io(png, file);
+    png_set_IHDR(png, info, width, height, 16, PNG_COLOR_TYPE_GRAY,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    png_write_info(png, info);
+    png_write_image(png, rows);
+    png_write_end(png, info);
+    png_destroy_write_struct(&png, &info);
+    fclose(file);
+    free(rows);
+    free(pixels);
+}
+
+static void check_companions(const s_sprite *sprite)
+{
+    assert(sprite && sprite->width == 3 && sprite->height == 2);
+    assert(sprite->offsetx == 1 && sprite->offsety == 1);
+    assert(sprite->canvas_width == 6 && sprite->canvas_height == 4);
+    assert(sprite->mask_owned && sprite->mask && sprite->mask->width == 3 &&
+           sprite->mask->height == 2);
+    assert((unsigned char)sprite_get_pixel(sprite->mask, 0, 0) == 255);
+    assert((unsigned char)sprite_get_pixel(sprite->mask, 1, 0) == 0);
+    assert(depthmap_matches_dimensions(sprite->depth, 6, 4));
+    assert(sprite->depth->adjust0 == -32768.0f && sprite->depth->adjust65535 == 32767.0f);
+}
+
+static void test_assets_and_cache(const char *depth_a, const char *depth_b, const char *odd)
+{
+    char error[512];
+    s_sprite *sprite = loadsprite_with_companions("art", "alpha", depth_a, PIXEL_8,
+                                                  error, sizeof(error));
+    int first, same, offset, other_alpha, other_depth;
+    uint64_t count;
+    check_companions(sprite);
+    freesprite(sprite);
+    assert(!bitmap_live);
+    assert(!loadsprite_with_companions("art", "missing", depth_a, PIXEL_8, error, sizeof(error)));
+    assert(!loadsprite_with_companions("art", "wrong-alpha", depth_a, PIXEL_8, error, sizeof(error)));
+    assert(!loadsprite_with_companions("art", "alpha", odd, PIXEL_8, error, sizeof(error)));
+    assert(!loadsprite_with_companions("art", "alpha", "missing", PIXEL_8, error, sizeof(error)));
+    assert(!bitmap_live);
+
+    first = loadsprite_cached("art", 0, 0, PIXEL_8, "alpha", depth_a, error, sizeof(error));
+    same = loadsprite_cached("art", 0, 0, PIXEL_8, "alpha", depth_a, error, sizeof(error));
+    offset = loadsprite_cached("art", 10, 5, PIXEL_8, "alpha", depth_a, error, sizeof(error));
+    other_alpha = loadsprite_cached("art", 0, 0, PIXEL_8, "alpha-b", depth_a, error, sizeof(error));
+    other_depth = loadsprite_cached("art", 0, 0, PIXEL_8, "alpha", depth_b, error, sizeof(error));
+    assert(first >= 0 && same == first && offset != first);
+    assert(sprite_map[first].node == sprite_map[offset].node);
+    assert(sprite_map[first].node != sprite_map[other_alpha].node);
+    assert(sprite_map[first].node != sprite_map[other_depth].node);
+    check_companions(sprite_map[first].node->sprite);
+    assert((unsigned char)sprite_get_pixel(sprite_map[other_alpha].node->sprite->mask, 0, 0) == 128);
+    count = sprites_loaded;
+    assert(loadsprite_cached("art", 0, 0, PIXEL_8, "alpha", "missing", error, sizeof(error)) < 0);
+    assert(sprites_loaded == count);
+    check_companions(sprite_map[first].node->sprite);
+    cachesprite(first, 0);
+    assert(!sprite_map[first].node->sprite && !sprite_map[offset].node->sprite);
+    assert(loadsprite_node(sprite_map[first].node));
+    check_companions(sprite_map[first].node->sprite);
+    assert(strcmp(sprite_map[first].node->depth_filename, depth_a) == 0);
+    assert(loadsprite_cached("art", 0, 0, PIXEL_8, "alpha", depth_a, error, sizeof(error)) == first);
+    assert(!bitmap_live);
+}
+
+static int frame_line(const char *text, int *pending, int *index, char *error)
+{
+    char input[1024], tokens[1024];
+    ArgList arguments;
+    strcpy(input, text);
+    assert(ParseArgs(&arguments, input, tokens));
+    assert(strcmp(arguments.args[0], "frame") == 0);
+    return loadframe_command(input, 0, 0, PIXEL_8, pending, index, error, 512);
+}
+
+static void test_frames(const char *depth)
+{
+    char line[1024], error[512];
+    int pending = -1, index = -1, previous;
+    snprintf(line, sizeof(line), "frame art alpha %s", depth);
+    assert(frame_line(line, &pending, &index, error));
+    check_companions(sprite_map[index].node->sprite);
+    snprintf(line, sizeof(line), "frame art none %s", depth);
+    assert(frame_line(line, &pending, &index, error));
+    assert(!sprite_map[index].node->sprite->mask && sprite_map[index].node->sprite->depth);
+    assert(frame_line("frame art", &pending, &index, error));
+    assert(!sprite_map[index].node->sprite->mask && !sprite_map[index].node->sprite->depth);
+    pending = loadsprite_cached("alpha", 0, 0, PIXEL_8, NULL, NULL, error, sizeof(error));
+    assert(pending >= 0 && frame_line("frame art", &pending, &index, error) && pending == -1);
+    assert(sprite_map[index].node->sprite->mask_owned);
+    pending = loadsprite_cached("alpha", 0, 0, PIXEL_8, NULL, NULL, error, sizeof(error));
+    assert(frame_line("frame art none", &pending, &index, error) && pending == -1);
+    assert(!sprite_map[index].node->sprite->mask);
+    previous = index;
+    assert(!frame_line("frame art none missing", &pending, &index, error) && index == previous);
+    assert(!frame_line("frame art none none extra", &pending, &index, error));
+    assert(!frame_line("frame none alpha", &pending, &index, error));
+    assert(frame_line("frame none none none", &pending, &index, error) && index == -1);
+    {
+        char long_alpha[480];
+        memset(long_alpha, 'x', sizeof(long_alpha) - 1);
+        long_alpha[sizeof(long_alpha) - 1] = 0;
+        snprintf(line, sizeof(line), "frame art %s %s", long_alpha, depth);
+        assert(strlen(line) > MAX_ARG_LEN);
+        assert(frame_line(line, &pending, &index, error));
+        assert(strcmp(sprite_map[index].node->alpha_filename, long_alpha) == 0);
+        check_companions(sprite_map[index].node->sprite);
+        strcat(line, " extra");
+        previous = index;
+        assert(!frame_line(line, &pending, &index, error) && index == previous);
+    }
+}
+
+static ScriptVariant arguments[4];
+static ScriptVariant *argument_ptrs[4];
+
+static void args_clear(void)
+{
+    unsigned i;
+    for(i = 0; i < 4; ++i)
+    {
+        ScriptVariant_Clear(&arguments[i]);
+        argument_ptrs[i] = &arguments[i];
+    }
+}
+static void arg_string(unsigned index, const char *value)
+{
+    ScriptVariant_ChangeType(&arguments[index], VT_STR);
+    arguments[index].strVal = StrCache_CreateNewFrom(value);
+}
+static void arg_integer(unsigned index, LONG value)
+{
+    ScriptVariant_ChangeType(&arguments[index], VT_INTEGER);
+    arguments[index].lVal = value;
+}
+static void arg_pointer(unsigned index, void *value)
+{
+    ScriptVariant_ChangeType(&arguments[index], VT_PTR);
+    arguments[index].ptrVal = value;
+}
+static void arg_decimal(unsigned index, double value)
+{
+    ScriptVariant_ChangeType(&arguments[index], VT_DECIMAL);
+    arguments[index].dblVal = value;
+}
+static void script_free(void *pointer)
+{
+    ScriptVariant result = {0}, *result_pointer = &result;
+    args_clear();
+    ScriptVariant_ChangeType(&arguments[0], VT_PTR);
+    arguments[0].ptrVal = pointer;
+    assert(system_free(argument_ptrs, &result_pointer, 1) == S_OK);
+}
+
+static void test_script_loads(const char *depth, const char *odd)
+{
+    ScriptVariant result = {0}, *result_pointer;
+    s_sprite *sprite;
+    s_screen *screen;
+    int count;
+    for(count = 1; count <= 3; ++count)
+    {
+        args_clear(); arg_string(0, "art");
+        if(count == 3) arg_string(2, depth);
+        result_pointer = &result;
+        assert(openbor_loadsprite(argument_ptrs, &result_pointer, count) == S_OK);
+        sprite = result.ptrVal;
+        assert(sprite && !sprite->mask && (!!sprite->depth == (count == 3)));
+        script_free(sprite);
+    }
+    args_clear(); arg_string(0, "art"); arg_string(1, "alpha"); arg_string(2, depth);
+    result_pointer = &result;
+    assert(openbor_loadsprite(argument_ptrs, &result_pointer, 3) == S_OK);
+    sprite = result.ptrVal;
+    check_companions(sprite);
+    script_free(sprite);
+
+    args_clear(); arg_string(0, "art"); arg_integer(1, 4);
+    result_pointer = &result;
+    assert(FAILED(openbor_loadsprite(argument_ptrs, &result_pointer, 2)) && !result_pointer);
+    args_clear(); arg_string(0, "art"); arg_string(1, "missing");
+    result_pointer = &result;
+    assert(FAILED(openbor_loadsprite(argument_ptrs, &result_pointer, 2)) && !result_pointer);
+    args_clear(); arg_string(0, "art"); arg_string(2, odd);
+    result_pointer = &result;
+    assert(FAILED(openbor_loadsprite(argument_ptrs, &result_pointer, 3)) && !result_pointer);
+    assert(!bitmap_live);
+
+    args_clear(); arg_integer(0, 5); arg_integer(1, 3); arg_string(2, odd);
+    result_pointer = &result;
+    assert(openbor_allocscreen(argument_ptrs, &result_pointer, 3) == S_OK);
+    screen = result.ptrVal;
+    assert(screen && screen->width == 5 && screen->height == 3 &&
+           depthmap_matches_dimensions(screen->depth, 5, 3));
+    script_free(screen);
+    args_clear(); arg_integer(0, 5); arg_integer(1, 3);
+    result_pointer = &result;
+    assert(openbor_allocscreen(argument_ptrs, &result_pointer, 3) == S_OK);
+    screen = result.ptrVal;
+    assert(screen && !screen->depth);
+    script_free(screen);
+    args_clear(); arg_integer(0, 5); arg_integer(1, 3); arg_string(2, depth);
+    result_pointer = &result;
+    assert(FAILED(openbor_allocscreen(argument_ptrs, &result_pointer, 3)) && !result_pointer);
+    args_clear(); arg_integer(0, 0); arg_integer(1, 3);
+    result_pointer = &result;
+    assert(FAILED(openbor_allocscreen(argument_ptrs, &result_pointer, 2)));
+    arg_integer(0, -1); result_pointer = &result;
+    assert(FAILED(openbor_allocscreen(argument_ptrs, &result_pointer, 2)));
+    arg_integer(0, INT_MIN); result_pointer = &result;
+    assert(FAILED(openbor_allocscreen(argument_ptrs, &result_pointer, 2)));
+    args_clear(); ScriptVariant_Clear(&result);
+}
+
+static void test_text_ranges(void)
+{
+    s_drawmethod method = {0}, before;
+    const char *pair[] = {"-40.5", "80.25"};
+    const char *inherit[] = {"InHeRiT"};
+    const char *invalid[] = {"10", "nan"};
+    assert(drawmethod_depth_range_parse(&method, pair, 2));
+    assert(method.depth.override && method.depth.adjust0 == -40.5f && method.depth.adjust65535 == 80.25f);
+    before = method;
+    assert(!drawmethod_depth_range_parse(&method, invalid, 2));
+    assert(!drawmethod_depth_range_parse(&method, pair, 1));
+    assert(memcmp(&method, &before, sizeof(method)) == 0);
+    assert(drawmethod_depth_range_parse(&method, inherit, 1) && !method.depth.override);
+}
+
+/* Golden RLE bytes cover long visible/transparent runs, row offsets, palette
+ * alignment and empty sprites. Sizing must match writing without an object. */
+static void test_sprite_encoding_layout(void)
+{
+    s_bitmap *bitmap = allocbitmap(520, 3, PIXEL_x8);
+    unsigned char expected[542], *cursor = expected, *palette;
+    unsigned mode, i;
+    size_t raw_size = offsetof(s_sprite, data) + 3 * sizeof(int) + sizeof(expected);
+    assert(bitmap);
+    ++bitmap_live;
+    memset(bitmap->data, 0, 520 * 3);
+    for(i = 0; i < 520; ++i) bitmap->data[i] = (unsigned char)(i % 253 + 1);
+    bitmap->data[1040 + 260] = 9;
+    bitmap->data[1040 + 261] = 8;
+    bitmap->data[1040 + 262] = 7;
+    palette = bitmap->palette;
+    for(i = 0; i < PAL_BYTES; ++i) palette[i] = (unsigned char)i;
+    *cursor++ = 0; *cursor++ = 255;
+    memcpy(cursor, bitmap->data, 255); cursor += 255;
+    *cursor++ = 0; *cursor++ = 255;
+    memcpy(cursor, bitmap->data + 255, 255); cursor += 255;
+    *cursor++ = 0; *cursor++ = 10;
+    memcpy(cursor, bitmap->data + 510, 10); cursor += 10;
+    *cursor++ = 255;
+    *cursor++ = 254; *cursor++ = 0; *cursor++ = 254; *cursor++ = 0; *cursor++ = 255;
+    *cursor++ = 254; *cursor++ = 0; *cursor++ = 6; *cursor++ = 3;
+    *cursor++ = 9; *cursor++ = 8; *cursor++ = 7;
+    *cursor++ = 254; *cursor++ = 0; *cursor++ = 255;
+    assert(cursor == expected + sizeof(expected));
+
+    for(mode = 0; mode < 2; ++mode)
+    {
+        size_t padding = mode ? (4 - raw_size % 4) % 4 : 0;
+        size_t size = raw_size + padding + (mode ? PAL_BYTES : 0) + ANYNUMBER;
+        s_sprite *sprite = calloc(1, size + 16);
+        bitmap->pixelformat = mode ? PIXEL_x8 : PIXEL_8;
+        bitmap->palette = mode ? palette : NULL;
+        assert(sprite && fakey_encodesprite(bitmap) == size);
+        memset((unsigned char *)sprite + size, 0xA5, 16);
+        assert(encodesprite(3, 4, bitmap, sprite) == size);
+        assert(sprite->data[0] == 12 && sprite->data[1] == 535 && sprite->data[2] == 536);
+        assert(memcmp(sprite->data + 3, expected, sizeof(expected)) == 0);
+        if(mode)
+        {
+            assert(sprite->palette == (unsigned char *)sprite + raw_size + padding);
+            assert((uintptr_t)sprite->palette % 4 == 0);
+            assert(memcmp(sprite->palette, palette, PAL_BYTES) == 0);
+        }
+        else { assert(!sprite->palette); }
+        for(i = 0; i < 16; ++i) assert(((unsigned char *)sprite)[size + i] == 0xA5);
+        freesprite(sprite);
+    }
+    bitmap->clipped_width = bitmap->clipped_height = 0;
+    assert(fakey_encodesprite(bitmap) == sizeof(s_sprite));
+    freebitmap(bitmap);
+}
+
+typedef HRESULT (*depth_script_function)(ScriptVariant **, ScriptVariant **, int);
+static void expect_depth_call(depth_script_function function, int count, int expected)
+{
+    ScriptVariant result = {0}, *result_pointer = &result;
+    HRESULT status = function(argument_ptrs, &result_pointer, count);
+    if(expected < 0) { assert(FAILED(status) && !result_pointer); }
+    else { assert(status == S_OK && result_pointer == &result && result.vt == VT_INTEGER && result.lVal == expected); }
+    ScriptVariant_Clear(&result);
+}
+
+static void test_explicit_depth_composition(void)
+{
+    s_screen screen = {.magic = screen_magic, .width = 5, .height = 3, .pixelformat = PIXEL_32};
+    s_screen other = screen;
+    args_clear(); arg_integer(0, 10);
+    expect_depth_call(openbor_set_draw_depth, 1, 0);
+    assert(!depth_sets);
+    args_clear(); arg_pointer(0, &screen); arg_integer(1, -100); arg_integer(2, 100);
+    expect_depth_call(openbor_begin_draw_depth, 3, 1);
+    expect_depth_call(openbor_begin_draw_depth, 3, 0);
+    assert(depth_begins == 1 && depth_target == &screen);
+    arg_decimal(1, NAN);
+    expect_depth_call(openbor_begin_draw_depth, 3, -1);
+    assert(depth_begins == 1 && depth_target == &screen);
+    args_clear(); arg_pointer(0, &other);
+    expect_depth_call(openbor_end_draw_depth, 1, 0);
+    assert(!depth_ends && depth_target == &screen);
+    args_clear(); arg_decimal(0, INFINITY);
+    expect_depth_call(openbor_set_draw_depth, 1, -1);
+    assert(!depth_sets);
+    arg_decimal(0, -10.25);
+    expect_depth_call(openbor_set_draw_depth, 1, 1);
+    assert(depth_sets == 1 && drawing_depth == -10.25);
+    args_clear(); arg_pointer(0, &screen);
+    expect_depth_call(openbor_end_draw_depth, 1, 1);
+    expect_depth_call(openbor_end_draw_depth, 1, 0);
+    assert(depth_ends == 1 && !depth_target);
+    screen.pixelformat = PIXEL_8;
+    arg_integer(1, -100); arg_integer(2, 100);
+    expect_depth_call(openbor_begin_draw_depth, 3, -1);
+    screen.pixelformat = PIXEL_32;
+    arg_integer(2, -100);
+    expect_depth_call(openbor_begin_draw_depth, 3, -1);
+    arg_pointer(0, NULL);
+    expect_depth_call(openbor_end_draw_depth, 1, -1);
+    args_clear(); arg_string(0, "10");
+    expect_depth_call(openbor_set_draw_depth, 1, -1);
+    assert(depth_begins == 1 && depth_sets == 1 && depth_ends == 1);
+    args_clear();
+}
+
+int main(int count, char **values)
+{
+    char depth_a[512], depth_b[512], odd[512];
+    assert(count == 2);
+    snprintf(depth_a, sizeof(depth_a), "%s/depth-a.png", values[1]);
+    snprintf(depth_b, sizeof(depth_b), "%s/depth-b.png", values[1]);
+    snprintf(odd, sizeof(odd), "%s/depth-odd.png", values[1]);
+    write_depth(depth_a, 6, 4, 0);
+    write_depth(depth_b, 6, 4, 500);
+    write_depth(odd, 5, 3, 0);
+    test_assets_and_cache(depth_a, depth_b, odd);
+    test_frames(depth_a);
+    test_script_loads(depth_a, odd);
+    test_text_ranges();
+    test_sprite_encoding_layout();
+    test_explicit_depth_composition();
+    freesprites();
+    assert(!sprite_list && !sprite_map && !sprites_loaded && !bitmap_live);
+    assert(screen_releases >= 10);
+    StrCache_Clear();
+    puts("Depth authoring checks passed: source-canvas alignment, optional masks, atomic failure, frame cache identity/reload, odd-width screens, ownership, paired text ranges and explicit composition lifecycle.");
+    return 0;
+}

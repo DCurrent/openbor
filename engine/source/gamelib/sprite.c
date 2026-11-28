@@ -10,6 +10,19 @@
 #include "types.h"
 #include "sprite.h"
 #include "gpu.h"
+#include "depthmap.h"
+#include <stddef.h>
+
+/* Retire native resources before freeing their identities. Model-cache and
+ * script owners both use this path; a borrowed legacy opacity mask is retained. */
+void freesprite(s_sprite *sprite)
+{
+    if(!sprite) return;
+    gpu_release_sprite(sprite);
+    if(sprite->mask_owned) freesprite(sprite->mask);
+    depthmap_release(sprite->depth);
+    free(sprite);
+}
 
 enum
 {
@@ -95,9 +108,10 @@ unsigned encodesprite(
 )
 {
     int x, x0, y, w, h, xoffset, origwidth;
-    unsigned char *data;
-    int *linetab;
+    unsigned char *data = (unsigned char *)dest;
+    int *linetab = NULL;
     unsigned char *src;
+    size_t data_size;
     int pb = PAL_BYTES, extrab;
 
     if(!bitmap || !pixel_format_indexed(bitmap->pixelformat))
@@ -111,6 +125,14 @@ unsigned encodesprite(
         /* Encoding can replace a previously uploaded sprite at this address. */
         gpu_release_sprite(dest);
         dest->magic = sprite_magic;
+        dest->depth = NULL;
+        dest->mask_owned = 0;
+        dest->canvas_width = bitmap->width;
+        dest->canvas_height = bitmap->height;
+        dest->offsetx = bitmap->clipped_x_offset;
+        dest->offsety = bitmap->clipped_y_offset;
+        dest->srcwidth = bitmap->clipped_width;
+        dest->srcheight = bitmap->clipped_height;
     }
 
     if(bitmap->clipped_width <= 0 || bitmap->clipped_height <= 0)
@@ -145,8 +167,10 @@ unsigned encodesprite(
         dest->pixelformat = bitmap->pixelformat;
         dest->mask = NULL;
     }
-    linetab = (int *)(dest->data);
-    data = (unsigned char *)(linetab + h);
+    /* Size queries have no destination object. Count bytes independently of
+     * pointers so the sizing and writing passes retain identical layout. */
+    data_size = offsetof(s_sprite, data) + (size_t)h * sizeof(*linetab);
+    if(dest) { linetab = dest->data; }
 
     src += bitmap->clipped_y_offset * origwidth;
     src += xoffset;
@@ -155,7 +179,7 @@ unsigned encodesprite(
     {
         if(dest)
         {
-            linetab[y] = ((size_t)data) - ((size_t)(linetab + y));
+            linetab[y] = data_size - offsetof(s_sprite, data) - (size_t)y * sizeof(*linetab);
         }
         x = 0;
         for(;;)
@@ -174,25 +198,25 @@ unsigned encodesprite(
             {
                 if(dest)
                 {
-                    *data = 0xFF;
+                    data[data_size] = 0xFF;
                 }
-                data++;
+                ++data_size;
                 break;
             }
             // encode clearcount
             if(dest)
             {
-                *data = x - x0;
+                data[data_size] = x - x0;
             }
-            data++;
+            ++data_size;
             // if we're still not visible, encode a null visible count and continue
             if(!src[x])
             {
                 if(dest)
                 {
-                    *data = 0;
+                    data[data_size] = 0;
                 }
-                data++;
+                ++data_size;
                 continue;
             }
             // search for the first invisible pixel
@@ -207,14 +231,10 @@ unsigned encodesprite(
             // encode viscount and visible pixels
             if(dest)
             {
-                *data++ = x - x0;
-                memcpy(data, src + x0, x - x0);
-                data += x - x0;
+                data[data_size] = x - x0;
+                memcpy(data + data_size + 1, src + x0, x - x0);
             }
-            else
-            {
-                data += 1 + (x - x0);
-            }
+            data_size += 1 + (x - x0);
         }
     }
 
@@ -224,10 +244,7 @@ unsigned encodesprite(
     }
     else
     {
-        extrab = ((size_t)data) - ((size_t)dest);
-        extrab %= 4;
-        extrab = 4 - extrab;
-        extrab %= 4;
+        extrab = (4 - data_size % 4) % 4;
     }
 
     //point palette to the last byte of the pixel data
@@ -235,7 +252,7 @@ unsigned encodesprite(
     {
         if(bitmap->palette) // if the bitmap contains palette, copy it
         {
-            dest->palette = ((unsigned char *)data) + extrab ;
+            dest->palette = data + data_size + extrab;
             memcpy(dest->palette, bitmap->palette, pb);
         }
         else
@@ -243,7 +260,7 @@ unsigned encodesprite(
             dest->palette = NULL;
         }
     }
-    return ((size_t)data) - ((size_t)dest) + extrab + pb + ANYNUMBER;
+    return data_size + extrab + pb + ANYNUMBER;
 }
 
 /////////////////////////////////////////////////////////////////////////////

@@ -189,10 +189,15 @@ static void meshmap_free_map(s_meshmap *map)
     {
         map->artwork_release(map->artwork);
     }
+    if(map->depth && map->depth_release)
+    {
+        map->depth_release(map->depth);
+    }
     free(map->samples);
     free(map->cells);
     free(map->geometry_path);
     free(map->artwork_path);
+    free(map->depth_path);
     free(map);
 }
 
@@ -655,6 +660,22 @@ int meshmap_set_artwork(s_meshmap *map, void *artwork, meshmap_art_release_fn re
     map->artwork_release = release;
     map->artwork_path = copy;
     map->revision++;
+    return 1;
+}
+
+int meshmap_set_depth(s_meshmap *map, void *depth, meshmap_art_release_fn release, const char *path)
+{
+    char *copy;
+    if(!map) return 0;
+    copy = meshmap_copy_path(path);
+    if(path && path[0] && !copy) return 0;
+    if(map->depth && map->depth != depth && map->depth_release)
+        map->depth_release(map->depth);
+    free(map->depth_path);
+    map->depth = depth;
+    map->depth_release = release;
+    map->depth_path = copy;
+    ++map->revision;
     return 1;
 }
 

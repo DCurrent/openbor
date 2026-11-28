@@ -63,6 +63,8 @@ typedef enum
     DRAWMETHOD_PROPERTY_CURVE_SCROLL_X,
     DRAWMETHOD_PROPERTY_CURVE_SCROLL_Y,
     DRAWMETHOD_PROPERTY_CURVE_WRAP,
+    /* Paired depth endpoints append without renumbering existing properties. */
+    DRAWMETHOD_PROPERTY_DEPTH_RANGE,
 	DRAWMETHOD_PROPERTY_END,
 } e_drawmethod_properties;
 
@@ -93,6 +95,11 @@ typedef enum
 #define DM_CURVE_SCROLL_X DRAWMETHOD_PROPERTY_CURVE_SCROLL_X
 #define DM_CURVE_SCROLL_Y DRAWMETHOD_PROPERTY_CURVE_SCROLL_Y
 #define DM_CURVE_WRAP DRAWMETHOD_PROPERTY_CURVE_WRAP
+#define DM_DEPTH_RANGE DRAWMETHOD_PROPERTY_DEPTH_RANGE
+/* Getter components; setters always replace both endpoints atomically. */
+#define DM_DEPTH_SAMPLE_0 0
+#define DM_DEPTH_SAMPLE_65535 1
+#define DM_DEPTH_INHERIT 2
 #define DRAWMETHOD_CURVE_ARGUMENTS 11
 #define DM_COLOR_MATCH 0
 #define DM_COLOR_SUBSTITUTE 1
@@ -114,6 +121,11 @@ int drawmethod_resample_property_set(s_drawmethod *method,
 int drawmethod_curve_property_set(s_drawmethod *method, int property,
                                  const ScriptVariant *const *values, int count);
 int drawmethod_curve_property_get(const s_drawmethod *method, int property,
+                                 ScriptVariant *result);
+int drawmethod_depth_property_set(s_drawmethod *method,
+                                 const ScriptVariant *const *values, int count);
+int drawmethod_depth_property_get(const s_drawmethod *method,
+                                 const ScriptVariant *const *values, int count,
                                  ScriptVariant *result);
 
 HRESULT openbor_allocate_palette(ScriptVariant** varlist, ScriptVariant** pretvar, const int paramCount);

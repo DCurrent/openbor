@@ -501,6 +501,7 @@ static s_screen *anigif_canvas(unsigned int width, unsigned int height)
     screen->height = (int)height;
     screen->pixelformat = PIXEL_32;
     screen->palette = NULL;
+    screen->depth = NULL;
     if(!gpu_clear_screen(screen))
     {
         gpu_log("ERROR: Animated GIF native canvas initialization failed; GIF stopped without a CPU retry.");

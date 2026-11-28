@@ -15,6 +15,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "screen.h"
+#include "depthmap.h"
 #include "video.h"
 #include "video_settings.h"
 #include "launcher_text.h"

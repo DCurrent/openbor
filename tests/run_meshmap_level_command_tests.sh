@@ -81,6 +81,7 @@ if not context:
 adapter_call = r'load_meshmap_command\(\s*&' + re.escape(context.group(1)) + r'\s*,\s*cmd\s*,\s*buf\s*\+\s*pos\s*,'
 if ('case CMD_LEVEL_MESHMAP_CONFIG:' not in dispatch
         or 'case CMD_LEVEL_MESHMAP_TEXTURE:' not in dispatch
+        or 'case CMD_LEVEL_MESHMAP_DEPTH:' not in dispatch
         or 'case CMD_LEVEL_MESHMAP_POSITION:' not in dispatch
         or 'case CMD_LEVEL_MESHMAP_SIDE:' not in dispatch
         or 'case CMD_LEVEL_MESHMAP_SUPPORT_GROUP:' not in dispatch
@@ -94,7 +95,7 @@ PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_meshmap_level_commands.c \
     engine/source/openborscript/meshmap.c engine/source/openborscript/commands.c \
-    engine/source/gamelib/meshmap.c engine/source/scriptlib/List.c engine/source/utils.c \
+    engine/source/gamelib/meshmap.c engine/source/gamelib/depthmap.c engine/source/scriptlib/List.c engine/source/utils.c \
     -Wl,--gc-sections -Wl,--wrap=checkAlloc "${test_link_flags[@]}" \
     -o "$test_build_dir/test_meshmap_level_commands"
 "$test_build_dir/test_meshmap_level_commands"

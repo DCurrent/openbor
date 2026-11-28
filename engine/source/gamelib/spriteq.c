@@ -17,6 +17,9 @@
 #include "globals.h"
 #include "engine_profile.h"
 #include "spriteq.h"
+#include "gpu.h"
+#include "depthmap.h"
+#include <float.h>
 
 // This should be enough for most games...
 // But bear in mind that text is also composed of sprites!
@@ -45,6 +48,7 @@ typedef struct
     int     params[SQ_MAX_PARAMS];
     int     type;
     spriteq_mesh_draw_fn mesh_draw;
+    spriteq_mesh_depth_fn mesh_depth;
 } qstruct;
 
 static qstruct queue[MAXQSPRITES];
@@ -54,6 +58,90 @@ static qstruct *sort_scratch[MAXQSPRITES];
 static int spritequeue_len = 0;
 static int spriteq_old_len = 0;
 static int spriteq_locked = 0;
+
+typedef struct spriteq_depth_entry
+{
+    qstruct *command;
+    double low, high, suffix_low;
+    int mapped;
+} spriteq_depth_entry;
+
+/* The queue is single-threaded and bounded. Reuse metadata, never pixels, to
+ * identify depth ranges before playback. Source resources are resolved at the
+ * same time as an ordinary queued draw, including replaced mesh companions. */
+static spriteq_depth_entry depth_entries[MAXQSPRITES];
+
+static int spriteq_prepare_depth(int newonly, int minz, int maxz)
+{
+    int i, count = 0;
+    double suffix_low = DBL_MAX;
+    for(i = 0; i < spritequeue_len; ++i)
+    {
+        qstruct *entry = order[i];
+        const s_depthmap *source = NULL;
+        spriteq_depth_entry *range;
+        double adjust0, adjust65535;
+        if((newonly && spriteq_locked && entry < queue + spriteq_old_len)
+           || entry->z < minz || entry->z > maxz) continue;
+        range = &depth_entries[count++];
+        range->command = entry;
+        range->low = range->high = (double)entry->z;
+        if(entry->type == SQT_SPRITE && entry->frame)
+            source = ((const s_sprite *)entry->frame)->depth;
+        else if(entry->type == SQT_SCREEN && entry->frame)
+            source = ((const s_screen *)entry->frame)->depth;
+        else if(entry->type == SQT_MESH && entry->mesh_depth)
+            source = entry->mesh_depth(entry->frame, (unsigned)entry->params[0]);
+        range->mapped = source != NULL;
+        if(!source) continue;
+        if((entry->drawmethod.config & DRAWMETHOD_CONFIG_ENABLED)
+           && entry->drawmethod.depth.override)
+        {
+            adjust0 = entry->drawmethod.depth.adjust0;
+            adjust65535 = entry->drawmethod.depth.adjust65535;
+        }
+        else
+        {
+            adjust0 = source->adjust0;
+            adjust65535 = source->adjust65535;
+        }
+        /* Include the unadjusted Z so independent groups retain the existing
+         * queue order, including ordered translucent draws and equal-Z ties. */
+        if(adjust0 < 0.0) range->low = entry->z + adjust0;
+        if(adjust65535 < 0.0 && entry->z + adjust65535 < range->low)
+            range->low = entry->z + adjust65535;
+        if(adjust0 > 0.0) range->high = entry->z + adjust0;
+        if(adjust65535 > 0.0 && entry->z + adjust65535 > range->high)
+            range->high = entry->z + adjust65535;
+    }
+    for(i = count - 1; i >= 0; --i)
+    {
+        if(depth_entries[i].low < suffix_low) suffix_low = depth_entries[i].low;
+        depth_entries[i].suffix_low = suffix_low;
+    }
+    return count;
+}
+
+/* A later mask can reach behind many earlier base layers. Suffix minima make
+ * a boundary safe only when EVERY following interval lies beyond this group.
+ * Separate HUD layers therefore do not consume the terrain's depth precision.
+ * Strict separation also keeps touching endpoints together for painter ties. */
+static int spriteq_depth_group(int first, int count, double *low, double *high,
+                               int *mapped)
+{
+    int last = first;
+    *low = depth_entries[first].low;
+    *high = depth_entries[first].high;
+    *mapped = depth_entries[first].mapped;
+    while(last + 1 < count && *high >= depth_entries[last + 1].suffix_low)
+    {
+        ++last;
+        if(depth_entries[last].low < *low) *low = depth_entries[last].low;
+        if(depth_entries[last].high > *high) *high = depth_entries[last].high;
+        *mapped |= depth_entries[last].mapped;
+    }
+    return last;
+}
 
 // Return the current sprite count.
 int spriteq_get_sprite_count()
@@ -89,6 +177,7 @@ void spriteq_add_frame(int x, int y, int z, s_sprite *frame, s_drawmethod *pdraw
     }
     else
     {
+        queue[spritequeue_len].drawmethod = plainmethod;
         queue[spritequeue_len].drawmethod.config &= ~DRAWMETHOD_CONFIG_ENABLED;
     }
     queue[spritequeue_len].params[0] = 0; // determin if the sprite's center should be readjusted;
@@ -99,11 +188,11 @@ void spriteq_add_frame(int x, int y, int z, s_sprite *frame, s_drawmethod *pdraw
 void spriteq_add_sprite(int x, int y, int z, int id, s_drawmethod *pdrawmethod, int sortid)
 {
     extern s_sprite_map *sprite_map;
-    s_sprite *loadsprite2(char * filename, int * width, int * height);
+    s_sprite *loadsprite_node(s_sprite_list *node);
     s_sprite *frame = sprite_map[id].node->sprite;
     if(frame == NULL)
     {
-        sprite_map[id].node->sprite = frame = loadsprite2(sprite_map[id].node->filename, NULL, NULL);
+        frame = loadsprite_node(sprite_map[id].node);
     }
     if(spritequeue_len >= MAXQSPRITES)
     {
@@ -121,6 +210,7 @@ void spriteq_add_sprite(int x, int y, int z, int id, s_drawmethod *pdrawmethod, 
     }
     else
     {
+        queue[spritequeue_len].drawmethod = plainmethod;
         queue[spritequeue_len].drawmethod.config &= ~DRAWMETHOD_CONFIG_ENABLED;
     }
     queue[spritequeue_len].params[0] = 1; // determin if the sprite's center should be readjusted;
@@ -152,6 +242,7 @@ void spriteq_add_screen(int x, int y, int z, s_screen *ps, s_drawmethod *pdrawme
     }
     else
     {
+        queue[spritequeue_len].drawmethod = plainmethod;
         queue[spritequeue_len].drawmethod.config &= ~DRAWMETHOD_CONFIG_ENABLED;
     }
     order[spritequeue_len] = &queue[spritequeue_len];
@@ -160,6 +251,13 @@ void spriteq_add_screen(int x, int y, int z, s_screen *ps, s_drawmethod *pdrawme
 
 void spriteq_add_mesh(void *owner, unsigned id, int x, int y, int z,
                      const s_drawmethod *method, spriteq_mesh_draw_fn draw)
+{
+    spriteq_add_mesh_depth(owner, id, x, y, z, method, draw, NULL);
+}
+
+void spriteq_add_mesh_depth(void *owner, unsigned id, int x, int y, int z,
+                           const s_drawmethod *method, spriteq_mesh_draw_fn draw,
+                           spriteq_mesh_depth_fn depth)
 {
     qstruct *entry;
     if(!owner || !draw || spritequeue_len >= MAXQSPRITES) return;
@@ -173,6 +271,7 @@ void spriteq_add_mesh(void *owner, unsigned id, int x, int y, int z,
     entry->frame = owner;
     entry->drawmethod = method ? *method : plainmethod;
     entry->mesh_draw = draw;
+    entry->mesh_depth = depth;
     order[spritequeue_len++] = entry;
 }
 
@@ -195,6 +294,7 @@ void spriteq_add_dot(int sx, int sy, int z, int colour, s_drawmethod *pdrawmetho
     }
     else
     {
+        queue[spritequeue_len].drawmethod = plainmethod;
         queue[spritequeue_len].drawmethod.config &= ~DRAWMETHOD_CONFIG_ENABLED;
     }
     order[spritequeue_len] = &queue[spritequeue_len];
@@ -222,6 +322,7 @@ void spriteq_add_line(int sx, int sy, int ex, int ey, int z, int colour, s_drawm
     }
     else
     {
+        queue[spritequeue_len].drawmethod = plainmethod;
         queue[spritequeue_len].drawmethod.config &= ~DRAWMETHOD_CONFIG_ENABLED;
     }
     order[spritequeue_len] = &queue[spritequeue_len];
@@ -249,6 +350,7 @@ void spriteq_add_box(int x, int y, int width, int height, int z, int colour, s_d
     }
     else
     {
+        queue[spritequeue_len].drawmethod = plainmethod;
         queue[spritequeue_len].drawmethod.config &= ~DRAWMETHOD_CONFIG_ENABLED;
     }
     order[spritequeue_len] = &queue[spritequeue_len];
@@ -360,11 +462,22 @@ static void spriteq_sort()
 void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int dy)
 {
     int i, x, y;
+    int external_depth = gpu_depth_active(screen);
+    int count, group_last = -1, depth_active = external_depth, group_failed = 0;
     int accepted = 0;
     int main_target = engine_profile_is_main_target(screen);
-    ep_scope sort_scope = engine_profile_span_begin();
+    ep_scope sort_scope;
     ep_scope playback_scope;
     uint64_t gpu_scope;
+
+    /* An explicit composition pass can include queued sprites and direct mesh
+     * draws. Its owner supplies the shared range and controls clearing/end. */
+    if(gpu_depth_active(NULL) && !external_depth)
+    {
+        gpu_report_rejected_operation(screen, GPU_OPERATION_DEPTH);
+        return;
+    }
+    sort_scope = engine_profile_span_begin();
 
     /* Sorting sees the complete queue even when this draw accepts only a layer
      * range or the unlocked suffix. Record both the examined and accepted sizes. */
@@ -378,48 +491,59 @@ void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int
     gpu_scope = engine_profile_gpu_begin(main_target ? EP_GPU_MAIN_QUEUE : EP_GPU_CAPTURE);
     playback_scope = engine_profile_span_begin();
 
-    for(i = 0; i < spritequeue_len; i++)
+    count = spriteq_prepare_depth(newonly, minz, maxz);
+    for(i = 0; i < count; i++)
     {
-        if((newonly && spriteq_locked && order[i] < queue + spriteq_old_len) || order[i]->z < minz || order[i]->z > maxz)
+        qstruct *entry = depth_entries[i].command;
+        if(!external_depth && i > group_last)
         {
-            continue;
+            double low, high;
+            int mapped;
+            if(depth_active) gpu_depth_end(screen);
+            group_last = spriteq_depth_group(i, count, &low, &high, &mapped);
+            depth_active = mapped && gpu_depth_begin(screen, low, high);
+            group_failed = mapped && !depth_active;
+            if(group_failed) gpu_report_rejected_operation(screen, GPU_OPERATION_DEPTH);
         }
+        if(group_failed) continue;
+        if(depth_active) gpu_depth_set_layer((double)entry->z);
 
-        x = order[i]->x + dx;
-        y = order[i]->y + dy;
+        x = entry->x + dx;
+        y = entry->y + dy;
 
-        switch(order[i]->type)
+        switch(entry->type)
         {
         case SQT_SPRITE: // sprite
 
-            if(order[i]->params[0])// determin if the sprite's center should be readjusted;
+            if(entry->params[0])// determin if the sprite's center should be readjusted;
             {
-                ((s_sprite *)(order[i]->frame))->centerx = order[i]->params[1];
-                ((s_sprite *)(order[i]->frame))->centery = order[i]->params[2];
+                ((s_sprite *)(entry->frame))->centerx = entry->params[1];
+                ((s_sprite *)(entry->frame))->centery = entry->params[2];
             }
-            putsprite(x, y, order[i]->frame, screen, &(order[i]->drawmethod));
+            putsprite(x, y, entry->frame, screen, &(entry->drawmethod));
             break;
         case SQT_SCREEN: // draw a screen instead of sprite
-            putscreen(screen, (s_screen *)(order[i]->frame), x, y, &(order[i]->drawmethod));
+            putscreen(screen, (s_screen *)(entry->frame), x, y, &(entry->drawmethod));
             break;
         case SQT_MESH:
-            order[i]->mesh_draw(screen, order[i]->frame, (unsigned)order[i]->params[0],
-                               x, y, &order[i]->drawmethod);
+            entry->mesh_draw(screen, entry->frame, (unsigned)entry->params[0],
+                             x, y, &entry->drawmethod);
             break;
         case SQT_DOT:
-            putpixel(x, y, order[i]->params[0], screen, &(order[i]->drawmethod));
+            putpixel(x, y, entry->params[0], screen, &(entry->drawmethod));
             break;
         case SQT_LINE:
-            putline(x, y, order[i]->params[1] + dx, order[i]->params[2] + dy, order[i]->params[0], screen, &(order[i]->drawmethod));
+            putline(x, y, entry->params[1] + dx, entry->params[2] + dy, entry->params[0], screen, &(entry->drawmethod));
             break;
         case SQT_BOX:
-            putbox(x, y, order[i]->params[1], order[i]->params[2], order[i]->params[0], screen, &(order[i]->drawmethod));
+            putbox(x, y, entry->params[1], entry->params[2], entry->params[0], screen, &(entry->drawmethod));
             break;
         default:
             continue;
         }
         accepted++;
     }
+    if(depth_active && !external_depth) gpu_depth_end(screen);
 
     /* Accepted commands can still be clipped by their rasterizer. Keep this
      * command count distinct from the backend's native-draw and fallback counts. */

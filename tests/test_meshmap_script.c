@@ -11,6 +11,7 @@
 #include "scriptcommon.h"
 #include "commands.h"
 #include "../engine/source/gamelib/meshmap_render.h"
+#include "../engine/source/gamelib/depthmap.h"
 
 #undef malloc
 #undef calloc
@@ -29,6 +30,8 @@ static FILE *files[16];
 static unsigned open_files, released_screens, draw_calls, drop_calls;
 static unsigned checks;
 static s_meshmap_view submitted_view;
+static double submitted_layer;
+static const s_screen *depth_target;
 static ScriptVariant arguments[20], returned;
 static ScriptVariant *argument_pointers[20], *result = &returned;
 
@@ -100,9 +103,21 @@ int meshmap_draw(const s_meshmap_store *store, uint32_t id, s_screen *screen,
     assert(meshmap_get_const(store, id));
     assert(screen && screen->magic == screen_magic);
     assert(!method || method->object_type == OBJECT_TYPE_DRAWMETHOD);
+    if(depth_target == screen)
+        assert(submitted_layer == meshmap_get_const(store, id)->config.layer);
     submitted_view = *view;
     ++draw_calls;
     return 1;
+}
+
+void gpu_depth_set_layer(double drawing_z)
+{
+    submitted_layer = drawing_z;
+}
+
+int gpu_depth_active(const s_screen *screen)
+{
+    return depth_target && (!screen || screen == depth_target);
 }
 
 int meshmap_entity_drop(entity *actor)
@@ -1117,17 +1132,104 @@ static void test_entity_and_draw(void)
     prepare();
     expect(0, openbor_get_entity_property((const ScriptVariant *const *)argument_pointers, &result, 0));
     target.magic = screen_magic; target.width = 320; target.height = 240; target.pixelformat = PIXEL_32;
+    depth_target = &target;
+    meshmap_get(level->meshmaps, 0)->config.layer = 37;
     prepare(); pointer(0, level->meshmaps); integer(1, 0); pointer(2, &target); pointer(3, NULL);
     decimal(4, -12.5); decimal(5, 20.0);
     expect(1, openbor_draw_meshmap(argument_pointers, &result, 6));
     assert(draw_calls == 1 && submitted_view.projection[3] == -12.5 && submitted_view.projection[7] == 20.0);
     for(unsigned i = 0; i < 12; ++i) decimal(4 + i, (double)i + 0.25);
     decimal(16, 0.05);
+    meshmap_get(level->meshmaps, 0)->config.layer = -9;
     expect(1, openbor_draw_meshmap_projected(argument_pointers, &result, 17));
     assert(draw_calls == 2 && submitted_view.projection[11] == 11.25 && submitted_view.near_w == 0.05);
     decimal(8, INFINITY);
     expect(0, openbor_draw_meshmap_projected(argument_pointers, &result, 17));
     assert(draw_calls == 2);
+    depth_target = NULL;
+}
+
+static void test_depth_authoring(const char *directory)
+{
+    s_level scratch_stage = {0};
+    s_level *previous_level = level;
+    s_meshmap_authoring_context context = {0};
+    char depth_path[1024], artwork_path[1024], geometry_path[1024];
+    s_meshmap *map;
+    s_depthmap *original;
+    void *artwork;
+    uint64_t revision;
+    snprintf(depth_path, sizeof(depth_path), "%s/depth.png", directory);
+    snprintf(artwork_path, sizeof(artwork_path), "%s/rgb.png", directory);
+    snprintf(geometry_path, sizeof(geometry_path), "%s/geometry.png", directory);
+    level = &scratch_stage;
+    expect_native(&context, 0, CMD_LEVEL_MESHMAP_DEPTH, 4,
+        (const char *const[]){"meshmap_depth", "0", "1e100", depth_path});
+    assert(!level->meshmaps);
+    expect_native(&context, 1, CMD_LEVEL_MESHMAP_DEPTH, 4,
+        (const char *const[]){"meshmap_depth", "-20.5", "40.25", depth_path});
+    map = meshmap_get(level->meshmaps, 0);
+    assert(map && map->depth && !map->artwork && !map->samples);
+    original = map->depth;
+    assert(original->adjust0 == -20.5f && original->adjust65535 == 40.25f);
+    expect_native(&context, 1, CMD_LEVEL_MESHMAP_GEOMETRY, 5,
+        (const char *const[]){"meshmap_geometry", "y", "0", "10", geometry_path});
+    assert(map->width == 3 && original->image->width == 5 && map->depth == original);
+    expect_native(&context, 1, CMD_LEVEL_MESHMAP_TEXTURE, 2,
+        (const char *const[]){"meshmap_texture", artwork_path});
+    artwork = map->artwork;
+    assert(artwork && map->depth == original);
+
+    check_constant("MESHMAP_PROPERTY_DEPTH", MESHMAP_PROPERTY_DEPTH);
+    check_constant("MESHMAP_PROPERTY_DEPTH_ADJUST0", MESHMAP_PROPERTY_DEPTH_ADJUST0);
+    check_constant("MESHMAP_PROPERTY_DEPTH_ADJUST65535", MESHMAP_PROPERTY_DEPTH_ADJUST65535);
+    map_arguments(0, MESHMAP_PROPERTY_DEPTH);
+    expect(1, openbor_get_meshmap_property(argument_pointers, &result, 3));
+    assert(returned.vt == VT_STR && !strcmp(StrCache_Get(returned.strVal), depth_path));
+    map_arguments(0, MESHMAP_PROPERTY_DEPTH_ADJUST0);
+    expect(1, openbor_get_meshmap_property(argument_pointers, &result, 3));
+    assert(returned.vt == VT_DECIMAL && returned.dblVal == -20.5);
+    map_arguments(0, MESHMAP_PROPERTY_DEPTH_ADJUST65535);
+    expect(1, openbor_get_meshmap_property(argument_pointers, &result, 3));
+    assert(returned.dblVal == 40.25);
+    integer(3, 10);
+    expect(0, openbor_set_meshmap_property(argument_pointers, &result, 4));
+
+    revision = map->revision;
+    map_arguments(0, MESHMAP_PROPERTY_DEPTH);
+    string(3, geometry_path); /* Valid grayscale16, wrong artwork dimensions. */
+    expect(0, openbor_set_meshmap_property(argument_pointers, &result, 4));
+    assert(map->depth == original && map->artwork == artwork && map->revision == revision);
+    string(3, depth_path);
+    decimal(4, -5); decimal(5, 15);
+    expect(0, openbor_set_meshmap_property(argument_pointers, &result, 5));
+    decimal(5, INFINITY);
+    expect(0, openbor_set_meshmap_property(argument_pointers, &result, 6));
+    assert(map->depth == original && map->revision == revision);
+    decimal(5, 15);
+    expect(1, openbor_set_meshmap_property(argument_pointers, &result, 6));
+    assert(map->depth != original && ((s_depthmap *)map->depth)->adjust0 == -5
+           && ((s_depthmap *)map->depth)->adjust65535 == 15 && map->artwork == artwork);
+
+    original = map->depth;
+    expect_native(&context, 1, CMD_LEVEL_MESHMAP_TEXTURE, 2,
+        (const char *const[]){"meshmap_texture", "none"});
+    assert(!map->artwork && map->depth == original);
+    expect_native(&context, 1, CMD_LEVEL_MESHMAP_TEXTURE, 2,
+        (const char *const[]){"meshmap_texture", artwork_path});
+    expect_native(&context, 1, CMD_LEVEL_MESHMAP_DEPTH, 2,
+        (const char *const[]){"meshmap_depth", "NoNe"});
+    assert(!map->depth && map->artwork && map->samples);
+    map_arguments(0, MESHMAP_PROPERTY_DEPTH);
+    string(3, depth_path);
+    expect(1, openbor_set_meshmap_property(argument_pointers, &result, 4));
+    assert(((s_depthmap *)map->depth)->adjust0 == DEPTHMAP_ADJUST0_DEFAULT);
+    string(3, "");
+    expect(1, openbor_set_meshmap_property(argument_pointers, &result, 4));
+    assert(!map->depth && map->artwork && map->samples);
+    assert(!open_files);
+    meshmap_store_free(level->meshmaps);
+    level = previous_level;
 }
 
 /* World probes are checked against an analytic plane in all three map
@@ -1204,6 +1306,7 @@ int main(int argc, char **argv)
     test_native_authoring_contexts();
     test_native_definition_transactions(argv[1]);
     test_entity_and_draw();
+    test_depth_authoring(argv[1]);
     test_world_surface_properties();
     bank_arguments(0, 0, MESHMAP_BANK_PROPERTY_EXISTS);
     integer(4, 0);
@@ -1214,6 +1317,6 @@ int main(int argc, char **argv)
     prepare();
     StrCache_Clear();
     assert(open_files == 0);
-    printf("meshmap script/native authoring checks passed: %u assertions, per-load selection, settings before geometry, independent geometry/texture transactions, symbolic flags, indexed bank activation, samples/holes, entity settings and draw arguments\n", checks);
+    printf("meshmap script/native authoring checks passed: %u assertions, per-load selection, independent geometry/texture/depth transactions, immutable depth endpoint constants, symbolic flags, indexed bank activation, samples/holes, entity settings and draw arguments\n", checks);
     return 0;
 }

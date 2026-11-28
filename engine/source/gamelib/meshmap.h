@@ -97,6 +97,11 @@ typedef struct s_meshmap
     void *artwork;
     char *artwork_path;
     meshmap_art_release_fn artwork_release;
+    /* Artwork depth is an independent renderer resource. The numerical core
+     * retains only ownership hooks so collision-only builds stay standalone. */
+    void *depth;
+    char *depth_path;
+    meshmap_art_release_fn depth_release;
 } s_meshmap;
 
 typedef struct s_meshmap_bank
@@ -216,6 +221,8 @@ int meshmap_set_geometry(s_meshmap *map, uint32_t width, uint32_t height,
 int meshmap_set_sample(s_meshmap *map, uint32_t column, uint32_t row, uint16_t sample);
 int meshmap_set_artwork(s_meshmap *map, void *artwork, meshmap_art_release_fn release,
                         const char *path);
+int meshmap_set_depth(s_meshmap *map, void *depth, meshmap_art_release_fn release,
+                      const char *path);
 int meshmap_set_geometry_path(s_meshmap *map, const char *path);
 int meshmap_set_artwork_path(s_meshmap *map, const char *path);
 

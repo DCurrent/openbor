@@ -116,6 +116,11 @@ typedef struct gpu_backend
     /* Terrain and other native geometry reuse the ordinary image material. */
     int (*draw_mesh)(s_screen *, s_screen *, const gpu_mesh_vertex *, size_t,
                      const s_drawmethod *);
+    /* Queue or script playback supplies its explicit drawing-Z interval/layers. */
+    int (*depth_begin)(s_screen *, double, double);
+    void (*depth_layer)(double);
+    void (*depth_end)(s_screen *);
+    int (*depth_active)(const s_screen *);
 } gpu_backend;
 
 /* Root dispatch uses separate warning bits so a failed operation logs once,
@@ -131,6 +136,7 @@ typedef enum gpu_operation
     GPU_OPERATION_COPY,
     GPU_OPERATION_PRESENT,
     GPU_OPERATION_MESH,
+    GPU_OPERATION_DEPTH,
     GPU_OPERATION_COUNT
 } gpu_operation;
 
@@ -160,5 +166,14 @@ int gpu_compose_indexed(s_screen *dest, const gpu_indexed_frame *frame);
 int gpu_merge_channels(s_screen *dest, s_screen *red, s_screen *green, s_screen *blue);
 int gpu_draw_mesh(s_screen *dest, s_screen *source, const gpu_mesh_vertex *vertices,
                    size_t triangle_count, const s_drawmethod *method);
+
+/* Fresh explicit passes preserve target color and clear target depth.
+ * Queue playback normally owns its pass; script playback may supply one.
+ * Larger drawing Z wins; equal Z retains submission order. */
+int gpu_depth_begin(s_screen *target, double minimum, double maximum);
+void gpu_depth_set_layer(double drawing_z);
+void gpu_depth_end(s_screen *target);
+/* NULL asks whether any target has a live pass; non-NULL must match it. */
+int gpu_depth_active(const s_screen *target);
 
 #endif

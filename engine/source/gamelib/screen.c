@@ -10,6 +10,7 @@
 #include <string.h>
 #include "screen.h"
 #include "gpu.h"
+#include "depthmap.h"
 
 /*
  * Damon V. Caskey
@@ -20,17 +21,21 @@
 s_screen *allocscreen(int width, int height, int pixelformat)
 {
     s_screen *screen;
-    int psize;
+    size_t psize, extra;
 
-    if(!pixel_format_supported(pixelformat))
+    if(!pixel_format_supported(pixelformat) || width <= 0 || height <= 0)
     {
         return NULL;
     }
-    width &= (0xFFFFFFFF - 3);
-    psize = width * height * pixelbytes[pixelformat];
+    /* Native textures accept exact widths. Keep source companions aligned to
+     * the requested canvas and reject allocation arithmetic overflow first. */
+    extra = sizeof(s_screen) + ANYNUMBER + (pixelformat == PIXEL_x8 ? PAL_BYTES + 3u : 0u);
+    if((size_t)width > (SIZE_MAX - extra) / (size_t)height / pixelbytes[pixelformat])
+        return NULL;
+    psize = (size_t)width * height * pixelbytes[pixelformat];
     if(pixelformat == PIXEL_x8)
     {
-        screen = (s_screen *)malloc(sizeof(s_screen) + psize + PAL_BYTES + ANYNUMBER);
+        screen = (s_screen *)malloc(sizeof(s_screen) + psize + 3u + PAL_BYTES + ANYNUMBER);
     }
     else
     {
@@ -44,9 +49,10 @@ s_screen *allocscreen(int width, int height, int pixelformat)
     screen->height = height;
     screen->pixelformat = pixelformat;
     screen->magic = screen_magic;
+    screen->depth = NULL;
     if(pixelformat == PIXEL_x8)
     {
-        screen->palette = ((unsigned char *)screen->data) + width * height * pixelbytes[(int)pixelformat];
+        screen->palette = ((unsigned char *)screen->data) + ((psize + 3u) & ~(size_t)3u);
     }
     else
     {
@@ -61,6 +67,7 @@ void freescreen(s_screen **screen)
     {
         /* Release any render target before its CPU identity can be reused. */
         gpu_release_screen(*screen);
+        depthmap_release((*screen)->depth);
         free((*screen));
     }
     (*screen) = NULL;

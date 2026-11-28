@@ -75,6 +75,27 @@ int meshmap_image_apply_texture(s_meshmap_store *store, uint32_t id,
     return 0;
 }
 
+int meshmap_image_replace_depth(s_meshmap *map, const char *filename,
+                                const char *archive, float adjust0, float adjust65535,
+                                char *error, size_t capacity)
+{
+    (void)map; (void)filename; (void)archive; (void)adjust0; (void)adjust65535;
+    (void)error; (void)capacity;
+    assert(!"unexpected depth load");
+    return 0;
+}
+
+int meshmap_image_apply_depth(s_meshmap_store *store, uint32_t id,
+                              const char *filename, const char *archive,
+                              float adjust0, float adjust65535,
+                              char *error, size_t capacity)
+{
+    (void)store; (void)id; (void)filename; (void)archive; (void)adjust0; (void)adjust65535;
+    (void)error; (void)capacity;
+    assert(!"unexpected depth declaration");
+    return 0;
+}
+
 #include "meshmap_level_loader.inc"
 
 static int load_command(s_meshmap_authoring_context *context, List *commands,
@@ -115,6 +136,7 @@ int main(void)
     assert(getLevelCommand(commands, "meshmap_geometry") == CMD_LEVEL_MESHMAP_GEOMETRY);
     assert(getLevelCommand(commands, "MeShMaP_PoSiTiOn") == CMD_LEVEL_MESHMAP_POSITION);
     assert(getLevelCommand(commands, "MeShMaP_TeXtUrE") == CMD_LEVEL_MESHMAP_TEXTURE);
+    assert(getLevelCommand(commands, "MeShMaP_DePtH") == CMD_LEVEL_MESHMAP_DEPTH);
     assert(getLevelCommand(commands, "meshmap_index") == CMD_LEVEL_MESHMAP_INDEX);
     assert(getLevelCommand(commands, "meshmap_config") == CMD_LEVEL_MESHMAP_CONFIG);
     assert(getLevelCommand(commands, "MeShMaP_CoNfIg") == CMD_LEVEL_MESHMAP_CONFIG);
@@ -234,6 +256,13 @@ int main(void)
     assert(map->config.origin.x == 0 && map->config.origin.y == 0 && map->config.origin.z == 0);
     /* Old combined geometry syntax is rejected before attempting image IO. */
     strcpy(line, "meshmap_geometry y 0 0 0 -5 5 geometry.png");
+    assert(!load_command(&context, commands, line, error, sizeof(error)));
+
+    strcpy(line, "meshmap_depth 0 nan depth.png");
+    assert(!load_command(&context, commands, line, error, sizeof(error)));
+    strcpy(line, "meshmap_depth 0 1e100 depth.png");
+    assert(!load_command(&context, commands, line, error, sizeof(error)));
+    strcpy(line, "meshmap_depth depth.png");
     assert(!load_command(&context, commands, line, error, sizeof(error)));
 
     meshmap_store_free(level->meshmaps);

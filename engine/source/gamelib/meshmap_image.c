@@ -9,6 +9,7 @@
  * packfile reader gives geometry the same archive support as other assets.
  */
 #include "meshmap_image.h"
+#include "depthmap.h"
 #include "packfile.h"
 #include "screen.h"
 #include <png.h>
@@ -88,9 +89,8 @@ static void meshmap_png_release(meshmap_png_reader *reader)
     free(reader);
 }
 
-/* Source artwork must preserve arbitrary PNG widths. allocscreen() retains
- * an older four-pixel width truncation, so allocate the ordinary screen layout
- * exactly here. Its palette is independently aligned after the index bytes. */
+/* Preserve arbitrary source widths with a nullable transactional allocation.
+ * Align an indexed image's palette independently after the pixel bytes. */
 static s_screen *meshmap_image_screen(unsigned width, unsigned height, int indexed)
 {
     size_t bytes, palette_offset, total;
@@ -316,6 +316,14 @@ int meshmap_image_replace_artwork(s_meshmap *map, const char *filename,
     if(!map || !filename) return 0;
     if(filename[0] && !meshmap_image_load_artwork(filename, packfilename, &artwork,
                                                  error, error_capacity)) return 0;
+    if(artwork && map->depth && !depthmap_matches_dimensions((s_depthmap *)map->depth,
+                                                            artwork->width, artwork->height))
+    {
+        freescreen(&artwork);
+        if(error && error_capacity)
+            snprintf(error, error_capacity, "Meshmap depth dimensions must match its artwork canvas");
+        return 0;
+    }
     result = meshmap_set_artwork(map, artwork, meshmap_image_release, filename);
     if(!result)
     {
@@ -323,6 +331,41 @@ int meshmap_image_replace_artwork(s_meshmap *map, const char *filename,
         if(error && error_capacity) snprintf(error, error_capacity, "Cannot replace meshmap artwork");
     }
     return result;
+}
+
+static void meshmap_depth_release(void *depth)
+{
+    depthmap_release((s_depthmap *)depth);
+}
+
+int meshmap_image_replace_depth(s_meshmap *map, const char *filename,
+                                const char *packfilename, float adjust0, float adjust65535,
+                                char *error, size_t error_capacity)
+{
+    s_depthmap *depth = NULL;
+    const s_screen *artwork;
+    if(error && error_capacity) error[0] = '\0';
+    if(!map || !filename) return 0;
+    if(filename[0])
+    {
+        depth = depthmap_load(filename, packfilename, adjust0, adjust65535, error, error_capacity);
+        if(!depth) return 0;
+    }
+    artwork = (const s_screen *)map->artwork;
+    if(depth && artwork && !depthmap_matches_dimensions(depth, artwork->width, artwork->height))
+    {
+        depthmap_release(depth);
+        if(error && error_capacity)
+            snprintf(error, error_capacity, "Meshmap depth dimensions must match its artwork canvas");
+        return 0;
+    }
+    if(!meshmap_set_depth(map, depth, meshmap_depth_release, filename))
+    {
+        depthmap_release(depth);
+        if(error && error_capacity) snprintf(error, error_capacity, "Cannot replace meshmap depth companion");
+        return 0;
+    }
+    return 1;
 }
 
 /* Exchange owned fields so publication needs no further allocation.
@@ -410,6 +453,17 @@ int meshmap_image_apply_texture(s_meshmap_store *store, uint32_t id,
                                        error, error_capacity))
         goto cleanup;
 
+    map = meshmap_get(store, id);
+    if(map && map->depth && staged.artwork)
+    {
+        const s_screen *artwork = (const s_screen *)staged.artwork;
+        if(!depthmap_matches_dimensions((s_depthmap *)map->depth, artwork->width, artwork->height))
+        {
+            if(error && error_capacity)
+                snprintf(error, error_capacity, "Meshmap depth dimensions must match its artwork canvas");
+            goto cleanup;
+        }
+    }
     map = meshmap_create(store, id);
     if(!map)
     {
@@ -426,6 +480,52 @@ int meshmap_image_apply_texture(s_meshmap_store *store, uint32_t id,
 
 cleanup:
     meshmap_set_artwork(&staged, NULL, NULL, NULL);
+    return result;
+}
+
+int meshmap_image_apply_depth(s_meshmap_store *store, uint32_t id,
+                              const char *depth_filename, const char *packfilename,
+                              float adjust0, float adjust65535,
+                              char *error, size_t error_capacity)
+{
+    s_meshmap staged = {0};
+    s_meshmap *map;
+    int result = 0;
+    if(error && error_capacity) error[0] = '\0';
+    if(!store || id > MESHMAP_ID_MAX || !depth_filename)
+    {
+        if(error && error_capacity)
+            snprintf(error, error_capacity, "Invalid meshmap depth declaration");
+        return 0;
+    }
+    if(!meshmap_image_replace_depth(&staged, depth_filename, packfilename,
+                                     adjust0, adjust65535, error, error_capacity))
+        goto cleanup;
+    map = meshmap_get(store, id);
+    if(map && map->artwork && staged.depth)
+    {
+        const s_screen *artwork = (const s_screen *)map->artwork;
+        if(!depthmap_matches_dimensions((s_depthmap *)staged.depth, artwork->width, artwork->height))
+        {
+            if(error && error_capacity)
+                snprintf(error, error_capacity, "Meshmap depth dimensions must match its artwork canvas");
+            goto cleanup;
+        }
+    }
+    map = meshmap_create(store, id);
+    if(!map)
+    {
+        if(error && error_capacity)
+            snprintf(error, error_capacity, "Out of memory applying the selected meshmap depth companion");
+        goto cleanup;
+    }
+    MESHMAP_SWAP_FIELD(void *, depth);
+    MESHMAP_SWAP_FIELD(meshmap_art_release_fn, depth_release);
+    MESHMAP_SWAP_FIELD(char *, depth_path);
+    ++map->revision;
+    result = 1;
+cleanup:
+    meshmap_set_depth(&staged, NULL, NULL, NULL);
     return result;
 }
 #undef MESHMAP_SWAP_FIELD

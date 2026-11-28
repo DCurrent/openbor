@@ -21,6 +21,7 @@
 #include "gpu_curve.h"
 #include "drawmethod_curve.h"
 #include "gpu_renderer.h"
+#include "depthmap.h"
 #include "engine_profile.h"
 
 #define GPU_CACHE_BUCKETS 1024
@@ -32,7 +33,9 @@
 #define GPU_PALETTE_HASH_MIX_FIRST UINT32_C(0x85ebca6b)
 #define GPU_PALETTE_HASH_MIX_SECOND UINT32_C(0xc2b2ae35)
 #define GPU_TEXTURE_UNITS 5
-#define GPU_TRACKED_TEXTURE_UNITS 6
+#define GPU_TRACKED_TEXTURE_UNITS 7
+#define GPU_PLANE_TEXTURE_UNITS 6
+#define GPU_DEPTH_TEXTURE_UNIT 6
 #define GPU_AFFINE_COMPONENTS 256
 #define GPU_COLOR_COMPONENTS 160
 #define GPU_COMBINED_COMPONENTS 352
@@ -97,6 +100,22 @@ static PFNGLBINDFRAMEBUFFERPROC gpu_BindFramebuffer;
 static PFNGLFRAMEBUFFERTEXTURE2DPROC gpu_FramebufferTexture2D;
 static PFNGLCHECKFRAMEBUFFERSTATUSPROC gpu_CheckFramebufferStatus;
 static PFNGLDELETEFRAMEBUFFERSPROC gpu_DeleteFramebuffers;
+static PFNGLGENRENDERBUFFERSPROC gpu_GenRenderbuffers;
+static PFNGLBINDRENDERBUFFERPROC gpu_BindRenderbuffer;
+static PFNGLRENDERBUFFERSTORAGEPROC gpu_RenderbufferStorage;
+static PFNGLFRAMEBUFFERRENDERBUFFERPROC gpu_FramebufferRenderbuffer;
+static PFNGLDELETERENDERBUFFERSPROC gpu_DeleteRenderbuffers;
+typedef void (APIENTRYP gpu_depth_func_fn)(GLenum function);
+typedef void (APIENTRYP gpu_depth_mask_fn)(GLboolean enabled);
+static gpu_depth_func_fn gpu_DepthFunc;
+static gpu_depth_mask_fn gpu_DepthMask;
+#if defined(OPENBOR_GLES)
+typedef void (APIENTRYP gpu_clear_depth_fn)(GLfloat value);
+static gpu_clear_depth_fn gpu_ClearDepthf;
+#else
+typedef void (APIENTRYP gpu_clear_depth_fn)(GLdouble value);
+static gpu_clear_depth_fn gpu_ClearDepth;
+#endif
 static PFNGLCREATESHADERPROC gpu_CreateShader;
 static PFNGLSHADERSOURCEPROC gpu_ShaderSource;
 static PFNGLCOMPILESHADERPROC gpu_CompileShader;
@@ -138,7 +157,10 @@ typedef struct gpu_image
     /* Exactly one side may hold newer pixels. Clearing both flags means
      * the CPU shadow and GPU texture describe the same screen version. */
     int cpu_dirty, gpu_dirty;
-    GLuint texture, framebuffer, snapshot;
+    /* Internal atlases also carry opaque owner keys; only real sprite/screen
+     * owners provide companion metadata. Never cast an atlas key as either. */
+    int depth_owner;
+    GLuint texture, framebuffer, snapshot, depth_buffer;
     /* GIF frame indices are reusable decoder input, owned by this canvas. */
     GLuint gif_indices;
     int gif_width, gif_height;
@@ -202,6 +224,7 @@ typedef struct gpu_uniforms
     GLint shear_origin, shear_extent, shear_shift, shear_source, shear_step, shear_clip;
     GLint water_origin, water_wave, water_anchor;
     GLint plane_rows, plane_origin, plane_info;
+    GLint depth_texture, depth_mapped, depth_transform, depth_uv_scale, depth_uv_offset, depth_coverage;
 } gpu_uniforms;
 
 typedef struct gpu_uniform_value
@@ -228,6 +251,7 @@ typedef struct gpu_material_state
     gpu_uniform_value shear_origin, shear_extent, shear_shift, shear_source, shear_step, shear_clip;
     gpu_uniform_value water_origin, water_wave, water_anchor;
     gpu_uniform_value plane_rows, plane_origin, plane_info;
+    gpu_uniform_value depth_texture, depth_mapped, depth_transform, depth_uv_scale, depth_uv_offset, depth_coverage;
 } gpu_material_state;
 
 typedef struct gpu_state_cache
@@ -243,6 +267,7 @@ typedef struct gpu_state_cache
     int scissor_enabled_valid, scissor_enabled, scissor_rectangle_valid;
     int scissor_rectangle[4];
     int raster_valid, color_mask_valid, clear_color_valid;
+    int depth_valid, depth_enabled, depth_write;
     int geometry_valid;
     gpu_material_state material;
 } gpu_state_cache;
@@ -324,7 +349,17 @@ static GLuint vertex_buffer_object, index_buffer_object;
 static size_t stream_capacity, index_capacity, stream_cursor;
 static float bounds_left, bounds_top, bounds_right, bounds_bottom;
 static GLuint program, white_texture, palette_texture, table_texture;
-static gpu_uniforms uniforms;
+static gpu_uniforms uniforms, depth_uniforms;
+static GLuint depth_program;
+static int depth_program_attempted, compiling_depth_material, maximum_texture_units;
+/* One explicit pass owns a local drawing-Z interval. Double precision here
+ * preserves small offsets even when the creator uses a large integer layer. */
+static struct
+{
+    s_screen *target;
+    double maximum, span, layer;
+} depth_pass;
+static void gpu_resolve_material_uniforms(GLuint selected, gpu_uniforms *locations);
 static gpu_state_cache gl_state;
 static gpu_renderer_stats stats;
 static GLint maximum_texture_size;
@@ -816,6 +851,18 @@ static int gpu_load_functions(void)
     GPU_LOAD_FBO(FramebufferTexture2D, PFNGLFRAMEBUFFERTEXTURE2DPROC);
     GPU_LOAD_FBO(CheckFramebufferStatus, PFNGLCHECKFRAMEBUFFERSTATUSPROC);
     GPU_LOAD_FBO(DeleteFramebuffers, PFNGLDELETEFRAMEBUFFERSPROC);
+    GPU_LOAD_FBO(GenRenderbuffers, PFNGLGENRENDERBUFFERSPROC);
+    GPU_LOAD_FBO(BindRenderbuffer, PFNGLBINDRENDERBUFFERPROC);
+    GPU_LOAD_FBO(RenderbufferStorage, PFNGLRENDERBUFFERSTORAGEPROC);
+    GPU_LOAD_FBO(FramebufferRenderbuffer, PFNGLFRAMEBUFFERRENDERBUFFERPROC);
+    GPU_LOAD_FBO(DeleteRenderbuffers, PFNGLDELETERENDERBUFFERSPROC);
+    GPU_LOAD(DepthFunc, gpu_depth_func_fn);
+    GPU_LOAD(DepthMask, gpu_depth_mask_fn);
+#if defined(OPENBOR_GLES)
+    GPU_LOAD(ClearDepthf, gpu_clear_depth_fn);
+#else
+    GPU_LOAD(ClearDepth, gpu_clear_depth_fn);
+#endif
     GPU_LOAD(CreateShader, PFNGLCREATESHADERPROC);
     GPU_LOAD(ShaderSource, PFNGLSHADERSOURCEPROC);
     GPU_LOAD(CompileShader, PFNGLCOMPILESHADERPROC);
@@ -878,15 +925,15 @@ static GLuint gpu_compile_shader(GLenum type, const char *source)
     snprintf(defines, sizeof(defines),
              "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
              "%s#define texture2D texture\n"
-             "#define GPU_AFFINE %d\n#define GPU_COLOR_RULES %d\n#define GPU_SHEAR %d\n#define GPU_WATER %d\n#define GPU_PLANE %d\n",
+             "#define GPU_AFFINE %d\n#define GPU_COLOR_RULES %d\n#define GPU_SHEAR %d\n#define GPU_WATER %d\n#define GPU_PLANE %d\n#define GPU_DRAW_DEPTH %d\n",
              type == GL_VERTEX_SHADER ? "#define attribute in\n#define varying out\n" :
              "#define varying in\nout highp vec4 openborFragment;\n#define gl_FragColor openborFragment\n",
              affine_supported, color_rules_supported, shear_supported,
-             water_supported, plane_supported);
+             water_supported, plane_supported, compiling_depth_material);
 #else
-    snprintf(defines, sizeof(defines), "#version 120\n#define GPU_AFFINE %d\n#define GPU_COLOR_RULES %d\n#define GPU_SHEAR %d\n#define GPU_WATER %d\n#define GPU_PLANE %d\n",
+    snprintf(defines, sizeof(defines), "#version 120\n#define GPU_AFFINE %d\n#define GPU_COLOR_RULES %d\n#define GPU_SHEAR %d\n#define GPU_WATER %d\n#define GPU_PLANE %d\n#define GPU_DRAW_DEPTH %d\n",
              affine_supported, color_rules_supported, shear_supported,
-             water_supported, plane_supported);
+             water_supported, plane_supported, compiling_depth_material);
 #endif
     parts[0] = defines;
     parts[1] = strchr(source, '\n') + 1;
@@ -1207,15 +1254,17 @@ static void gpu_bind_framebuffer(GLuint framebuffer)
  * Restore the private scene program only when its current binding is unknown
  * or different. External program changes invalidate this shared assumption.
  */
-static void gpu_use_program(void)
+static void gpu_use_program(GLuint selected)
 {
-    if(gl_state.program_valid && gl_state.program == program)
+    if(gl_state.program_valid && gl_state.program == selected)
     {
         stats.state_reuses++;
         return;
     }
-    gpu_UseProgram(program);
-    gl_state.program = program;
+    /* Material uniforms belong to the selected program. */
+    memset(&gl_state.material, 0, sizeof(gl_state.material));
+    gpu_UseProgram(selected);
+    gl_state.program = selected;
     gl_state.program_valid = 1;
     stats.state_changes++;
 }
@@ -1289,27 +1338,48 @@ static void gpu_set_scissor_rectangle(const int rectangle[4])
  * Damon V. Caskey
  * 2026-11-12
  * Restore the scene's fixed raster policy once per ownership period. Shader
- * composition owns blending; depth, culling and legacy tests stay disabled.
+ * composition owns blending; culling and legacy tests stay disabled.
  */
-static void gpu_set_draw_raster(void)
+/* Keep depth writes independent from the material's ordinary raster state.
+ * Transparent fragments still test existing depth while leaving it intact. */
+static void gpu_set_depth_raster(int enabled, int write)
+{
+    if(!gl_state.depth_valid || gl_state.depth_enabled != enabled)
+    {
+        if(enabled) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+        gpu_DepthFunc(GL_LEQUAL);
+        gl_state.depth_enabled = enabled;
+        stats.state_changes += 2;
+    }
+    if(!gl_state.depth_valid || gl_state.depth_write != write)
+    {
+        gpu_DepthMask(write ? GL_TRUE : GL_FALSE);
+        gl_state.depth_write = write;
+        ++stats.state_changes;
+    }
+    gl_state.depth_valid = 1;
+}
+
+static void gpu_set_draw_raster(int depth)
 {
     if(gl_state.raster_valid)
     {
-        stats.state_reuses += GPU_FIXED_RASTER_CALLS;
-        return;
+        stats.state_reuses += GPU_FIXED_RASTER_CALLS - 1;
     }
-    glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
+    else
+    {
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
 #if !defined(OPENBOR_GLES)
-    glDisable(GL_ALPHA_TEST);
+        glDisable(GL_ALPHA_TEST);
 #endif
-    glDisable(GL_STENCIL_TEST);
-    glDisable(GL_DITHER);
-    gl_state.raster_valid = 1;
-    stats.state_changes += GPU_FIXED_RASTER_CALLS;
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_DITHER);
+        gl_state.raster_valid = 1;
+        stats.state_changes += GPU_FIXED_RASTER_CALLS - 1;
+    }
+    gpu_set_depth_raster(depth, depth);
 }
-
 /*
  * Damon V. Caskey
  * 2026-11-12
@@ -1686,6 +1756,8 @@ static void gpu_delete_image(gpu_image *image)
     /* Deleting a bound object can change GL state, and its numeric name may
      * be recycled. Forget cached assumptions before either can be observed. */
     gpu_gl_invalidate_state();
+    if(depth_pass.target == image->owner) depth_pass.target = NULL;
+    if(image->depth_buffer) gpu_DeleteRenderbuffers(1, &image->depth_buffer);
     if(image->framebuffer)
     {
         gpu_DeleteFramebuffers(1, &image->framebuffer);
@@ -1739,6 +1811,9 @@ static void gpu_release_retired_resources(void)
 static void gpu_forget_image(const void *owner, int sprite)
 {
     gpu_image **link = &image_cache[gpu_image_bucket(owner)];
+    /* Evict pass identity even while its GL names must wait for a context.
+     * The caller may free/reuse this owner before retirement is drained. */
+    if(!sprite && depth_pass.target == owner) depth_pass.target = NULL;
     while(*link)
     {
         gpu_image *image = *link;
@@ -1851,6 +1926,7 @@ static gpu_image *gpu_screen_image(s_screen *screen, int upload)
             return NULL;
         }
         image->owner = screen;
+        image->depth_owner = 1;
         image->width = screen->width;
         image->height = screen->height;
         image->format = screen->pixelformat;
@@ -1891,6 +1967,218 @@ static gpu_image *gpu_screen_image(s_screen *screen, int upload)
         return NULL;
     }
     return image;
+}
+
+/* Damon V. Caskey - 2026-11-28
+ * Depth companions use a second material program. Ordinary draws retain a
+ * shader without fragment-depth output and their existing fast path. */
+static void gpu_resolve_material_uniforms(GLuint selected, gpu_uniforms *locations)
+{
+    int digit;
+#define GPU_UNIFORM(member, name) locations->member = gpu_GetUniformLocation(selected, name)
+    GPU_UNIFORM(depth_texture, "drawingDepthTexture");
+    GPU_UNIFORM(depth_mapped, "drawingDepthMapped");
+    GPU_UNIFORM(depth_transform, "drawingDepthTransform");
+    GPU_UNIFORM(depth_uv_scale, "drawingDepthUVScale");
+    GPU_UNIFORM(depth_uv_offset, "drawingDepthUVOffset");
+    GPU_UNIFORM(depth_coverage, "drawingDepthCoverage");
+    GPU_UNIFORM(target_size, "targetSize");
+    GPU_UNIFORM(source_size, "sourceSize");
+    GPU_UNIFORM(source, "sourceTexture");
+    GPU_UNIFORM(palette, "paletteTexture");
+    GPU_UNIFORM(palette_row, "paletteRow");
+    GPU_UNIFORM(mask, "maskTexture");
+    GPU_UNIFORM(destination, "destinationTexture");
+    GPU_UNIFORM(tables, "blendTableTexture");
+    GPU_UNIFORM(indexed, "indexedSource");
+    GPU_UNIFORM(masked, "maskEnabled");
+    GPU_UNIFORM(color_key, "colorKey");
+    GPU_UNIFORM(fill, "fillEnabled");
+    GPU_UNIFORM(has_destination, "hasDestination");
+    GPU_UNIFORM(wrap, "wrapSource");
+    GPU_UNIFORM(resample, "resampleMode");
+    GPU_UNIFORM(curve_geometry, "curveGeometry");
+    GPU_UNIFORM(blend_mode, "blendMode");
+    GPU_UNIFORM(tint_mode, "tintMode");
+    GPU_UNIFORM(table_mask, "blendTableMask");
+    GPU_UNIFORM(fill_color, "fillColor");
+    GPU_UNIFORM(tint_color, "tintColor");
+    GPU_UNIFORM(channels, "channelOpacity");
+    GPU_UNIFORM(chroma_enabled, "chromaEnabled");
+    GPU_UNIFORM(substitute_enabled, "substituteEnabled");
+    GPU_UNIFORM(primitive_source, "primitiveSource");
+    for(digit = 0; digit < DRAWMETHOD_COLOR_SLOTS; ++digit)
+    {
+        char name[32];
+        snprintf(name, sizeof(name), "chromaKeys[%d]", digit);
+        GPU_UNIFORM(chroma_keys[digit], name);
+        snprintf(name, sizeof(name), "substituteMatch[%d]", digit);
+        GPU_UNIFORM(substitute_match[digit], name);
+        snprintf(name, sizeof(name), "substituteValue[%d]", digit);
+        GPU_UNIFORM(substitute_value[digit], name);
+    }
+    GPU_UNIFORM(affine_approximate_x, "affineApproximateX");
+    GPU_UNIFORM(affine_approximate_y, "affineApproximateY");
+    GPU_UNIFORM(affine_approximate_d, "affineApproximateD");
+    GPU_UNIFORM(affine_anchor, "affineAnchor");
+    GPU_UNIFORM(affine_pivot, "affinePivot");
+    GPU_UNIFORM(shear_origin, "shearOrigin");
+    GPU_UNIFORM(shear_extent, "shearExtent");
+    GPU_UNIFORM(shear_shift, "shearShift");
+    GPU_UNIFORM(shear_source, "shearSource");
+    GPU_UNIFORM(shear_step, "shearStep");
+    GPU_UNIFORM(shear_clip, "shearClip");
+    GPU_UNIFORM(water_origin, "waterOrigin");
+    GPU_UNIFORM(water_wave, "waterWave");
+    GPU_UNIFORM(water_anchor, "waterAnchor");
+    GPU_UNIFORM(plane_rows, "planeRowsTexture");
+    GPU_UNIFORM(plane_origin, "planeOrigin");
+    GPU_UNIFORM(plane_info, "planeInfo");
+    for(digit = 0; digit < 8; ++digit)
+    {
+        char name[32];
+        snprintf(name, sizeof(name), "affineX[%d]", digit);
+        GPU_UNIFORM(affine_x[digit], name);
+        snprintf(name, sizeof(name), "affineY[%d]", digit);
+        GPU_UNIFORM(affine_y[digit], name);
+        snprintf(name, sizeof(name), "affineD[%d]", digit);
+        GPU_UNIFORM(affine_d[digit], name);
+    }
+#undef GPU_UNIFORM
+}
+
+static int gpu_depth_program_ready(void)
+{
+    GLuint vertex, fragment;
+    GLint linked = 0;
+    char message[4096];
+    if(depth_program) return 1;
+    if(depth_program_attempted) return 0;
+    depth_program_attempted = 1;
+    if(maximum_texture_units <= GPU_DEPTH_TEXTURE_UNIT) return 0;
+    compiling_depth_material = 1;
+    vertex = gpu_compile_shader(GL_VERTEX_SHADER, gpu_vertex_shader_source);
+    fragment = gpu_compile_shader(GL_FRAGMENT_SHADER, gpu_fragment_shader_source);
+    compiling_depth_material = 0;
+    if(vertex && fragment)
+    {
+        depth_program = gpu_CreateProgram();
+        if(depth_program)
+        {
+            gpu_AttachShader(depth_program, vertex);
+            gpu_AttachShader(depth_program, fragment);
+            gpu_BindAttribLocation(depth_program, GPU_POSITION_ATTRIBUTE, "vertexPosition");
+            gpu_BindAttribLocation(depth_program, GPU_TEXCOORD_ATTRIBUTE, "vertexTexcoord");
+            gpu_BindAttribLocation(depth_program, GPU_CURVE_DEPTH_ATTRIBUTE, "vertexDepth");
+            gpu_LinkProgram(depth_program);
+            gpu_GetProgramiv(depth_program, GL_LINK_STATUS, &linked);
+        }
+    }
+    if(vertex) gpu_DeleteShader(vertex);
+    if(fragment) gpu_DeleteShader(fragment);
+    if(!linked)
+    {
+        if(depth_program)
+        {
+            message[0] = '\0';
+            gpu_GetProgramInfoLog(depth_program, sizeof(message), NULL, message);
+            gpu_log("WARNING: Native drawing-depth program link failed: %s", message);
+            gpu_DeleteProgram(depth_program);
+        }
+        depth_program = 0;
+        gpu_log("WARNING: Native drawing-depth shader could not be prepared.");
+        return 0;
+    }
+    gpu_resolve_material_uniforms(depth_program, &depth_uniforms);
+    return 1;
+}
+
+static int gpu_begin_depth_body(s_screen *screen, double minimum, double maximum)
+{
+    gpu_image *target;
+    double span;
+    int exponent;
+    if(!screen || screen->pixelformat != PIXEL_32 || depth_pass.target ||
+       !isfinite(minimum) || !isfinite(maximum) || minimum > maximum ||
+       !isfinite(maximum - minimum) || !gpu_depth_program_ready()) return 0;
+    span = ceil(maximum) - floor(minimum) + 2.0;
+    if(!isfinite(span)) return 0;
+    if(frexp(span, &exponent) == 0.5) --exponent;
+    span = ldexp(1.0, exponent);
+    if(!isfinite(span)) return 0;
+    target = gpu_screen_image(screen, 1);
+    if(!target) return 0;
+    gpu_bind_framebuffer(target->framebuffer);
+    if(!target->depth_buffer)
+    {
+        gpu_GenRenderbuffers(1, &target->depth_buffer);
+        gpu_BindRenderbuffer(GL_RENDERBUFFER, target->depth_buffer);
+        gpu_RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, target->width, target->height);
+        gpu_FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, target->depth_buffer);
+        gpu_BindRenderbuffer(GL_RENDERBUFFER, 0);
+        if(glGetError() != GL_NO_ERROR ||
+           gpu_CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        {
+            gpu_FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+            if(target->depth_buffer) gpu_DeleteRenderbuffers(1, &target->depth_buffer);
+            target->depth_buffer = 0;
+            gpu_gl_invalidate_state();
+            return 0;
+        }
+    }
+    gpu_set_scissor_enabled(0);
+    gpu_set_depth_raster(1, 1);
+#if defined(OPENBOR_GLES)
+    gpu_ClearDepthf(1.0f);
+#else
+    gpu_ClearDepth(1.0);
+#endif
+    glClear(GL_DEPTH_BUFFER_BIT);
+    if(glGetError() != GL_NO_ERROR)
+    {
+        gpu_set_depth_raster(0, 0);
+        gpu_gl_invalidate_state();
+        return 0;
+    }
+    depth_pass.target = screen;
+    /* Power-of-two normalization keeps integer drawing layers and the default
+     * sample-32768 offsets exact before the hardware depth conversion. */
+    depth_pass.maximum = ceil(maximum);
+    depth_pass.span = span;
+    depth_pass.layer = 0.0;
+    ++stats.depth_passes;
+    return 1;
+}
+
+static int gpu_begin_depth(s_screen *screen, double minimum, double maximum)
+{
+    int result;
+    if(!gpu_context_ready()) return 0;
+    ++context_guard_busy;
+    result = gpu_begin_depth_body(screen, minimum, maximum);
+    --context_guard_busy;
+    return result;
+}
+
+static void gpu_set_drawing_layer(double layer)
+{
+    if(depth_pass.target && isfinite(layer)) depth_pass.layer = layer;
+}
+
+static void gpu_end_depth(s_screen *screen)
+{
+    if(depth_pass.target == screen)
+    {
+        depth_pass.target = NULL;
+        if(initialized && SDL_GL_GetCurrentContext() == renderer_context)
+            gpu_set_depth_raster(0, 0);
+    }
+}
+
+static int gpu_active_depth(const s_screen *screen)
+{
+    return initialized && SDL_GL_GetCurrentContext() == renderer_context &&
+           depth_pass.target && (!screen || screen == depth_pass.target);
 }
 
 /*
@@ -1959,6 +2247,7 @@ static gpu_image *gpu_sprite_image(s_sprite *sprite)
         return NULL;
     }
     image->owner = sprite;
+    image->depth_owner = 1;
     image->sprite = 1;
     image->width = sprite->width;
     image->height = sprite->height;
@@ -2090,6 +2379,7 @@ static void gpu_free_sprite(s_sprite *sprite)
 void gpu_gl_discard_screen(s_screen *screen)
 {
     gpu_image **link = &image_cache[gpu_image_bucket(screen)];
+    if(depth_pass.target == screen) depth_pass.target = NULL;
     while(*link)
     {
         gpu_image *entry = *link;
@@ -2674,7 +2964,14 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
                             const gpu_water_sampling *water, const gpu_plane_sampling *plane,
                             GLuint plane_texture, const float *curve_weights, int mesh_geometry)
 {
-    int rectangle[4], i, wrap, geometry_ready;
+    int rectangle[4], i, wrap, geometry_ready, coverage_pass;
+    int depth_enabled = depth_pass.target && target->owner == depth_pass.target;
+    const gpu_uniforms *draw_uniforms = depth_enabled ? &depth_uniforms : &uniforms;
+    const s_depthmap *depth_map = method->depth_source;
+    gpu_image *depth_image = NULL;
+    float depth_scale_x = 1.0f, depth_scale_y = 1.0f, depth_offset_x = 0.0f, depth_offset_y = 0.0f;
+    double adjust0 = 0.0, adjust65535 = 0.0;
+    int split_coverage, translucent;
     int indexed = source && source->format == PIXEL_x8;
     int masked = mask != NULL;
     int blend_mode = method->alpha > 0 ? method->alpha : 0;
@@ -2701,6 +2998,40 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
      * partial coverage always reads the completed destination on the GPU. */
     needs_destination = masked || blend_mode != 0 ||
                         (resample != DC_RESAMPLE_NEAREST && (color_key || chroma_enabled));
+
+    if(depth_enabled && source && source->owner && source->depth_owner)
+    {
+        if(source->sprite)
+        {
+            const s_sprite *sprite = (const s_sprite *)source->owner;
+            if(!depth_map) depth_map = sprite->depth;
+            if(depth_map && depth_map->image)
+            {
+                depth_scale_x = 1.0f / depth_map->image->width;
+                depth_scale_y = 1.0f / depth_map->image->height;
+                depth_offset_x = sprite->offsetx * depth_scale_x;
+                depth_offset_y = sprite->offsety * depth_scale_y;
+            }
+        }
+        else
+        {
+            if(!depth_map) depth_map = ((const s_screen *)source->owner)->depth;
+            depth_scale_x = 1.0f / source->width;
+            depth_scale_y = 1.0f / source->height;
+        }
+    }
+    if(depth_enabled && depth_map)
+    {
+        if(!depth_map->image || !(depth_image = gpu_screen_image(depth_map->image, 1))) return 0;
+        adjust0 = method->depth.override ? method->depth.adjust0 : depth_map->adjust0;
+        adjust65535 = method->depth.override ? method->depth.adjust65535 : depth_map->adjust65535;
+        if(!isfinite(adjust0) || !isfinite(adjust65535)) return 0;
+    }
+    /* Masks override blend modes. Fully covered mask pixels remain opaque;
+     * filtered coverage gets a separate no-write draw for its soft edge. */
+    translucent = !masked && blend_mode != 0;
+    split_coverage = depth_enabled && !translucent &&
+                     (masked || (resample != DC_RESAMPLE_NEAREST && (color_key || chroma_enabled)));
 
     /* Finish resource preparation before touching destination pixels. Empty
      * or fully clipped geometry is already a successful, completed draw. */
@@ -2764,10 +3095,10 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
     gpu_set_viewport(target->width, target->height);
     gpu_set_scissor_enabled(1);
     gpu_set_scissor_rectangle(rectangle);
-    gpu_set_draw_raster();
+    gpu_set_draw_raster(depth_enabled);
     gpu_set_color_mask();
-    gpu_use_program();
-    gpu_uniform_integer(uniforms.curve_geometry, &gl_state.material.curve_geometry, curve_weights != NULL);
+    gpu_use_program(depth_enabled ? depth_program : program);
+    gpu_uniform_integer(draw_uniforms->curve_geometry, &gl_state.material.curve_geometry, curve_weights != NULL);
     gpu_bind_texture(0, texture);
     gpu_bind_texture(1, palette_texture);
     gpu_bind_texture(2, masked ? mask->texture : white_texture);
@@ -2777,56 +3108,68 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
     {
         gpu_bind_texture(5, plane_texture);
     }
+    if(depth_enabled) gpu_bind_texture(GPU_DEPTH_TEXTURE_UNIT, depth_image ? depth_image->texture : white_texture);
     gpu_select_texture_unit(0);
 
     /* Keep geometry in engine pixel units and pass the existing drawmethod
      * as material state. Palette, mask and blend tables remain independent
      * textures so changing a color effect preserves the cached source image. */
-    gpu_uniform_pair(uniforms.target_size, &gl_state.material.target_size,
+    if(depth_enabled)
+    {
+        double middle = adjust0 + (adjust65535 - adjust0) * 32768.0 / 65535.0;
+        double base = ((depth_pass.maximum - depth_pass.layer) - middle + 1.0) / depth_pass.span;
+        double step = -(adjust65535 - adjust0) / (65535.0 * depth_pass.span);
+        gpu_uniform_integer(draw_uniforms->depth_texture, &gl_state.material.depth_texture, GPU_DEPTH_TEXTURE_UNIT);
+        gpu_uniform_integer(draw_uniforms->depth_mapped, &gl_state.material.depth_mapped, depth_image != NULL);
+        gpu_uniform_pair(draw_uniforms->depth_transform, &gl_state.material.depth_transform, (float)base, (float)step);
+        gpu_uniform_pair(draw_uniforms->depth_uv_scale, &gl_state.material.depth_uv_scale, depth_scale_x, depth_scale_y);
+        gpu_uniform_pair(draw_uniforms->depth_uv_offset, &gl_state.material.depth_uv_offset, depth_offset_x, depth_offset_y);
+    }
+    gpu_uniform_pair(draw_uniforms->target_size, &gl_state.material.target_size,
                       (float)target->width, (float)target->height);
-    gpu_uniform_pair(uniforms.source_size, &gl_state.material.source_size,
+    gpu_uniform_pair(draw_uniforms->source_size, &gl_state.material.source_size,
                       source ? (float)source->width : 1.0f,
                       source ? (float)source->height : 1.0f);
-    gpu_uniform_integer(uniforms.source, &gl_state.material.source, 0);
-    gpu_uniform_integer(uniforms.palette, &gl_state.material.palette, 1);
+    gpu_uniform_integer(draw_uniforms->source, &gl_state.material.source, 0);
+    gpu_uniform_integer(draw_uniforms->palette, &gl_state.material.palette, 1);
     /* Palette selection changes a row coordinate rather than replacing a
      * shared 1 KiB texture on every alternating indexed draw. Non-indexed
      * draws ignore it; indexed fills retain their source-coverage behavior. */
-    gpu_uniform_float(uniforms.palette_row, &gl_state.material.palette_row,
+    gpu_uniform_float(draw_uniforms->palette_row, &gl_state.material.palette_row,
                        ((float)(palette_selected_slot == GPU_PALETTE_NO_SLOT
                                 ? 0 : palette_selected_slot) + 0.5f) / GPU_PALETTE_CACHE_CAPACITY);
-    gpu_uniform_integer(uniforms.mask, &gl_state.material.mask, 2);
-    gpu_uniform_integer(uniforms.destination, &gl_state.material.destination, 3);
-    gpu_uniform_integer(uniforms.tables, &gl_state.material.tables, 4);
+    gpu_uniform_integer(draw_uniforms->mask, &gl_state.material.mask, 2);
+    gpu_uniform_integer(draw_uniforms->destination, &gl_state.material.destination, 3);
+    gpu_uniform_integer(draw_uniforms->tables, &gl_state.material.tables, 4);
     if(plane)
     {
-        gpu_uniform_integer(uniforms.plane_rows, &gl_state.material.plane_rows, 5);
+        gpu_uniform_integer(draw_uniforms->plane_rows, &gl_state.material.plane_rows, 5);
     }
-    gpu_uniform_integer(uniforms.indexed, &gl_state.material.indexed, indexed);
-    gpu_uniform_integer(uniforms.masked, &gl_state.material.masked, masked);
-    gpu_uniform_integer(uniforms.color_key, &gl_state.material.color_key, color_key);
-    gpu_uniform_integer(uniforms.resample, &gl_state.material.resample, resample);
-    gpu_uniform_integer(uniforms.fill, &gl_state.material.fill, fill);
-    gpu_uniform_integer(uniforms.has_destination, &gl_state.material.has_destination, needs_destination);
-    gpu_uniform_integer(uniforms.blend_mode, &gl_state.material.blend_mode, blend_mode);
-    gpu_uniform_integer(uniforms.tint_mode, &gl_state.material.tint_mode, (int)method->tintmode);
-    gpu_uniform_integer(uniforms.table_mask, &gl_state.material.table_mask, table_mask);
-    gpu_uniform_color(uniforms.fill_color, &gl_state.material.fill_color, primitive ? color : method->fillcolor);
-    gpu_uniform_color(uniforms.tint_color, &gl_state.material.tint_color, method->tintcolor);
-    gpu_uniform_vector(uniforms.channels, &gl_state.material.channels, method->channelr / 255.0f,
+    gpu_uniform_integer(draw_uniforms->indexed, &gl_state.material.indexed, indexed);
+    gpu_uniform_integer(draw_uniforms->masked, &gl_state.material.masked, masked);
+    gpu_uniform_integer(draw_uniforms->color_key, &gl_state.material.color_key, color_key);
+    gpu_uniform_integer(draw_uniforms->resample, &gl_state.material.resample, resample);
+    gpu_uniform_integer(draw_uniforms->fill, &gl_state.material.fill, fill);
+    gpu_uniform_integer(draw_uniforms->has_destination, &gl_state.material.has_destination, needs_destination);
+    gpu_uniform_integer(draw_uniforms->blend_mode, &gl_state.material.blend_mode, blend_mode);
+    gpu_uniform_integer(draw_uniforms->tint_mode, &gl_state.material.tint_mode, (int)method->tintmode);
+    gpu_uniform_integer(draw_uniforms->table_mask, &gl_state.material.table_mask, table_mask);
+    gpu_uniform_color(draw_uniforms->fill_color, &gl_state.material.fill_color, primitive ? color : method->fillcolor);
+    gpu_uniform_color(draw_uniforms->tint_color, &gl_state.material.tint_color, method->tintcolor);
+    gpu_uniform_vector(draw_uniforms->channels, &gl_state.material.channels, method->channelr / 255.0f,
                         method->channelg / 255.0f, method->channelb / 255.0f);
     if(color_rules_supported)
     {
         /* Effective masks are independent from RGB zero. Only active slots
          * require values; disabling all rules does not add texture reads or
          * destination copies. Ignored chroma also clears any earlier mask. */
-        gpu_uniform_integer(uniforms.chroma_enabled, &gl_state.material.chroma_enabled,
+        gpu_uniform_integer(draw_uniforms->chroma_enabled, &gl_state.material.chroma_enabled,
                             (int)chroma_enabled);
-        gpu_uniform_integer(uniforms.substitute_enabled, &gl_state.material.substitute_enabled,
+        gpu_uniform_integer(draw_uniforms->substitute_enabled, &gl_state.material.substitute_enabled,
                             (int)substitute_enabled);
         if(chroma_enabled)
         {
-            gpu_uniform_integer(uniforms.primitive_source, &gl_state.material.primitive_source, primitive);
+            gpu_uniform_integer(draw_uniforms->primitive_source, &gl_state.material.primitive_source, primitive);
         }
         if(chroma_enabled || substitute_enabled)
         {
@@ -2834,14 +3177,14 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
             {
                 if(chroma_enabled & (1u << i))
                 {
-                    gpu_uniform_color_bytes(uniforms.chroma_keys[i], &gl_state.material.chroma_keys[i],
+                    gpu_uniform_color_bytes(draw_uniforms->chroma_keys[i], &gl_state.material.chroma_keys[i],
                                             method->colors.chroma[i]);
                 }
                 if(substitute_enabled & (1u << i))
                 {
-                    gpu_uniform_color_bytes(uniforms.substitute_match[i], &gl_state.material.substitute_match[i],
+                    gpu_uniform_color_bytes(draw_uniforms->substitute_match[i], &gl_state.material.substitute_match[i],
                                             method->colors.substitute[i].match);
-                    gpu_uniform_color_bytes(uniforms.substitute_value[i], &gl_state.material.substitute_value[i],
+                    gpu_uniform_color_bytes(draw_uniforms->substitute_value[i], &gl_state.material.substitute_value[i],
                                             method->colors.substitute[i].replacement);
                 }
             }
@@ -2851,59 +3194,59 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
     {
         /* Legacy shear owns exact row coverage and clipping-adjusted source
          * phases. Its uniforms are independent of explicit affine matrices. */
-        gpu_uniform_vector(uniforms.shear_origin, &gl_state.material.shear_origin,
+        gpu_uniform_vector(draw_uniforms->shear_origin, &gl_state.material.shear_origin,
                            shear->origin[0], shear->origin[1], shear->origin[2]);
-        gpu_uniform_vector(uniforms.shear_extent, &gl_state.material.shear_extent,
+        gpu_uniform_vector(draw_uniforms->shear_extent, &gl_state.material.shear_extent,
                            shear->extent[0], shear->extent[1], shear->extent[2]);
-        gpu_uniform_pair(uniforms.shear_shift, &gl_state.material.shear_shift,
+        gpu_uniform_pair(draw_uniforms->shear_shift, &gl_state.material.shear_shift,
                          shear->shift[0], shear->shift[1]);
-        gpu_uniform_pair(uniforms.shear_source, &gl_state.material.shear_source,
+        gpu_uniform_pair(draw_uniforms->shear_source, &gl_state.material.shear_source,
                          shear->source[0], shear->source[1]);
-        gpu_uniform_pair(uniforms.shear_step, &gl_state.material.shear_step,
+        gpu_uniform_pair(draw_uniforms->shear_step, &gl_state.material.shear_step,
                          shear->step[0], shear->step[1]);
-        gpu_uniform_pair(uniforms.shear_clip, &gl_state.material.shear_clip,
+        gpu_uniform_pair(draw_uniforms->shear_clip, &gl_state.material.shear_clip,
                          shear->clip[0], shear->clip[1]);
     }
     if(water)
     {
         /* One inverse-mapped quad evaluates wave phase/displacement per row
          * in the shader; no CPU-generated strip geometry is submitted. */
-        gpu_uniform_vector(uniforms.water_origin, &gl_state.material.water_origin,
+        gpu_uniform_vector(draw_uniforms->water_origin, &gl_state.material.water_origin,
                            water->origin[0], water->origin[1], water->origin[2]);
-        gpu_uniform_vector(uniforms.water_wave, &gl_state.material.water_wave,
+        gpu_uniform_vector(draw_uniforms->water_wave, &gl_state.material.water_wave,
                            water->wave[0], water->wave[1], water->wave[2]);
-        gpu_uniform_float(uniforms.water_anchor, &gl_state.material.water_anchor, water->anchor);
+        gpu_uniform_float(draw_uniforms->water_anchor, &gl_state.material.water_anchor, water->anchor);
     }
     if(plane)
     {
         /* The cached recurrence contains only intrinsic source-row data.
          * Position and scrolling remain small independent uniform updates. */
-        gpu_uniform_vector(uniforms.plane_origin, &gl_state.material.plane_origin,
+        gpu_uniform_vector(draw_uniforms->plane_origin, &gl_state.material.plane_origin,
                            plane->origin[0], plane->origin[1], plane->origin[2]);
-        gpu_uniform_pair(uniforms.plane_info, &gl_state.material.plane_info,
+        gpu_uniform_pair(draw_uniforms->plane_info, &gl_state.material.plane_info,
                          plane->info[0], plane->info[1]);
     }
     if(affine)
     {
         /* Geometry and color remain separate. These small per-draw values
          * select affine texels for indexed and direct-color materials alike. */
-        gpu_uniform_vector(uniforms.affine_approximate_x, &gl_state.material.affine_approximate_x,
+        gpu_uniform_vector(draw_uniforms->affine_approximate_x, &gl_state.material.affine_approximate_x,
                            affine->approximate_x[0], affine->approximate_x[1], affine->approximate_x[2]);
-        gpu_uniform_vector(uniforms.affine_approximate_y, &gl_state.material.affine_approximate_y,
+        gpu_uniform_vector(draw_uniforms->affine_approximate_y, &gl_state.material.affine_approximate_y,
                            affine->approximate_y[0], affine->approximate_y[1], affine->approximate_y[2]);
-        gpu_uniform_float(uniforms.affine_approximate_d, &gl_state.material.affine_approximate_d,
+        gpu_uniform_float(draw_uniforms->affine_approximate_d, &gl_state.material.affine_approximate_d,
                           affine->approximate_denominator);
-        gpu_uniform_pair(uniforms.affine_anchor, &gl_state.material.affine_anchor,
+        gpu_uniform_pair(draw_uniforms->affine_anchor, &gl_state.material.affine_anchor,
                          affine->anchor[0], affine->anchor[1]);
-        gpu_uniform_pair(uniforms.affine_pivot, &gl_state.material.affine_pivot,
+        gpu_uniform_pair(draw_uniforms->affine_pivot, &gl_state.material.affine_pivot,
                          affine->pivot[0], affine->pivot[1]);
         for(i = 0; i < 8; ++i)
         {
-            gpu_uniform_vector(uniforms.affine_x[i], &gl_state.material.affine_x[i],
+            gpu_uniform_vector(draw_uniforms->affine_x[i], &gl_state.material.affine_x[i],
                                affine->x[i][0], affine->x[i][1], affine->x[i][2]);
-            gpu_uniform_vector(uniforms.affine_y[i], &gl_state.material.affine_y[i],
+            gpu_uniform_vector(draw_uniforms->affine_y[i], &gl_state.material.affine_y[i],
                                affine->y[i][0], affine->y[i][1], affine->y[i][2]);
-            gpu_uniform_float(uniforms.affine_d[i], &gl_state.material.affine_d[i],
+            gpu_uniform_float(draw_uniforms->affine_d[i], &gl_state.material.affine_d[i],
                               affine->denominator[i]);
         }
     }
@@ -2913,16 +3256,25 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
      * Keep each wrap run and draw boundary in original painter order. The
      * fixed index pattern reuses the four vertices without CPU expansion. */
     submit_scope = engine_profile_span_begin();
-    for(q = 0; q < quad_count;)
+    for(coverage_pass = 0; coverage_pass < (split_coverage ? 2 : 1); ++coverage_pass)
     {
-        size_t end = q + 1;
-        wrap = quad_wraps[q];
-        while(end < quad_count && quad_wraps[end] == wrap) ++end;
-        gpu_uniform_integer(uniforms.wrap, &gl_state.material.wrap, wrap);
-        gpu_DrawElements(GL_TRIANGLES, (GLsizei)((end - q) * 6), GL_UNSIGNED_INT,
-                         (const void *)(uintptr_t)((stream_first + q) * 6 * sizeof(GLuint)));
-        batches++;
-        q = end;
+        if(depth_enabled)
+        {
+            int phase = split_coverage ? coverage_pass + 1 : 0;
+            gpu_set_depth_raster(1, !translucent && coverage_pass == 0);
+            gpu_uniform_integer(draw_uniforms->depth_coverage, &gl_state.material.depth_coverage, phase);
+        }
+        for(q = 0; q < quad_count;)
+        {
+            size_t end = q + 1;
+            wrap = quad_wraps[q];
+            while(end < quad_count && quad_wraps[end] == wrap) ++end;
+            gpu_uniform_integer(draw_uniforms->wrap, &gl_state.material.wrap, wrap);
+            gpu_DrawElements(GL_TRIANGLES, (GLsizei)((end - q) * 6), GL_UNSIGNED_INT,
+                             (const void *)(uintptr_t)((stream_first + q) * 6 * sizeof(GLuint)));
+            batches++;
+            q = end;
+        }
     }
     if(glGetError() != GL_NO_ERROR)
     {
@@ -2973,6 +3325,11 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
      * shadow becomes current only when an explicit reader synchronizes it. */
     target->gpu_dirty = 1;
     target->cpu_dirty = 0;
+    if(depth_enabled)
+    {
+        ++stats.depth_draws;
+        if(depth_image) ++stats.depth_mapped_draws;
+    }
     stats.draws++;
     return 1;
 }
@@ -3078,11 +3435,18 @@ static int gpu_mesh_draw_body(s_screen *dest, s_screen *artwork,
 {
     const s_drawmethod *method = drawmethod && (drawmethod->config & DRAWMETHOD_CONFIG_ENABLED)
                                ? drawmethod : &plainmethod;
+    s_drawmethod inherited;
     gpu_image *target, *source;
     const unsigned char *palette;
     size_t triangle, corner;
     ep_scope geometry_scope;
     int collected = 1, result;
+    if(drawmethod && method == &plainmethod && drawmethod->depth_source)
+    {
+        inherited = plainmethod;
+        inherited.depth_source = drawmethod->depth_source;
+        method = &inherited;
+    }
     native_failure = EP_FALLBACK_OTHER;
     if(!dest || !artwork || !vertices || dest->pixelformat != PIXEL_32 ||
        (artwork->pixelformat != PIXEL_x8 && artwork->pixelformat != PIXEL_32) ||
@@ -3289,6 +3653,7 @@ static int gpu_render_image(gpu_image *target, gpu_image *source, gpu_image *mas
 {
     const s_drawmethod *method = drawmethod && (drawmethod->config & DRAWMETHOD_CONFIG_ENABLED)
                               ? drawmethod : &plainmethod;
+    s_drawmethod inherited;
     gpu_transform_parameters parameters;
     gpu_plane_map *plane_map = NULL;
     long long final_x, final_y;
@@ -3296,6 +3661,12 @@ static int gpu_render_image(gpu_image *target, gpu_image *source, gpu_image *mas
     int use_affine = (method->config & DRAWMETHOD_CONFIG_AFFINE) != 0;
     int use_curve = (method->config & DRAWMETHOD_CONFIG_CURVE) != 0;
     int reuse_affine = 0;
+    if(drawmethod && method == &plainmethod && drawmethod->depth_source)
+    {
+        inherited = plainmethod;
+        inherited.depth_source = drawmethod->depth_source;
+        method = &inherited;
+    }
     if(use_affine && !use_curve && !affine_supported)
     {
         native_failure = EP_FALLBACK_TRANSFORM;
@@ -4052,7 +4423,16 @@ static int gpu_screen_clear_body(s_screen *screen)
     gpu_set_clear_color();
     engine_profile_span_end(state_scope, EP_SPAN_GPU_STATE);
     submit_scope = engine_profile_span_begin();
-    glClear(GL_COLOR_BUFFER_BIT);
+    if(target->depth_buffer)
+    {
+        gpu_set_depth_raster(0, 1);
+#if defined(OPENBOR_GLES)
+        gpu_ClearDepthf(1.0f);
+#else
+        gpu_ClearDepth(1.0);
+#endif
+    }
+    glClear(GL_COLOR_BUFFER_BIT | (target->depth_buffer ? GL_DEPTH_BUFFER_BIT : 0));
     if(glGetError() != GL_NO_ERROR)
     {
         gpu_fatal("screen clear");
@@ -4483,7 +4863,7 @@ static int gpu_gif_submit(gpu_image *target, GLuint first, GLuint second, GLuint
     gpu_bind_framebuffer(target->framebuffer);
     gpu_set_viewport(target->width, target->height);
     gpu_set_scissor_enabled(0);
-    gpu_set_draw_raster();
+    gpu_set_draw_raster(0);
     gpu_set_color_mask();
     gpu_UseProgram(gif_program);
     gl_state.program = gif_program;
@@ -5150,7 +5530,7 @@ static int gpu_movie_render(s_screen *destination, const gpu_yuv_source *source,
     gpu_bind_framebuffer(target ? target->framebuffer : 0);
     gpu_set_viewport(width, height);
     gpu_set_scissor_enabled(0);
-    gpu_set_draw_raster();
+    gpu_set_draw_raster(0);
     gpu_set_color_mask();
     if(!destination) gpu_set_clear_color();
     if(visible)
@@ -5276,7 +5656,8 @@ static const gpu_backend renderer_backend = {
     gpu_screen_clear, gpu_screen_copy, gpu_read_screen, gpu_dirty_screen,
     gpu_free_screen, gpu_free_sprite, gpu_dirty_tables,
     gpu_movie_draw_screen, gpu_movie_release,
-    gpu_gif_compose, gpu_gif_merge, gpu_mesh_draw
+    gpu_gif_compose, gpu_gif_merge, gpu_mesh_draw,
+    gpu_begin_depth, gpu_set_drawing_layer, gpu_end_depth, gpu_active_depth
 };
 
 /*
@@ -5427,9 +5808,25 @@ static void gpu_log_capability_result(int native_available)
             "\tGeometry:                          Fixed X, Y or Z displacement; zero samples open holes\n"
             "\tProjection:                        Orthographic or homogeneous 3x4; near/screen clipping\n"
             "\tArtwork:                           Indexed or RGB; shared palette/material stream\n"
-            "\tVisibility:                        Painter order; no depth buffer\n"
+            "\tVisibility:                        Painter layers; optional GPU drawing-depth passes\n"
             "\tScene pixel processing/readback:   None on CPU\n",
             native_available ? "NATIVE - shared desktop/GLES triangle stream" : "UNAVAILABLE");
+    gpu_log("Artwork Drawing Depth\n"
+            "\tRendering path:                    %s\n"
+            "\tCompanion data:                    Grayscale16, high/low bytes in RGBA8; zero valid\n"
+            "\tDefault adjustment:                Sample minus 32768, added to existing drawing Z\n"
+            "\tRemapping:                         Atomic zero/65535 endpoints, including reversed or flat ranges\n"
+            "\tCoordinates:                       Final artwork UV; original sprite canvas crop retained\n"
+            "\tNumeric filtering:                 Nearest, independent of artwork reconstruction\n"
+            "\tOpaque coverage:                   Fragment depth test/write; equal depth keeps painter order\n"
+            "\tSoft coverage and blends:          Depth test without depth writes; zero coverage discarded\n"
+            "\tTarget storage:                    Lazy DEPTH_COMPONENT24; fresh explicit pass\n"
+            "\tCounters:                          Depth passes, participating draws, mapped draws\n"
+            "\tScene pixel processing/readback:   None on CPU\n",
+            !native_available ? "UNAVAILABLE - native scene backend required" :
+            maximum_texture_units > GPU_DEPTH_TEXTURE_UNIT
+                ? "NATIVE - desktop/GLES shader compiled on first pass"
+                : "UNAVAILABLE - seventh fragment sampler required");
     gpu_log("Drawmethod Resampling\n"
             "\tBuilt-in formulas:                 %s\n"
             "\tDefault:                           Nearest (existing exact sampling)\n"
@@ -5540,7 +5937,10 @@ int gpu_gl_init(void)
     plane_cache_warning = plane_upload_warning = 0;
     output_filter_warning = 0;
     launcher_text_warning = 0;
-    maximum_texture_size = 0;
+    maximum_texture_size = maximum_texture_units = 0;
+    depth_pass.target = NULL;
+    depth_program_attempted = 0;
+    compiling_depth_material = 0;
     gpu_log("========== GPU CAPABILITY REPORT ==========");
     if(setting && !strcmp(setting, "0"))
     {
@@ -5605,6 +6005,7 @@ int gpu_gl_init(void)
     }
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum_texture_size);
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
+    maximum_texture_units = units;
     glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_COMPONENTS, &fragment_components);
     limits_error = glGetError();
     if(limits_error != GL_NO_ERROR)
@@ -5623,7 +6024,7 @@ int gpu_gl_init(void)
      * sixth sampler are available. Water needs uniforms only and remains
      * independent from this optional floating-texture capability. */
     if(functions_available && limits_error == GL_NO_ERROR &&
-       maximum_texture_size >= 1536 && units >= GPU_TRACKED_TEXTURE_UNITS)
+       maximum_texture_size >= 1536 && units >= GPU_PLANE_TEXTURE_UNITS)
     {
         plane_textures = gpu_probe_plane_texture();
     }
@@ -5778,70 +6179,7 @@ compile_scene_shader:
 
     /* Resolve locations once for this linked program. Cached values update
      * only on change or ownership invalidation, without driver string lookups. */
-#define GPU_UNIFORM(member, name) uniforms.member = gpu_GetUniformLocation(program, name)
-    GPU_UNIFORM(target_size, "targetSize");
-    GPU_UNIFORM(source_size, "sourceSize");
-    GPU_UNIFORM(source, "sourceTexture");
-    GPU_UNIFORM(palette, "paletteTexture");
-    GPU_UNIFORM(palette_row, "paletteRow");
-    GPU_UNIFORM(mask, "maskTexture");
-    GPU_UNIFORM(destination, "destinationTexture");
-    GPU_UNIFORM(tables, "blendTableTexture");
-    GPU_UNIFORM(indexed, "indexedSource");
-    GPU_UNIFORM(masked, "maskEnabled");
-    GPU_UNIFORM(color_key, "colorKey");
-    GPU_UNIFORM(fill, "fillEnabled");
-    GPU_UNIFORM(has_destination, "hasDestination");
-    GPU_UNIFORM(wrap, "wrapSource");
-    GPU_UNIFORM(resample, "resampleMode");
-    GPU_UNIFORM(curve_geometry, "curveGeometry");
-    GPU_UNIFORM(blend_mode, "blendMode");
-    GPU_UNIFORM(tint_mode, "tintMode");
-    GPU_UNIFORM(table_mask, "blendTableMask");
-    GPU_UNIFORM(fill_color, "fillColor");
-    GPU_UNIFORM(tint_color, "tintColor");
-    GPU_UNIFORM(channels, "channelOpacity");
-    GPU_UNIFORM(chroma_enabled, "chromaEnabled");
-    GPU_UNIFORM(substitute_enabled, "substituteEnabled");
-    GPU_UNIFORM(primitive_source, "primitiveSource");
-    for(digit = 0; digit < DRAWMETHOD_COLOR_SLOTS; ++digit)
-    {
-        char name[32];
-        snprintf(name, sizeof(name), "chromaKeys[%d]", digit);
-        GPU_UNIFORM(chroma_keys[digit], name);
-        snprintf(name, sizeof(name), "substituteMatch[%d]", digit);
-        GPU_UNIFORM(substitute_match[digit], name);
-        snprintf(name, sizeof(name), "substituteValue[%d]", digit);
-        GPU_UNIFORM(substitute_value[digit], name);
-    }
-    GPU_UNIFORM(affine_approximate_x, "affineApproximateX");
-    GPU_UNIFORM(affine_approximate_y, "affineApproximateY");
-    GPU_UNIFORM(affine_approximate_d, "affineApproximateD");
-    GPU_UNIFORM(affine_anchor, "affineAnchor");
-    GPU_UNIFORM(affine_pivot, "affinePivot");
-    GPU_UNIFORM(shear_origin, "shearOrigin");
-    GPU_UNIFORM(shear_extent, "shearExtent");
-    GPU_UNIFORM(shear_shift, "shearShift");
-    GPU_UNIFORM(shear_source, "shearSource");
-    GPU_UNIFORM(shear_step, "shearStep");
-    GPU_UNIFORM(shear_clip, "shearClip");
-    GPU_UNIFORM(water_origin, "waterOrigin");
-    GPU_UNIFORM(water_wave, "waterWave");
-    GPU_UNIFORM(water_anchor, "waterAnchor");
-    GPU_UNIFORM(plane_rows, "planeRowsTexture");
-    GPU_UNIFORM(plane_origin, "planeOrigin");
-    GPU_UNIFORM(plane_info, "planeInfo");
-    for(digit = 0; digit < 8; ++digit)
-    {
-        char name[32];
-        snprintf(name, sizeof(name), "affineX[%d]", digit);
-        GPU_UNIFORM(affine_x[digit], name);
-        snprintf(name, sizeof(name), "affineY[%d]", digit);
-        GPU_UNIFORM(affine_y[digit], name);
-        snprintf(name, sizeof(name), "affineD[%d]", digit);
-        GPU_UNIFORM(affine_d[digit], name);
-    }
-#undef GPU_UNIFORM
+    gpu_resolve_material_uniforms(program, &uniforms);
 
     /* Publish the backend only after shader linking and shared allocation
      * succeed. Image resources remain lazy and follow their owners' lifetime. */
@@ -5885,7 +6223,7 @@ compile_scene_shader:
             (uint64_t)(sizeof(palette_cache) + sizeof(palette_buckets)
                        + sizeof(palette_cache_count) + sizeof(palette_lru_head)
                        + sizeof(palette_lru_tail) + sizeof(palette_selected_slot)),
-            (unsigned)(plane_supported ? GPU_TRACKED_TEXTURE_UNITS : GPU_TEXTURE_UNITS), (uint64_t)sizeof(gl_state),
+            (unsigned)(depth_program ? GPU_TRACKED_TEXTURE_UNITS : plane_supported ? GPU_PLANE_TEXTURE_UNITS : GPU_TEXTURE_UNITS), (uint64_t)sizeof(gl_state),
             (unsigned)GPU_AFFINE_PREPARED_LIMIT,
             (uint64_t)GPU_AFFINE_PREPARED_LIMIT * sizeof(gpu_prepared_affine),
             (unsigned)GPU_PLANE_CACHE_CAPACITY, (unsigned)GPU_PLANE_MAX_ROWS,
@@ -6008,6 +6346,10 @@ int gpu_gl_abandon(void)
     size_t bucket;
     int preserved = 1;
     gpu_unregister_backend();
+    depth_pass.target = NULL;
+    depth_program = 0;
+    depth_program_attempted = 0;
+    compiling_depth_material = 0;
     engine_profile_set_gpu_backend(NULL);
     query_stats.enabled = 0;
     query_stats.abandoned += query_stats.pending;
@@ -6144,6 +6486,10 @@ void gpu_gl_shutdown(void)
     gpu_output_filter_shutdown();
     gpu_launcher_font_shutdown();
     gpu_DeleteProgram(program);
+    if(depth_program) gpu_DeleteProgram(depth_program);
+    depth_program = 0;
+    depth_program_attempted = 0;
+    depth_pass.target = NULL;
     glDeleteTextures(1, &white_texture);
     glDeleteTextures(1, &palette_texture);
     glDeleteTextures(1, &table_texture);
@@ -6280,7 +6626,7 @@ static int gpu_gl_get_filtered_screen_texture_body(s_screen *screen, int filter,
     gpu_bind_framebuffer(output_filter_framebuffer);
     gpu_set_viewport(target_width, target_height);
     gpu_set_scissor_enabled(0);
-    gpu_set_draw_raster();
+    gpu_set_draw_raster(0);
     gpu_set_color_mask();
     gpu_UseProgram(output_filter_program);
     gl_state.program = output_filter_program;
@@ -6392,7 +6738,7 @@ void gpu_gl_prepare_present(void)
 
     /* Reset every texture unit used by scene rendering. Descending order
      * leaves unit zero active for the existing single-texture presenter. */
-    for(unit = (plane_supported ? GPU_TRACKED_TEXTURE_UNITS : GPU_TEXTURE_UNITS) - 1;
+    for(unit = (depth_program ? GPU_TRACKED_TEXTURE_UNITS : plane_supported ? GPU_PLANE_TEXTURE_UNITS : GPU_TEXTURE_UNITS) - 1;
         unit >= 0; unit--)
     {
         gpu_ActiveTexture(GL_TEXTURE0 + unit);

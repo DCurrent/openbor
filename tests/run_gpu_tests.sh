@@ -163,7 +163,7 @@ run_test "$test_build_dir/test_gpu_transform"
 
 # Public scene roots only dispatch native work; explicit CPU image access and
 # indexed asset maintenance are tested with separate mock GPU pixel storage.
-test_scene_sources=(engine/source/gamelib/gpu.c engine/source/gamelib/screen.c
+test_scene_sources=(engine/source/gamelib/depthmap.c engine/source/gamelib/gpu.c engine/source/gamelib/screen.c
     engine/source/gamelib/draw.c engine/source/gamelib/sprite.c
     engine/source/gamelib/spriteq.c engine/source/gamelib/bitmap.c
     engine/source/gamelib/pixelformat.c)
@@ -211,6 +211,17 @@ export SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-offscreen}
 OPENBOR_TEST_BUILD_DIR="$test_build_dir" \
     OPENBOR_TEST_SDL_CFLAGS="${test_sdl_flags[*]}" \
     bash tests/run_drawmethod_color_script_tests.sh
+
+# Verify authored mask ownership/ranges and actual per-pixel occlusion before
+# the broader scene suite. These also run in the existing Linux CI job.
+OPENBOR_TEST_BUILD_DIR="$test_build_dir" \
+    OPENBOR_TEST_SDL_CFLAGS="${test_sdl_flags[*]}" \
+    OPENBOR_TEST_SDL_LIBS="${test_sdl_libs[*]}" \
+    bash tests/run_depth_authoring_tests.sh
+OPENBOR_TEST_BUILD_DIR="$test_build_dir" \
+    OPENBOR_TEST_SDL_CFLAGS="${test_sdl_flags[*]}" \
+    OPENBOR_TEST_SDL_LIBS="${test_sdl_libs[*]}" \
+    bash tests/run_gpu_depth_tests.sh
 
 # Capability failures must be prominent before the first scene draw even when
 # profiling is disabled. Loader interception belongs only to this fixture.

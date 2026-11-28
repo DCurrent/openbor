@@ -13,6 +13,7 @@
 #include <string.h>
 #include <strings.h>
 #include <math.h>
+#include <float.h>
 #include "scriptcommon.h"
 #include "drawmethod_curve.h"
 
@@ -151,6 +152,7 @@ static const char *color_script_name(int property)
         "chromakeyenabled", "substitutea", "substituteb", "substitutec",
         "substituted", "substitutee", "substituteenabled"
     };
+    if(property == DM_DEPTH_RANGE) { return "depthrange"; }
     if(property == DM_RESAMPLE)
     {
         return "resample";
@@ -591,7 +593,12 @@ static void color_script_constants(void)
         COLOR_CONSTANT(DC_CURVE_PROFILE_UNIFORM),
         COLOR_CONSTANT(DC_CURVE_PROFILE_SMOOTH),
         COLOR_CONSTANT(DC_CURVE_WRAP_CLIP),
-        COLOR_CONSTANT(DC_CURVE_WRAP_REPEAT)
+        COLOR_CONSTANT(DC_CURVE_WRAP_REPEAT),
+        COLOR_CONSTANT(DRAWMETHOD_PROPERTY_DEPTH_RANGE),
+        COLOR_CONSTANT(DM_DEPTH_RANGE),
+        COLOR_CONSTANT(DM_DEPTH_SAMPLE_0),
+        COLOR_CONSTANT(DM_DEPTH_SAMPLE_65535),
+        COLOR_CONSTANT(DM_DEPTH_INHERIT)
     };
 #undef COLOR_CONSTANT
     unsigned i;
@@ -1162,6 +1169,118 @@ static void curve_script_copy_and_default(void)
     assert(drawmethod_curve_valid(&color_object.curve));
 }
 
+/* Read depth state through each production API, including inherited NULL. */
+static DOUBLE depth_script_read(enum color_script_api api, int component, int inherited)
+{
+    ScriptVariant result = {0}, *result_pointer = &result;
+    HRESULT status;
+    DOUBLE value = 0;
+    color_script_prepare(api, DM_DEPTH_RANGE);
+    color_script_integer(2, component);
+    if(api == COLOR_COMMON || api == COLOR_COMMON_OBJECT)
+        status = openbor_get_draw_method(color_argument_ptrs, &result_pointer, 3);
+    else if(api == COLOR_OBJECT)
+        status = openbor_get_drawmethod_property((const ScriptVariant *const *)color_argument_ptrs,
+                                                 &result_pointer, 3);
+    else
+        status = openbor_getdrawmethod(color_argument_ptrs, &result_pointer, 3);
+    assert(status == S_OK && result_pointer == &result);
+    if(component == DM_DEPTH_INHERIT)
+    {
+        assert(result.vt == VT_INTEGER && result.lVal == inherited);
+        value = result.lVal;
+    }
+    else if(inherited) { assert(result.vt == VT_EMPTY); }
+    else
+    {
+        assert(result.vt == VT_DECIMAL);
+        value = result.dblVal;
+    }
+    ScriptVariant_Clear(&result);
+    return value;
+}
+
+static void depth_script_pair(enum color_script_api api, DOUBLE first, DOUBLE second)
+{
+    color_script_prepare(api, DM_DEPTH_RANGE);
+    ScriptVariant_ChangeType(&color_arguments[2], VT_DECIMAL);
+    color_arguments[2].dblVal = first;
+    ScriptVariant_ChangeType(&color_arguments[3], VT_DECIMAL);
+    color_arguments[3].dblVal = second;
+}
+
+static void depth_script_contract(enum color_script_api api)
+{
+    static const DOUBLE invalid[] = {NAN, INFINITY, -INFINITY, (DOUBLE)FLT_MAX * 2.0};
+    unsigned i;
+    color_script_reset(api);
+    depth_script_read(api, DM_DEPTH_INHERIT, 1);
+    depth_script_read(api, DM_DEPTH_SAMPLE_0, 1);
+    depth_script_read(api, DM_DEPTH_SAMPLE_65535, 1);
+
+    depth_script_pair(api, -40.5, 80.25);
+    assert(color_script_set(api, 4) == S_OK);
+    depth_script_read(api, DM_DEPTH_INHERIT, 0);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_0, 0) == -40.5);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_65535, 0) == 80.25);
+    for(i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+    {
+        depth_script_pair(api, 10, invalid[i]);
+        assert(FAILED(color_script_set(api, 4)));
+        assert(depth_script_read(api, DM_DEPTH_SAMPLE_0, 0) == -40.5);
+        assert(depth_script_read(api, DM_DEPTH_SAMPLE_65535, 0) == 80.25);
+    }
+    depth_script_pair(api, 10, 20);
+    assert(FAILED(color_script_set(api, 3))); /* Partial pairs never publish. */
+    depth_script_pair(api, 10, 20);
+    color_script_string(3, "20");
+    assert(FAILED(color_script_set(api, 4)));
+    depth_script_pair(api, 10, 20);
+    ScriptVariant_Clear(&color_arguments[3]);
+    assert(FAILED(color_script_set(api, 4)));
+    depth_script_pair(api, 10, 20);
+    color_script_integer(4, 30);
+    assert(FAILED(color_script_set(api, 5)));
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_0, 0) == -40.5);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_65535, 0) == 80.25);
+
+    depth_script_pair(api, 60, -60); /* Reverse mapping remains valid. */
+    assert(color_script_set(api, 4) == S_OK);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_65535, 0) == -60);
+    depth_script_pair(api, 0, 0); /* Zero is an explicit pair, not inherit. */
+    assert(color_script_set(api, 4) == S_OK);
+    depth_script_read(api, DM_DEPTH_INHERIT, 0);
+    assert(depth_script_read(api, DM_DEPTH_SAMPLE_0, 0) == 0);
+    for(i = 0; i < 3; ++i)
+    {
+        depth_script_pair(api, -40, 80);
+        assert(color_script_set(api, 4) == S_OK);
+        color_script_prepare(api, DM_DEPTH_RANGE);
+        if(i == 1) color_script_string(2, "InHeRiT");
+        else if(i == 2) color_script_pointer(2, NULL);
+        assert(color_script_set(api, 3) == S_OK);
+        depth_script_read(api, DM_DEPTH_INHERIT, 1);
+        depth_script_read(api, DM_DEPTH_SAMPLE_0, 1);
+    }
+}
+
+static void depth_script_copy(void)
+{
+    s_drawmethod copied = plainmethod;
+    ScriptVariant result = {0}, *result_pointer = &result;
+    depth_script_pair(COLOR_OBJECT, -23.5, 47.25);
+    assert(color_script_set(COLOR_OBJECT, 4) == S_OK);
+    color_script_arguments();
+    color_script_pointer(0, &copied);
+    color_script_pointer(1, &color_object);
+    assert(openbor_copy_drawmethod(color_argument_ptrs, &result_pointer, 2) == S_OK);
+    color_script_prepare(COLOR_OBJECT, DM_DEPTH_RANGE);
+    assert(color_script_set(COLOR_OBJECT, 3) == S_OK);
+    assert(copied.depth.override && copied.depth.adjust0 == -23.5f &&
+           copied.depth.adjust65535 == 47.25f && !color_object.depth.override);
+    ScriptVariant_Clear(&result);
+}
+
 /*
  * Damon V. Caskey
  * 2026-11-14
@@ -1208,14 +1327,17 @@ int main(void)
         curve_script_invalid((enum color_script_api)api);
     }
     curve_script_copy_and_default();
+    for(api = COLOR_COMMON; api <= COLOR_LEGACY_COMMON; ++api)
+        depth_script_contract((enum color_script_api)api);
+    depth_script_copy();
     assert(color_sorted_searches > 0 && color_atomic_rejections == 60);
-    assert(resample_atomic_rejections == 95 && drawmethod_constant_checks == 68);
+    assert(resample_atomic_rejections == 95 && drawmethod_constant_checks == 73);
     assert(curve_atomic_rejections >= 600);
     color_script_arguments();
     StrCache_Clear();
-    printf("drawmethod color/resample/curve script checks passed: %u constants, "
+    printf("drawmethod color/resample/curve/depth script checks passed: %u constants, "
            "3 production APIs, 5 resample access paths, %u color and %u resample "
-           "and %u curve atomic rejections; copy/default/reset verified; legacy tables sorted\n",
+           "and %u curve atomic rejections; copy/default/reset and paired depth ranges verified; legacy tables sorted\n",
            drawmethod_constant_checks, color_atomic_rejections, resample_atomic_rejections,
            curve_atomic_rejections);
     return 0;

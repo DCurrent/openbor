@@ -41,6 +41,13 @@
  *     sampler2D planeRowsTexture             unit 5, one RGBA32F texel per row
  *     vec3 planeOrigin                      clipped left, image top, source U
  *     vec2 planeInfo                        horizontal center, row-map height
+ *   GPU_DRAW_DEPTH optional variant:
+ *     sampler2D drawingDepthTexture          unit 6, RGBA8 with numeric R:G bytes
+ *     int drawingDepthMapped                companion present; zero uses draw Z
+ *     int drawingDepthCoverage              0=all, 1=opaque, 2=partial coverage
+ *     vec2 drawingDepthTransform            normalized midpoint and sample step
+ *     vec2 drawingDepthUVScale               artwork texels to companion UV
+ *     vec2 drawingDepthUVOffset              original sprite canvas crop offset
  *
  * All samplers use nearest filtering. Indexed source and mask use one-byte
  * textures (desktop LUMINANCE8, GLES3 R8). The palette is a bounded RGBA8 atlas
@@ -71,6 +78,16 @@
  * Color rules alone do not require destination access. Chroma precedes fill
  * and effects; one Substitute mapping follows final byte quantization and
  * cannot repair discarded coverage or fully zero-opacity mask samples.
+ *
+ * Drawing-depth variants sample the numeric companion at the final source
+ * texel after all image transforms. Numeric sampling always remains nearest,
+ * independently of color reconstruction. R is the high byte, G the low byte;
+ * zero is valid data. Default offsets are sample-32768, added to the caller's
+ * existing drawing Z. The CPU supplies a local normalized interval; the GPU
+ * writes fragment depth and uses LEQUAL so later equal-depth draws win.
+ * Opaque/keyed pixels write depth. Soft coverage and destination blends test
+ * without writing it; fully transparent coverage is discarded. Color shaders
+ * outside an explicit drawing-depth pass do not write fragment depth.
  */
 extern const char *gpu_vertex_shader_source;
 extern const char *gpu_fragment_shader_source;

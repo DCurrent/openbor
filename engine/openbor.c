@@ -19,6 +19,8 @@
 #include "soundmix.h"
 #include "gpu.h"
 #include "source/gamelib/meshmap_render.h"
+#include "source/gamelib/drawmethod_depth.h"
+#include "source/gamelib/depthmap.h"
 #include "engine_profile.h"
 #include "video_settings.h"
 #include "source/bitmask.h" // Inline bitmask utility functions.
@@ -26,6 +28,7 @@
 #include <stdbool.h>
 #include <ctype.h>
 #include <limits.h>
+#include <errno.h>
 
 #define NaN 0xAAAAAAAA
 
@@ -6142,6 +6145,7 @@ void load_layer(char *filename, char *maskfilename, int index)
             if (*maskfilename)
             {
                 level->layers[index].gfx.sprite->mask = loadsprite2(maskfilename, &(level->layers[index].size.x), &(level->layers[index].size.y));
+                level->layers[index].gfx.sprite->mask_owned = 1;
                 *maskfilename = 0; // clear mask filename so mask is only used for this one sprite
             }
         }
@@ -6248,6 +6252,106 @@ s_sprite *loadsprite2(char *filename, int *width, int *height)
 }
 
 
+/*
+ * Load artwork and both optional companions as one atomic resource. Alpha
+ * follows the artwork crop; numerical depth keeps the original image canvas.
+ */
+s_sprite *loadsprite_with_companions(const char *filename, const char *alpha_filename,
+                                     const char *depth_filename, int bitmap_format,
+                                     char *error, size_t error_capacity)
+{
+    s_bitmap *artwork = NULL, *alpha = NULL;
+    s_sprite *sprite = NULL, *mask = NULL;
+    s_depthmap *depth = NULL;
+    int clip_left, clip_right, clip_top, clip_bottom;
+    size_t size;
+
+    if(error && error_capacity) { error[0] = 0; }
+    artwork = loadbitmap((char *)filename, packfile, bitmap_format);
+    if(!artwork || !pixel_format_indexed(artwork->pixelformat))
+    {
+        if(error && error_capacity) { snprintf(error, error_capacity, "Unable to load indexed artwork '%s'.", filename); }
+        goto failed;
+    }
+    if(alpha_filename)
+    {
+        alpha = loadbitmap((char *)alpha_filename, packfile, PIXEL_8);
+        if(!alpha || !pixel_format_indexed(alpha->pixelformat) ||
+           alpha->width != artwork->width || alpha->height != artwork->height)
+        {
+            if(error && error_capacity) { snprintf(error, error_capacity, "Alpha mask '%s' must match the artwork's original dimensions.", alpha_filename); }
+            goto failed;
+        }
+    }
+    if(depth_filename)
+    {
+        depth = depthmap_load(depth_filename, packfile, DEPTHMAP_ADJUST0_DEFAULT,
+                             DEPTHMAP_ADJUST65535_DEFAULT, error, error_capacity);
+        if(!depth) { goto failed; }
+        if(!depthmap_matches_dimensions(depth, artwork->width, artwork->height))
+        {
+            if(error && error_capacity) { snprintf(error, error_capacity, "Depth mask '%s' must match the artwork's original dimensions.", depth_filename); }
+            goto failed;
+        }
+    }
+
+    clipbitmap(artwork, &clip_left, &clip_right, &clip_top, &clip_bottom);
+    size = fakey_encodesprite(artwork);
+    if(!size || !(sprite = (calloc)(1, size))) { goto allocation_failed; }
+    encodesprite(-clip_left, -clip_top, artwork, sprite);
+    sprite->offsetx = clip_left;
+    sprite->offsety = clip_top;
+    sprite->srcwidth = artwork->clipped_width;
+    sprite->srcheight = artwork->clipped_height;
+    sprite->canvas_width = artwork->width;
+    sprite->canvas_height = artwork->height;
+
+    if(alpha)
+    {
+        alpha->clipped_x_offset = artwork->clipped_x_offset;
+        alpha->clipped_y_offset = artwork->clipped_y_offset;
+        alpha->clipped_width = artwork->clipped_width;
+        alpha->clipped_height = artwork->clipped_height;
+        size = fakey_encodesprite(alpha);
+        if(!size || !(mask = (calloc)(1, size))) { goto allocation_failed; }
+        encodesprite(-clip_left, -clip_top, alpha, mask);
+        sprite->mask = mask;
+        sprite->mask_owned = 1;
+        mask = NULL;
+    }
+    sprite->depth = depth;
+    depth = NULL;
+    freebitmap(alpha);
+    freebitmap(artwork);
+    return sprite;
+
+allocation_failed:
+    if(error && error_capacity) { snprintf(error, error_capacity, "Unable to allocate sprite and companion images."); }
+failed:
+    freesprite(mask);
+    freesprite(sprite);
+    depthmap_release(depth);
+    freebitmap(alpha);
+    freebitmap(artwork);
+    return NULL;
+}
+
+/* Cache reloads retain exactly the companion combination originally loaded. */
+s_sprite *loadsprite_node(s_sprite_list *node)
+{
+    char error[512];
+    if(!node) { return NULL; }
+    if(!node->sprite)
+    {
+        node->sprite = loadsprite_with_companions(node->filename, node->alpha_filename,
+                                                  node->depth_filename, node->pixelformat,
+                                                  error, sizeof(error));
+        if(!node->sprite) { printf("%s\n", error); }
+    }
+    return node->sprite;
+}
+
+
 // Added to conserve memory
 void resourceCleanUp()
 {
@@ -6269,10 +6373,11 @@ void freesprites()
     {
         if(sprite_list != NULL)
         {
-            gpu_release_sprite(sprite_list->sprite);
-            free(sprite_list->sprite);
+            freesprite(sprite_list->sprite);
             sprite_list->sprite = NULL;
             free(sprite_list->filename);
+            free(sprite_list->alpha_filename);
+            free(sprite_list->depth_filename);
             sprite_list->filename = NULL;
             head = sprite_list->next;
             free(sprite_list);
@@ -6364,7 +6469,7 @@ void cachesprite(int index, int load) {
                         // Load the sprite file, then assign its
                         // new pointer to the sprite map using our
                         // index for the sprite map position.
-                        sprite = loadsprite2(map_node->filename, NULL, NULL);
+                        sprite = loadsprite_node(map_node);
                         map_node->sprite = sprite;
                     }
 
@@ -6377,8 +6482,7 @@ void cachesprite(int index, int load) {
 
                         // Free the target sprite's resources, then remove
                         // its pointer from sprite map.
-                        gpu_release_sprite(sprite);
-                        free(sprite);
+                        freesprite(sprite);
                         map_node->sprite = NULL;
 
                         //printf("uncached sprite: %s\n", map_node->filename);
@@ -6401,167 +6505,162 @@ void cachesprite(int index, int load) {
 * Hard fails on load or allocation failure and sends error
 * to log.
 */
-int loadsprite(char *filename, int offset_x, int offset_y, int bmpformat) {
+static int sprite_companion_path_equal(const char *first, const char *second)
+{
+    return (!first && !second) || (first && second && stricmp(first, second) == 0);
+}
 
-    ptrdiff_t i;
-    ptrdiff_t size;
-    ptrdiff_t len;
-    s_bitmap *bitmap = NULL;
-    int clip_left; 
-    int clip_right; 
-    int clip_top; 
-    int clip_bottom;
-    s_sprite_list *curr = NULL;
-    s_sprite_list *head = NULL;
-    s_sprite_list *toshare = NULL;
+static char *sprite_cache_path_copy(const char *path)
+{
+    size_t size = strlen(path) + 1;
+    char *copy = (malloc)(size);
+    if(copy) { memcpy(copy, path, size); }
+    return copy;
+}
 
-    /*
-    * Look for an already loaded copy of this sprite.
-    * Sprites with the same source image can share pixel data,
-    * but may still need separate sprite map entries if they use
-    * different offsets.
-    */
-    for(i = 0; i < sprites_loaded; i++) {
-        if(sprite_map && sprite_map[i].node) {
-            if(stricmp(sprite_map[i].node->filename, filename) == 0) {
-
-                /*
-                * Some shared sprite nodes may exist without encoded
-                * sprite data loaded yet. Load it on demand before
-                * checking offset values.
-                */
-                if(!sprite_map[i].node->sprite) {
-                    sprite_map[i].node->sprite = loadsprite2(filename, NULL, NULL);
-                }
-
-                /*
-                * The sprite map stores center coordinates relative to
-                * the clipped sprite offset. If the requested offset
-                * matches an existing entry, return that sprite index.
-                */
-                if(sprite_map[i].centerx + sprite_map[i].node->sprite->offsetx == offset_x &&
-                        sprite_map[i].centery + sprite_map[i].node->sprite->offsety == offset_y) {
-                    return i;
-                } else {
-
-                    /*
-                    * Same image, different offset. Keep the existing
-                    * sprite node so the new map entry can share the
-                    * encoded sprite data instead of loading another copy.
-                    */
-                    toshare = sprite_map[i].node;
-                }
-            }
+/* Distinct companions require distinct resources even when artwork is shared. */
+int loadsprite_cached(const char *filename, int offset_x, int offset_y,
+                             int bitmap_format, const char *alpha_filename,
+                             const char *depth_filename, char *error, size_t error_capacity)
+{
+    unsigned i;
+    s_sprite_list *node = NULL;
+    s_sprite *sprite;
+    for(i = 0; i < sprites_loaded; ++i)
+    {
+        s_sprite_list *candidate = sprite_map ? sprite_map[i].node : NULL;
+        if(!candidate || candidate->pixelformat != bitmap_format ||
+           stricmp(candidate->filename, filename) != 0 ||
+           !sprite_companion_path_equal(candidate->alpha_filename, alpha_filename) ||
+           !sprite_companion_path_equal(candidate->depth_filename, depth_filename))
+        {
+            continue;
         }
+        sprite = loadsprite_node(candidate);
+        if(!sprite)
+        {
+            if(error && error_capacity) { snprintf(error, error_capacity, "Unable to reload sprite '%s' and its companions.", filename); }
+            return -1;
+        }
+        if(sprite_map[i].centerx + sprite->offsetx == offset_x &&
+           sprite_map[i].centery + sprite->offsety == offset_y)
+        {
+            return (int)i;
+        }
+        node = candidate;
     }
-
-    /*
-    * If the image was already loaded but the offset did not match,
-    * create a new sprite map entry that points to the existing sprite
-    * node. This avoids duplicate bitmap loads and duplicate encoded
-    * sprite allocations.
-    */
-    if(toshare && toshare->sprite){
-        prepare_sprite_map(sprites_loaded + 1);
-        sprite_map[sprites_loaded].node = toshare;
-        sprite_map[sprites_loaded].centerx = offset_x - toshare->sprite->offsetx;
-        sprite_map[sprites_loaded].centery = offset_y - toshare->sprite->offsety;
-        ++sprites_loaded;
-        return sprites_loaded - 1;
+    if(!node)
+    {
+        sprite = loadsprite_with_companions(filename, alpha_filename, depth_filename,
+                                            bitmap_format, error, error_capacity);
+        if(!sprite) { return -1; }
+        node = (calloc)(1, sizeof(*node));
+        if(node)
+        {
+            node->filename = sprite_cache_path_copy(filename);
+            node->alpha_filename = alpha_filename ? sprite_cache_path_copy(alpha_filename) : NULL;
+            node->depth_filename = depth_filename ? sprite_cache_path_copy(depth_filename) : NULL;
+        }
+        if(!node || !node->filename || (alpha_filename && !node->alpha_filename) ||
+           (depth_filename && !node->depth_filename))
+        {
+            if(node)
+            {
+                free(node->filename);
+                free(node->alpha_filename);
+                free(node->depth_filename);
+                free(node);
+            }
+            freesprite(sprite);
+            if(error && error_capacity) { snprintf(error, error_capacity, "Unable to allocate sprite cache entry."); }
+            return -1;
+        }
+        node->sprite = sprite;
+        sprite->centerx = offset_x - sprite->offsetx;
+        sprite->centery = offset_y - sprite->offsety;
+        node->pixelformat = bitmap_format;
+        node->next = sprite_list;
+        sprite_list = node;
     }
-
-    /*
-    * No usable cached sprite was found, so load the source bitmap from
-    * disk or the active pack file. loadbitmap() returns NULL on any
-    * image open, allocation, or decode failure.
-    */
-    bitmap = loadbitmap(filename, packfile, bmpformat);
-    if(bitmap == NULL) {
-        borShutdown(1, "Unable to load image file '%s'\nAcceptable formats: \n\t - 8bit non-interlaced .png \n\t - 24-bit .png (background only) \n\t - Animated .gif (cutscenes only) \n\n", filename);
-    }
-
-    /*
-    * Trim empty transparent borders from the bitmap before encoding.
-    * The clip values are saved as sprite offsets so the rendered image
-    * still aligns to the original requested position.
-    */
-    clipbitmap(bitmap, &clip_left, &clip_right, &clip_top, &clip_bottom);
-
-    /*
-    * Calculate storage requirements for the encoded sprite data.
-    * fakey_encodesprite() returns the number of bytes needed by
-    * encodesprite() for this bitmap and format.
-    */
-    len = strlen(filename);
-    size = fakey_encodesprite(bitmap);
-    
-    /*
-    * Allocate memory for the new sprite list node, and 
-    * the sprite and filename members of the new node. 
-    * If any of these allocations fail, free any memory 
-    * we allocated for the bitmap, and shut down to avoid 
-    * a crash.
-    */
-    curr = malloc(sizeof(*curr));
-    if(curr == NULL) {
-        freebitmap(bitmap);
-        borShutdown(1, "loadsprite() Out of memory!\n");
-    }
-
-    curr->sprite = malloc(size);
-    curr->filename = malloc(len + 1);
-
-    if(curr->sprite == NULL || curr->filename == NULL) {
-        gpu_release_sprite(curr->sprite);
-        free(curr->sprite);
-        free(curr->filename);
-        free(curr);
-        freebitmap(bitmap);
-        borShutdown(1, "loadsprite() Out of memory!\n");
-    }
-
-    /*
-    * Store the original filename for future cache lookups, then encode
-    * the clipped bitmap into the engine's internal sprite format.
-    */
-    memcpy(curr->filename, filename, len);
-    curr->filename[len] = 0;
-    encodesprite(offset_x - clip_left, offset_y - clip_top, bitmap, curr->sprite);
-    
-    /*
-    * Insert the new sprite node at the head of the global sprite list.
-    * The sprite map below will point at this node by reference.
-    */
-    if(sprite_list == NULL) {
-        sprite_list = curr;
-        sprite_list->next = NULL;
-    } else {
-        head = sprite_list;
-        sprite_list = curr;
-        sprite_list->next = head;
-    }
-
-    /*
-    * Add the new sprite to the sprite map. The map stores the adjusted
-    * center position, while the sprite itself stores the clip offset and
-    * original clipped source dimensions for rendering and collision use.
-    */
     prepare_sprite_map(sprites_loaded + 1);
-    sprite_map[sprites_loaded].node = sprite_list;
-    sprite_map[sprites_loaded].centerx = offset_x - clip_left;
-    sprite_map[sprites_loaded].centery = offset_y - clip_top;
-    sprite_list->sprite->offsetx = clip_left;
-    sprite_list->sprite->offsety = clip_top;
-    sprite_list->sprite->srcwidth = bitmap->clipped_width;
-    sprite_list->sprite->srcheight = bitmap->clipped_height;
-
-    /*
-    * The encoded sprite now owns the data needed by the engine, so the
-    * temporary bitmap can be released before returning the new index.
-    */
-    freebitmap(bitmap);
+    sprite_map[sprites_loaded].node = node;
+    sprite_map[sprites_loaded].centerx = offset_x - node->sprite->offsetx;
+    sprite_map[sprites_loaded].centery = offset_y - node->sprite->offsety;
     ++sprites_loaded;
-    return sprites_loaded - 1;
+    return (int)sprites_loaded - 1;
+}
+
+
+/* Resolve one frame's complete asset set before publishing its sprite index. */
+int loadframe_sprite(const ArgList *arguments, int offset_x, int offset_y,
+                      int bitmap_format, int *mask_index, int *sprite_index,
+                      char *error, size_t error_capacity)
+{
+    const char *artwork, *alpha, *depth;
+    int index;
+    if(!arguments || arguments->count < 2 || arguments->count > 4)
+    {
+        if(error && error_capacity) { snprintf(error, error_capacity, "frame requires artwork and optional alpha/depth image paths (none disables either companion)."); }
+        return 0;
+    }
+    artwork = arguments->args[1];
+    alpha = arguments->count > 2 ? arguments->args[2]
+          : *mask_index >= 0 ? sprite_map[*mask_index].node->filename : NULL;
+    depth = arguments->count > 3 ? arguments->args[3] : NULL;
+    if(alpha && stricmp(alpha, "none") == 0) { alpha = NULL; }
+    if(depth && stricmp(depth, "none") == 0) { depth = NULL; }
+    if(stricmp(artwork, "none") == 0)
+    {
+        if((arguments->count > 2 && alpha) || depth)
+        {
+            if(error && error_capacity) { snprintf(error, error_capacity, "Frames without artwork cannot have alpha or depth companions."); }
+            return 0;
+        }
+        *sprite_index = -1;
+        if(arguments->count > 2) { *mask_index = -1; }
+        return 1;
+    }
+    index = loadsprite_cached(artwork, offset_x, offset_y, bitmap_format,
+                               alpha, depth, error, error_capacity);
+    if(index < 0) { return 0; }
+    *sprite_index = index;
+    *mask_index = -1;
+    return 1;
+}
+
+/* Three image paths can exceed the legacy reader's total 512-byte buffer. */
+int loadframe_command(const char *command_line, int offset_x, int offset_y,
+                       int bitmap_format, int *mask_index, int *sprite_index,
+                       char *error, size_t error_capacity)
+{
+    s_command_argument_reader reader;
+    ArgList arguments = {0};
+    char values[4][MAX_ARG_LEN + 1];
+    const char *value;
+    command_argument_reader_initialize(&reader, command_line, 0);
+    while(command_argument_reader_next(&reader, &value))
+    {
+        size_t length = strlen(value);
+        if(arguments.count >= 4 || length > MAX_ARG_LEN)
+        {
+            if(error && error_capacity) { snprintf(error, error_capacity, "frame requires artwork and at most two companion image paths."); }
+            return 0;
+        }
+        memcpy(values[arguments.count], value, length + 1);
+        arguments.args[arguments.count] = values[arguments.count];
+        ++arguments.count;
+    }
+    return loadframe_sprite(&arguments, offset_x, offset_y, bitmap_format,
+                              mask_index, sprite_index, error, error_capacity);
+}
+
+int loadsprite(char *filename, int offset_x, int offset_y, int bitmap_format)
+{
+    char error[512];
+    int result = loadsprite_cached(filename, offset_x, offset_y, bitmap_format,
+                                   NULL, NULL, error, sizeof(error));
+    if(result < 0) { borShutdown(1, "%s\n", error); }
+    return result;
 }
 
 /*
@@ -19273,7 +19372,17 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 break;
             case CMD_MODEL_DRAWMETHOD:
                 value = GET_ARG(1);
-                if(isNumeric(value))
+                if(stricmp(value, "depthrange") == 0)
+                {
+                    if(!drawmethod_depth_range_parse(&drawmethod,
+                         (const char *const *)(arglist.args + 2),
+                         arglist.count > 2 ? arglist.count - 2 : 0))
+                    {
+                        shutdownmessage = "drawmethod depthrange requires two finite numbers or inherit.";
+                        goto lCleanup;
+                    }
+                }
+                else if(isNumeric(value))
                 {
                     // special effects
                     drawmethod.scalex = GET_INT_ARG(1);
@@ -20412,6 +20521,7 @@ s_model *load_cached_model(char *name, char *owner, char unload)
             {
                 s_command_token frame_token;
                 s_command_token_reader frame_reader;
+                int frame_sprite_index;
 
                 // Command title for log. Details will be added blow accordingly.
                 //printf("\t\t\tFrame: ");
@@ -20419,7 +20529,12 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 if(!newanim) {
                     shutdownmessage = "Cannot add frame: animation not specified!";
                     goto lCleanup;
-                }                
+                }
+                if(arglist.count < 2 || arglist.count > 4)
+                {
+                    shutdownmessage = "frame requires artwork and optional alpha/depth image paths (none disables either companion).";
+                    goto lCleanup;
+                }
 
                 peek = 0;
                 if(frameset && framecount >= 0) {
@@ -20461,7 +20576,15 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 //printf("%d", ++framenum);
                 //printf("\tSprite Path: %s\n", value);
 
-                index = stricmp(value, "none") == 0 ? -1 : loadsprite(value, offset.x, offset.y, nopalette ? PIXEL_x8 : PIXEL_8); //don't use palette for the sprite since it will one palette from the entity's remap list in 24bit mode
+                if(!loadframe_command(buf + pos, offset.x, offset.y,
+                                       nopalette ? PIXEL_x8 : PIXEL_8,
+                                       &maskindex, &frame_sprite_index,
+                                       alert_buffer, sizeof(alert_buffer)))
+                {
+                    shutdownmessage = alert_buffer;
+                    goto lCleanup;
+                }
+                index = frame_sprite_index;
                 
                 if(index >= 0) {
 
@@ -20494,10 +20617,6 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                         }
                     }
 
-                    if(maskindex >= 0) {
-                        sprite_map[index].node->sprite->mask = sprite_map[maskindex].node->sprite;
-                        maskindex = -1;
-                    }
                 }                           
                
                 if(platform[PLATFORM_X] == PLATFORM_DEFAULT_X) { // old style
@@ -23738,18 +23857,13 @@ void free_level(s_level *lv)
             /* Layer surfaces may own either cached sprites or render targets. */
             if(lv->layers[i].gfx.sprite->magic == sprite_magic)
             {
-                gpu_release_sprite(lv->layers[i].gfx.sprite);
-                if(lv->layers[i].gfx.sprite->mask != NULL)
-                {
-                    gpu_release_sprite(lv->layers[i].gfx.sprite->mask);
-                    free(lv->layers[i].gfx.sprite->mask);
-                }
+                freesprite(lv->layers[i].gfx.sprite);
             }
             else if(lv->layers[i].gfx.screen->magic == screen_magic)
             {
-                gpu_release_screen(lv->layers[i].gfx.screen);
+                freescreen(&lv->layers[i].gfx.screen);
             }
-            free(lv->layers[i].gfx.handle);
+            else { free(lv->layers[i].gfx.handle); }
             lv->layers[i].gfx.handle = NULL;
         }
     }
@@ -24843,6 +24957,7 @@ void load_level(char *filename)
             break;
         case CMD_LEVEL_MESHMAP_GEOMETRY:
         case CMD_LEVEL_MESHMAP_TEXTURE:
+        case CMD_LEVEL_MESHMAP_DEPTH:
         case CMD_LEVEL_MESHMAP_ACTIVE:
         case CMD_LEVEL_MESHMAP_AREA:
         case CMD_LEVEL_MESHMAP_BANK:

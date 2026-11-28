@@ -35,9 +35,11 @@
 #include "models.h"
 #include "scriptcommon.h"
 #include "gpu.h"
+#include "depthmap.h"
 #include <float.h>
 #include <limits.h>
 #include <stdint.h>
+#include <math.h>
 
 Varlist global_var_list;
 Script *pcurrentscript = NULL; //used by local script functions
@@ -45,6 +47,94 @@ List theFunctionList;
 static List   scriptheap;
 static s_spawn_entry spawnentry;
 static s_drawmethod drawmethod;
+
+
+/* Optional image arguments use NULL(), not a string-cache lookup sentinel. */
+static int script_optional_image_path(const ScriptVariant *value, const char **path)
+{
+    *path = NULL;
+    if(!value || value->vt == VT_EMPTY || (value->vt == VT_PTR && !value->ptrVal))
+    {
+        return 1;
+    }
+    if(value->vt != VT_STR) { return 0; }
+    *path = StrCache_Get(value->strVal);
+    return *path && **path;
+}
+
+static int script_drawing_depth_value(const ScriptVariant *value, double *number)
+{
+    if(value->vt == VT_INTEGER) { *number = value->lVal; }
+    else if(value->vt == VT_DECIMAL) { *number = value->dblVal; }
+    else { return 0; }
+    return isfinite(*number);
+}
+
+static s_screen *script_drawing_depth_screen(const ScriptVariant *value)
+{
+    s_screen *screen;
+    if(value->vt != VT_PTR || !(screen = value->ptrVal) ||
+       screen->magic != screen_magic || screen->pixelformat != PIXEL_32 ||
+       screen->width <= 0 || screen->height <= 0)
+    {
+        return NULL;
+    }
+    return screen;
+}
+
+/* Explicit composition is for immediate custom-view draws sharing one target. */
+HRESULT openbor_begin_draw_depth(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+{
+    s_screen *screen;
+    double minimum, maximum;
+    int result;
+    if(paramCount != 3 || !(screen = script_drawing_depth_screen(varlist[0])) ||
+       !script_drawing_depth_value(varlist[1], &minimum) ||
+       !script_drawing_depth_value(varlist[2], &maximum) || minimum >= maximum)
+    {
+        printf("begin_draw_depth requires an RGB32 screen and finite minimum Z < maximum Z.\n");
+        *pretvar = NULL;
+        return E_FAIL;
+    }
+    result = !gpu_depth_active(NULL) && gpu_depth_begin(screen, minimum, maximum);
+    ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
+    (*pretvar)->lVal = result;
+    return S_OK;
+}
+
+HRESULT openbor_set_draw_depth(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+{
+    double depth;
+    int result;
+    if(paramCount != 1 || !script_drawing_depth_value(varlist[0], &depth))
+    {
+        printf("set_draw_depth requires one finite drawing Z value.\n");
+        *pretvar = NULL;
+        return E_FAIL;
+    }
+    result = gpu_depth_active(NULL);
+    if(result) { gpu_depth_set_layer(depth); }
+    ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
+    (*pretvar)->lVal = result;
+    return S_OK;
+}
+
+HRESULT openbor_end_draw_depth(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+{
+    s_screen *screen;
+    int result;
+    if(paramCount != 1 || !(screen = script_drawing_depth_screen(varlist[0])))
+    {
+        printf("end_draw_depth requires the RGB32 screen used to begin the pass.\n");
+        *pretvar = NULL;
+        return E_FAIL;
+    }
+    result = gpu_depth_active(screen);
+    if(result) { gpu_depth_end(screen); }
+    ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
+    (*pretvar)->lVal = result;
+    return S_OK;
+}
 
 int            max_indexed_vars = 0;
 int            max_entity_vars = 0;
@@ -413,17 +503,14 @@ void _freeheapnode(void *ptr)
     }
     else if(((s_sprite *)ptr)->magic == sprite_magic)
     {
-        gpu_release_sprite((s_sprite *)ptr);
-        if(((s_sprite *)ptr)->mask)
-        {
-            gpu_release_sprite(((s_sprite *)ptr)->mask);
-            free(((s_sprite *)ptr)->mask);
-        }
+        freesprite((s_sprite *)ptr);
+        return;
     }
     else if(((s_screen *)ptr)->magic == screen_magic)
     {
-        /* Script-owned screens bypass freescreen() during heap cleanup. */
-        gpu_release_screen((s_screen *)ptr);
+        s_screen *screen = ptr;
+        freescreen(&screen);
+        return;
     }
     free(ptr);
 }
@@ -2831,6 +2918,7 @@ enum drawmethod_enum
     _dm_curvescrollx,
     _dm_curvescrolly,
     _dm_curvewrap,
+    _dm_depthrange,
     _dm_the_end,
 };
 
@@ -14760,42 +14848,56 @@ HRESULT openbor_allocscreen(ScriptVariant **varlist , ScriptVariant **pretvar, i
 {
     LONG w, h;
     s_screen *screen;
+    s_depthmap *depth = NULL;
+    const char *depth_filename = NULL;
+    char error[512];
 
-    if(paramCount < 2)
+    if(paramCount < 2 || paramCount > 3 ||
+       FAILED(ScriptVariant_IntegerValue(varlist[0], &w)) ||
+       FAILED(ScriptVariant_IntegerValue(varlist[1], &h)) ||
+       w <= 0 || h <= 0 || w > INT_MAX || h > INT_MAX ||
+       (paramCount == 3 && !script_optional_image_path(varlist[2], &depth_filename)))
     {
         goto allocscreen_error;
     }
-
-    if(FAILED(ScriptVariant_IntegerValue(varlist[0], &w)))
+    if(depth_filename)
     {
-        goto allocscreen_error;
+        depth = depthmap_load(depth_filename, packfile, DEPTHMAP_ADJUST0_DEFAULT,
+                             DEPTHMAP_ADJUST65535_DEFAULT, error, sizeof(error));
+        if(!depth || !depthmap_matches_dimensions(depth, (int)w, (int)h))
+        {
+            printf("allocscreen: %s\n", depth ? "Depth mask must match the screen dimensions." : error);
+            depthmap_release(depth);
+            *pretvar = NULL;
+            return E_FAIL;
+        }
     }
-    if(FAILED(ScriptVariant_IntegerValue(varlist[1], &h)))
-    {
-        goto allocscreen_error;
-    }
-
-
-    ScriptVariant_ChangeType(*pretvar, VT_PTR);
     screen = allocscreen((int)w, (int)h, PIXEL_32);
-    if(screen)
+    if(!screen)
     {
-        clearscreen(screen);
-    }
-    (*pretvar)->ptrVal = (VOID *)screen;
-
-    if((*pretvar)->ptrVal == NULL)
-    {
+        depthmap_release(depth);
         printf("Not enough memory: allocscreen(%d, %d)\n", (int)w, (int)h);
-        (*pretvar) = NULL;
+        *pretvar = NULL;
         return E_FAIL;
     }
-    List_InsertAfter(&scriptheap, (void *)((*pretvar)->ptrVal), "openbor_allocscreen");
+    if(depth && !depthmap_matches_dimensions(depth, screen->width, screen->height))
+    {
+        depthmap_release(depth);
+        freescreen(&screen);
+        printf("allocscreen: Depth mask must match the allocated screen dimensions.\n");
+        *pretvar = NULL;
+        return E_FAIL;
+    }
+    screen->depth = depth;
+    clearscreen(screen);
+    ScriptVariant_ChangeType(*pretvar, VT_PTR);
+    (*pretvar)->ptrVal = screen;
+    List_InsertAfter(&scriptheap, screen, "openbor_allocscreen");
     return S_OK;
 
 allocscreen_error:
-    printf("Function requires 2 int values: allocscreen(int width, int height)\n");
-    (*pretvar) = NULL;
+    printf("Function requires allocscreen(width, height [, depth_image_or_NULL]).\n");
+    *pretvar = NULL;
     return E_FAIL;
 }
 
@@ -14883,6 +14985,7 @@ int mapstrings_drawmethodproperty(ScriptVariant **varlist, int paramCount)
         "curvescrolly",
         "curvetilt",
         "curvewrap",
+        "depthrange",
         "enabled",
         "endsize",
         "fillcolor",
@@ -14961,6 +15064,7 @@ int mapstrings_drawmethodproperty(ScriptVariant **varlist, int paramCount)
         _dm_curvescrolly,
         _dm_curvetilt,
         _dm_curvewrap,
+        _dm_depthrange,
         _dm_enabled,
         _dm_endsize,
         _dm_fillcolor,
@@ -15163,6 +15267,17 @@ HRESULT openbor_changedrawmethod(ScriptVariant **varlist , ScriptVariant **pretv
              (const ScriptVariant *const *)(varlist + 2), paramCount - 2))
         {
             printf("\nScript error: invalid drawmethod curve values or argument count.\n");
+            return E_FAIL;
+        }
+        return S_OK;
+    }
+
+    if(varlist[1]->vt == VT_INTEGER && varlist[1]->lVal == _dm_depthrange)
+    {
+        if(!drawmethod_depth_property_set(pmethod,
+             (const ScriptVariant *const *)(varlist + 2), paramCount - 2))
+        {
+            printf("\nScript error: depthrange requires two finite numbers, NULL(), or inherit.\n");
             return E_FAIL;
         }
         return S_OK;
@@ -15600,6 +15715,18 @@ HRESULT openbor_getdrawmethod(ScriptVariant **varlist , ScriptVariant **pretvar,
     }
 
     ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
+
+    if(varlist[1]->vt == VT_INTEGER && varlist[1]->lVal == _dm_depthrange)
+    {
+        if(!drawmethod_depth_property_get(pmethod,
+             (const ScriptVariant *const *)(varlist + 2), paramCount - 2, *pretvar))
+        {
+            printf("\nScript error: invalid drawmethod depthrange component.\n");
+            *pretvar = NULL;
+            return E_FAIL;
+        }
+        return S_OK;
+    }
 
     if(varlist[1]->vt == VT_INTEGER && varlist[1]->lVal >= _dm_curve &&
        varlist[1]->lVal <= _dm_curvewrap)
@@ -16262,33 +16389,33 @@ HRESULT openbor_unload_model(ScriptVariant **varlist , ScriptVariant **pretvar, 
 // loadsprite(path, maskpath)
 HRESULT openbor_loadsprite(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
-    extern s_sprite *loadsprite2(char * filename, int * width, int * height);
-    s_sprite *spr, *mask;
-    if(paramCount < 1)
+    s_sprite *sprite;
+    const char *alpha_filename = NULL, *depth_filename = NULL;
+    char error[512];
+    if(paramCount < 1 || paramCount > 3 || varlist[0]->vt != VT_STR ||
+       !*StrCache_Get(varlist[0]->strVal) ||
+       (paramCount > 1 && !script_optional_image_path(varlist[1], &alpha_filename)) ||
+       (paramCount > 2 && !script_optional_image_path(varlist[2], &depth_filename)))
     {
         goto loadsprite_error;
     }
-
-    if(varlist[0]->vt != VT_STR)
+    sprite = loadsprite_with_companions(StrCache_Get(varlist[0]->strVal),
+                                        alpha_filename, depth_filename, pixelformat,
+                                        error, sizeof(error));
+    if(!sprite)
     {
-        goto loadsprite_error;
+        printf("loadsprite: %s\n", error);
+        ScriptVariant_Clear(*pretvar);
+        *pretvar = NULL;
+        return E_FAIL;
     }
-
     ScriptVariant_ChangeType(*pretvar, VT_PTR);
-    if((spr = loadsprite2(StrCache_Get(varlist[0]->strVal), NULL, NULL)))
-    {
-        (*pretvar)->ptrVal = (VOID *)spr;
-        if(paramCount > 1 && (mask = loadsprite2(StrCache_Get(varlist[1]->strVal), NULL, NULL)))
-        {
-            spr->mask = mask;
-        }
-        List_InsertAfter(&scriptheap, (void *)spr, "openbor_loadsprite");
-    }
-    //else, it should return an empty value
+    (*pretvar)->ptrVal = sprite;
+    List_InsertAfter(&scriptheap, sprite, "openbor_loadsprite");
     return S_OK;
 
 loadsprite_error:
-    printf("Function need a string parameter: loadsprite(path)\n");
+    printf("Function requires loadsprite(path [, alpha_image_or_NULL [, depth_image_or_NULL]]).\n");
     ScriptVariant_Clear(*pretvar);
     *pretvar = NULL;
     return E_FAIL;

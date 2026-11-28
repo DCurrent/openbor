@@ -8,6 +8,7 @@
  * shared with collision. Artwork pixels never pass through a CPU rasterizer.
  */
 #include "meshmap_render.h"
+#include "depthmap.h"
 #include "spriteq.h"
 #include <float.h>
 #include <limits.h>
@@ -237,6 +238,7 @@ int meshmap_draw(const s_meshmap_store *store, uint32_t id, s_screen *target,
     const s_meshmap *map;
     s_screen *artwork;
     s_meshmap_view default_view;
+    s_drawmethod material;
     if(!store || !target || target->pixelformat != PIXEL_32) return 0;
     map = meshmap_get_const(store, id);
     /* DRAW controls automatic scene participation. An explicit draw remains
@@ -253,8 +255,14 @@ int meshmap_draw(const s_meshmap_store *store, uint32_t id, s_screen *target,
     }
     if(!meshmap_project(map, view, (unsigned)target->width, (unsigned)target->height,
                         (unsigned)artwork->width, (unsigned)artwork->height, &meshmap_draw_buffer)) return 0;
+    /* The companion belongs to the selected map, independently of its color
+     * screen. Resolve it for this synchronous draw without changing shared
+     * artwork or retaining a borrowed map pointer in the native queue. */
+    material = method && (method->config & DRAWMETHOD_CONFIG_ENABLED) ? *method : plainmethod;
+    material.config |= DRAWMETHOD_CONFIG_ENABLED;
+    material.depth_source = (s_depthmap *)map->depth;
     return gpu_draw_mesh(target, artwork, meshmap_draw_buffer.vertices,
-                         meshmap_draw_buffer.triangle_count, method);
+                         meshmap_draw_buffer.triangle_count, &material);
 }
 
 static void meshmap_queue_draw(s_screen *target, void *owner, unsigned id,
@@ -277,12 +285,21 @@ typedef struct meshmap_queue_context
     int offset_x, offset_y;
 } meshmap_queue_context;
 
+static const s_depthmap *meshmap_queue_depth(const void *owner, unsigned id)
+{
+    const s_meshmap_store *store = (const s_meshmap_store *)owner;
+    const s_meshmap *map = meshmap_get_const(store, id);
+    if(!map || !(map->config.flags & MESHMAP_DRAW) || !map->artwork || !map->present_cells
+       || !meshmap_is_active(store, id)) return NULL;
+    return (const s_depthmap *)map->depth;
+}
+
 static int meshmap_queue_visit(const s_meshmap *map, void *context)
 {
     meshmap_queue_context *queue = (meshmap_queue_context *)context;
     if((map->config.flags & MESHMAP_DRAW) && map->artwork && map->present_cells)
-        spriteq_add_mesh(queue->store, map->id, queue->offset_x, queue->offset_y,
-                         map->config.layer, NULL, meshmap_queue_draw);
+        spriteq_add_mesh_depth(queue->store, map->id, queue->offset_x, queue->offset_y,
+                               map->config.layer, NULL, meshmap_queue_draw, meshmap_queue_depth);
     return 1;
 }
 

@@ -33,8 +33,12 @@ void spriteq_add_screen(int x, int y, int z, s_screen *ps, s_drawmethod *pdrawme
  * the ID during playback permits script replacement/removal after queueing. */
 typedef void (*spriteq_mesh_draw_fn)(s_screen *target, void *owner, unsigned id,
                                     int offset_x, int offset_y, const s_drawmethod *method);
+typedef const s_depthmap *(*spriteq_mesh_depth_fn)(const void *owner, unsigned id);
 void spriteq_add_mesh(void *owner, unsigned id, int x, int y, int z,
                      const s_drawmethod *method, spriteq_mesh_draw_fn draw);
+void spriteq_add_mesh_depth(void *owner, unsigned id, int x, int y, int z,
+                           const s_drawmethod *method, spriteq_mesh_draw_fn draw,
+                           spriteq_mesh_depth_fn depth);
 void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int dy);
 
 // Quantity readouts.

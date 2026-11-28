@@ -15,6 +15,7 @@
 
 unsigned fakey_encodesprite(s_bitmap *bitmap);
 unsigned encodesprite(int offsx, int offsy, s_bitmap *bitmap, s_sprite *dest);
+void freesprite(s_sprite *sprite);
 
 /*
  * Damon V. Caskey

@@ -13,6 +13,69 @@
 #include "scriptcommon.h"
 #include "drawmethod_color.h"
 #include "drawmethod_curve.h"
+#include "drawmethod_depth.h"
+
+/* NULL and "inherit" restore the mask's authored pair, including its default. */
+int drawmethod_depth_property_set(s_drawmethod *method,
+                                 const ScriptVariant *const *values, int count)
+{
+    double endpoints[2];
+    int i;
+    if(!method || method == &plainmethod || !values || count < 1 || !values[0])
+    {
+        return 0;
+    }
+    if(count == 1 && (values[0]->vt == VT_EMPTY ||
+       (values[0]->vt == VT_PTR && !values[0]->ptrVal) ||
+       (values[0]->vt == VT_STR &&
+        stricmp(StrCache_Get(values[0]->strVal), "inherit") == 0)))
+    {
+        drawmethod_depth_range_inherit(method);
+        return 1;
+    }
+    if(count != 2) { return 0; }
+    for(i = 0; i < 2; ++i)
+    {
+        if(!values[i]) { return 0; }
+        if(values[i]->vt == VT_INTEGER) { endpoints[i] = values[i]->lVal; }
+        else if(values[i]->vt == VT_DECIMAL) { endpoints[i] = values[i]->dblVal; }
+        else { return 0; }
+    }
+    return drawmethod_depth_range_set(method, endpoints[0], endpoints[1]);
+}
+
+int drawmethod_depth_property_get(const s_drawmethod *method,
+                                 const ScriptVariant *const *values, int count,
+                                 ScriptVariant *result)
+{
+    int component = DM_DEPTH_SAMPLE_0;
+    if(!method || !result || count < 0 || count > 1) { return 0; }
+    if(count)
+    {
+        if(!values || !values[0] || values[0]->vt != VT_INTEGER ||
+           values[0]->lVal < DM_DEPTH_SAMPLE_0 || values[0]->lVal > DM_DEPTH_INHERIT)
+        {
+            return 0;
+        }
+        component = (int)values[0]->lVal;
+    }
+    if(component == DM_DEPTH_INHERIT)
+    {
+        ScriptVariant_ChangeType(result, VT_INTEGER);
+        result->lVal = !method->depth.override;
+    }
+    else if(!method->depth.override)
+    {
+        ScriptVariant_Clear(result);
+    }
+    else
+    {
+        ScriptVariant_ChangeType(result, VT_DECIMAL);
+        result->dblVal = component == DM_DEPTH_SAMPLE_0
+                      ? method->depth.adjust0 : method->depth.adjust65535;
+    }
+    return 1;
+}
 
 /*
  * Damon V. Caskey
@@ -851,6 +914,18 @@ HRESULT openbor_get_drawmethod_property(const ScriptVariant* const* varlist, Scr
         return E_FAIL;
     }
 
+    if(property_id_param == DM_DEPTH_RANGE)
+    {
+        if(!drawmethod_depth_property_get(acting_object, varlist + 2,
+                                          paramCount - 2, *pretvar))
+        {
+            printf("\nScript error: invalid drawmethod depthrange component.\n");
+            *pretvar = NULL;
+            return E_FAIL;
+        }
+        return S_OK;
+    }
+
     if(property_id_param >= DM_CURVE && property_id_param <= DM_CURVE_WRAP)
     {
         if(paramCount != 2 || !drawmethod_curve_property_get(acting_object,
@@ -979,6 +1054,19 @@ HRESULT openbor_set_drawmethod_property(ScriptVariant** varlist, ScriptVariant**
 		printf("\n\nScript error: %s. Unknown property id (%d). \n\n", SELF_NAME, property_id_param);
 		return E_FAIL;
 	}
+
+    if(property_id_param == DM_DEPTH_RANGE)
+    {
+        *pretvar = NULL;
+        if(!drawmethod_depth_property_set((s_drawmethod *)acting_object,
+                                         (const ScriptVariant *const *)(varlist + ARG_VALUE),
+                                         paramCount - ARG_VALUE))
+        {
+            printf("\nScript error: depthrange requires two finite numbers, NULL(), or inherit.\n");
+            return E_FAIL;
+        }
+        return S_OK;
+    }
 
 	/*
 	* Get map of property. This is a struct

@@ -67,6 +67,7 @@ samples = [1, 1000, 65535, 12000, 32768, 45000, 65535, 50000, 1]
 png('geometry.png', 3, 3, 16, 0, [struct.pack('>3H', *samples[i:i+3]) for i in range(0, 9, 3)])
 png('indexed.png', 5, 3, 8, 3, [bytes([0, 1, 1, 0, 1])] * 3, bytes([5, 10, 15, 210, 220, 230]))
 png('rgb.png', 5, 3, 8, 2, [bytes([12, 50, 90] * 5)] * 3)
+png('depth.png', 5, 3, 16, 0, [struct.pack('>5H', 0, 16384, 32768, 49152, 65535)] * 3)
 PY
 
 "$test_compiler" "${test_flags[@]}" \
@@ -74,7 +75,7 @@ PY
     engine/source/openborscript/meshmap.c engine/source/openborscript/level.c \
     engine/source/openborscript/entity.c engine/source/openborscript/constants.c \
     engine/source/openborscript/common_property.c engine/source/utils.c \
-    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_image.c \
+    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_image.c engine/source/gamelib/depthmap.c \
     engine/source/gamelib/pixelformat.c \
     engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c \
     engine/source/scriptlib/List.c -Wl,--gc-sections -Wl,--wrap=checkAlloc \

@@ -146,6 +146,8 @@ typedef enum e_object_type {
     OBJECT_TYPE_MOVIE_PLAYBACK
 } e_object_type;
 
+typedef struct s_depthmap s_depthmap;
+
 typedef struct
 {
     int magic;
@@ -153,6 +155,8 @@ typedef struct
     int	height;
     int pixelformat;
     unsigned char *palette;
+    /* Authored source depth, independent of this screen's GPU depth buffer. */
+    s_depthmap *depth;
     unsigned char data[ANYNUMBER];
 } s_screen;
 
@@ -196,10 +200,14 @@ typedef struct spritestruct
     int offsety;
     int srcwidth;
     int srcheight;
+    int canvas_width;
+    int canvas_height;
     int	width;
     int	height;
     int pixelformat;
     struct spritestruct *mask;
+    int mask_owned;
+    s_depthmap *depth;
     unsigned char *palette;
     int data[ANYNUMBER];
 } s_sprite;
@@ -207,6 +215,9 @@ typedef struct spritestruct
 struct sprite_list
 {
     char *filename;
+    char *alpha_filename;
+    char *depth_filename;
+    int pixelformat;
     s_sprite *sprite;
     int ref;
     struct sprite_list *next;
@@ -379,6 +390,15 @@ typedef struct
     unsigned int substitute_enabled;
 } s_drawmethod_colors;
 
+/* A complete optional pair keeps numeric zero available as an explicit
+ * flattening operation. Queued copies retain the range selected at submission. */
+typedef struct
+{
+    int override;
+    float adjust0;
+    float adjust65535;
+} s_drawmethod_depth;
+
 typedef struct
 {
     unsigned char *table;	// ~~
@@ -417,6 +437,9 @@ typedef struct
 
     /* Inline storage gives queued draws immutable copies of color settings. */
     s_drawmethod_colors colors;
+    s_drawmethod_depth depth;
+    /* Native mesh draws borrow their independently owned companion here. */
+    s_depthmap *depth_source;
     /* Damon V. Caskey, 2026-11-15: queued copies retain their sampler choice. */
     e_drawmethod_resample resample;
 	int tag;				// ~~

@@ -10,9 +10,12 @@
 #include "../gamelib/meshmap.h"
 #include "../gamelib/meshmap_image.h"
 #include "../gamelib/meshmap_render.h"
+#include "../gamelib/depthmap.h"
+#include "../gamelib/gpu.h"
 #include "commands.h"
 
 #include <errno.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stddef.h>
@@ -130,6 +133,13 @@ static int meshmap_script_number(ScriptVariant *argument, double *value)
 static int meshmap_script_bool(ScriptVariant *argument, int *value)
 {
     return meshmap_script_int(argument, value) && (*value == 0 || *value == 1);
+}
+
+static int meshmap_depth_adjustments(double adjust0, double adjust65535)
+{
+    return isfinite(adjust0) && isfinite(adjust65535)
+        && fabs(adjust0) <= FLT_MAX && fabs(adjust65535) <= FLT_MAX
+        && depthmap_adjustments_valid((float)adjust0, (float)adjust65535);
 }
 
 static s_meshmap_store *meshmap_script_store(ScriptVariant *argument)
@@ -317,6 +327,13 @@ HRESULT openbor_get_meshmap_property(ScriptVariant **varlist, ScriptVariant **pr
     case MESHMAP_PROPERTY_GENERATION: meshmap_return_uint64(*pretvar, map->generation); break;
     case MESHMAP_PROPERTY_GEOMETRY: meshmap_return_string(*pretvar, map->geometry_path); break;
     case MESHMAP_PROPERTY_ARTWORK: meshmap_return_string(*pretvar, map->artwork_path); break;
+    case MESHMAP_PROPERTY_DEPTH: meshmap_return_string(*pretvar, map->depth_path); break;
+    case MESHMAP_PROPERTY_DEPTH_ADJUST0:
+        meshmap_return_double(*pretvar, map->depth ? ((s_depthmap *)map->depth)->adjust0 : DEPTHMAP_ADJUST0_DEFAULT);
+        break;
+    case MESHMAP_PROPERTY_DEPTH_ADJUST65535:
+        meshmap_return_double(*pretvar, map->depth ? ((s_depthmap *)map->depth)->adjust65535 : DEPTHMAP_ADJUST65535_DEFAULT);
+        break;
     case MESHMAP_PROPERTY_SAMPLE:
         if(paramCount != 5 || !map->samples
            || !meshmap_script_uint(varlist[3], UINT32_MAX, &column)
@@ -347,7 +364,7 @@ HRESULT openbor_get_meshmap_property(ScriptVariant **varlist, ScriptVariant **pr
  */
 HRESULT openbor_set_meshmap_property(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
-    const char *function = "set_meshmap_property(collection, id, property, value [, column, row])";
+    const char *function = "set_meshmap_property(collection, id, property, value [, column, row | adjust0, adjust65535])";
     s_meshmap_store *store;
     s_meshmap *map;
     s_meshmap_config config;
@@ -414,6 +431,19 @@ HRESULT openbor_set_meshmap_property(ScriptVariant **varlist, ScriptVariant **pr
             if(varlist[3]->vt == VT_STR)
                 ok = meshmap_image_replace_artwork(map, StrCache_Get(varlist[3]->strVal), packfile, error, sizeof(error));
             break;
+        case MESHMAP_PROPERTY_DEPTH:
+        {
+            double adjust0 = DEPTHMAP_ADJUST0_DEFAULT;
+            double adjust65535 = DEPTHMAP_ADJUST65535_DEFAULT;
+            if(varlist[3]->vt != VT_STR || (paramCount != 4 && paramCount != 6)
+               || (paramCount == 6 && (!meshmap_script_number(varlist[4], &adjust0)
+                   || !meshmap_script_number(varlist[5], &adjust65535)))
+               || !meshmap_depth_adjustments(adjust0, adjust65535))
+                return meshmap_script_error(function, "DEPTH expects a PNG path and optional finite adjust0, adjust65535 endpoints");
+            ok = meshmap_image_replace_depth(map, StrCache_Get(varlist[3]->strVal), packfile,
+                    (float)adjust0, (float)adjust65535, error, sizeof(error));
+            break;
+        }
         default: return meshmap_script_error(function, "property is read-only or unknown");
         }
     }
@@ -567,6 +597,7 @@ static HRESULT meshmap_script_draw(ScriptVariant **arguments, ScriptVariant **re
     const char *function = projected ? "draw_meshmap_projected" : "draw_meshmap";
     s_meshmap_store *store;
     s_meshmap_view view;
+    const s_meshmap *map;
     s_screen *target;
     const s_drawmethod *method;
     uint64_t id;
@@ -608,8 +639,11 @@ static HRESULT meshmap_script_draw(ScriptVariant **arguments, ScriptVariant **re
             return meshmap_script_error(function, "screen offsets must be finite numbers");
         meshmap_view_orthographic(&view, offset_x, offset_y);
     }
-    if(!meshmap_get_const(store, (uint32_t)id))
+    if(!(map = meshmap_get_const(store, (uint32_t)id)))
         return meshmap_script_error(function, "map does not exist");
+    /* Direct composition uses the map's current layer. Queued drawing keeps
+     * its separately captured layer and does not pass through this wrapper. */
+    if(gpu_depth_active(target)) gpu_depth_set_layer(map->config.layer);
     meshmap_return_int(*result, meshmap_draw(store, (uint32_t)id, target, &view, method));
     return S_OK;
 }
@@ -902,6 +936,27 @@ int meshmap_level_command(s_meshmap_authoring_context *context, int command,
         return meshmap_image_apply_texture(store, id,
             !stricmp(arguments[1], "none") ? "" : arguments[1],
             packfile, error, error_capacity);
+
+    case CMD_LEVEL_MESHMAP_DEPTH:
+    {
+        double adjust0 = DEPTHMAP_ADJUST0_DEFAULT;
+        double adjust65535 = DEPTHMAP_ADJUST65535_DEFAULT;
+        const char *filename;
+        if(count == 2 && arguments[1] && !stricmp(arguments[1], "none"))
+            filename = "";
+        else if(count == 4 && arguments[3] && arguments[3][0]
+                && meshmap_text_number(arguments[1], &adjust0)
+                && meshmap_text_number(arguments[2], &adjust65535)
+                && meshmap_depth_adjustments(adjust0, adjust65535))
+            filename = arguments[3];
+        else
+            return meshmap_text_error(error, error_capacity,
+                "meshmap_depth expects finite adjust0 adjust65535 depth_png, or none, for the selected index");
+        store = meshmap_text_require_store(error, error_capacity);
+        if(!store) return 0;
+        return meshmap_image_apply_depth(store, id, filename, packfile,
+                    (float)adjust0, (float)adjust65535, error, error_capacity);
+    }
 
     case CMD_LEVEL_MESHMAP_SPACING:
         if(count != 3 || !meshmap_text_number(arguments[1], &config.spacing_u)

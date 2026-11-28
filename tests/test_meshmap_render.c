@@ -9,6 +9,7 @@
 #undef main
 #include "meshmap.h"
 #include "meshmap_render.h"
+#include "depthmap.h"
 #include <limits.h>
 
 static unsigned meshmap_images_checked, meshmap_pixels_checked;
@@ -256,6 +257,85 @@ static void meshmap_test_rejected_projection(void)
     meshmap_store_free(store);
 }
 
+static void meshmap_test_depth_free(void *pointer)
+{
+    s_depthmap *depth = pointer;
+    meshmap_test_artwork_free(depth->image);
+    free(depth);
+}
+
+static s_depthmap *meshmap_test_depth(int reverse)
+{
+    s_depthmap *depth = calloc(1, sizeof(*depth));
+    unsigned pixel;
+    assert(depth);
+    depth->references = 1;
+    depth->adjust0 = -20;
+    depth->adjust65535 = 20;
+    depth->image = resample_screen(4, 4, PIXEL_32, 0);
+    for(pixel = 0; pixel < 16; ++pixel)
+    {
+        int near = ((pixel % 4) < 2) != reverse;
+#if REVERSE_COLOR
+        ((unsigned *)depth->image->data)[pixel] = near ? 0x00ffff00u : 0;
+#else
+        ((unsigned *)depth->image->data)[pixel] = near ? 0x0000ffffu : 0;
+#endif
+    }
+    return depth;
+}
+
+/* One map's left and right artwork halves straddle a different queued layer.
+ * Replacing/removing its companion after queueing verifies that both the pass
+ * range getter and the material draw resolve the current resource by map ID. */
+static void meshmap_test_drawing_depth(void)
+{
+    const unsigned occluder = 0x00335577u;
+    s_meshmap_store *store = meshmap_store_create();
+    s_meshmap *map = meshmap_test_map(store, MESHMAP_AXIS_Y, 0, 0);
+    s_screen *target = resample_screen(64, 64, PIXEL_32, RESAMPLE_BACKGROUND);
+    s_drawmethod method = plainmethod;
+    unsigned pass, x, y;
+    assert(meshmap_set_depth(map, meshmap_test_depth(0), meshmap_test_depth_free, "split depth"));
+    assert(!((s_screen *)map->artwork)->depth); /* Companion belongs to the map. */
+    for(pass = 0; pass < 3; ++pass)
+    {
+        assert(gpu_draw_box(target, 0, 0, 64, 64, RESAMPLE_BACKGROUND, &plainmethod));
+        spriteq_unlock();
+        spriteq_clear();
+        spriteq_add_box(8, 8, 24, 24, 10, (int)occluder, &method);
+        meshmap_queue_native(store, 8, 8);
+        if(pass == 1)
+            assert(meshmap_set_depth(map, meshmap_test_depth(1), meshmap_test_depth_free, "reversed depth"));
+        else if(pass == 2)
+            assert(meshmap_set_depth(map, NULL, NULL, NULL));
+        spriteq_draw(target, 0, INT_MIN, INT_MAX, 0, 0);
+        gpu_sync_cpu(target);
+        for(y = 0; y < 64; ++y)
+        {
+            for(x = 0; x < 64; ++x)
+            {
+                unsigned expected = RESAMPLE_BACKGROUND;
+                if(x >= 8 && x < 32 && y >= 8 && y < 32)
+                {
+                    unsigned u = (x - 8) / 6, v = (y - 8) / 6;
+                    int near = pass == 2 || ((u < 2) != (pass == 1));
+                    expected = near ? meshmap_test_art_pixel(map->artwork, u, v) : occluder;
+                }
+                if((((unsigned *)target->data)[y * 64 + x] & 0xffffffu) != expected)
+                    fprintf(stderr, "mesh depth pass %u pixel %u,%u: got %06x expected %06x\n",
+                            pass, x, y, ((unsigned *)target->data)[y * 64 + x] & 0xffffffu, expected);
+                assert((((unsigned *)target->data)[y * 64 + x] & 0xffffffu) == expected);
+                ++meshmap_pixels_checked;
+            }
+        }
+        ++meshmap_images_checked;
+        spriteq_clear();
+    }
+    meshmap_test_artwork_free(target);
+    meshmap_store_free(store);
+}
+
 int main(void)
 {
     SDL_Window *window;
@@ -282,6 +362,7 @@ int main(void)
     meshmap_test_perspective(1);
     meshmap_test_queue_lifetime();
     meshmap_test_rejected_projection();
+    meshmap_test_drawing_depth();
     assert(gpu_gl_get_stats()->fallback_draws == 0 && gpu_gl_get_stats()->mesh_draws >= 9);
     meshmap_render_shutdown();
     gpu_gl_shutdown();
@@ -292,7 +373,7 @@ int main(void)
     SDL_GL_DeleteContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
-    printf("Meshmap rendering passed: %u independent images, %u pixels; three axes, holes, indexed/RGB textures, perspective and near clipping, explicit/queued visibility, queued replacement/removal, and renderer reinitialization.\n",
+    printf("Meshmap rendering passed: %u independent images, %u pixels; three axes, holes, indexed/RGB textures, perspective and near clipping, per-pixel queued depth, companion replacement/removal, and renderer reinitialization.\n",
            meshmap_images_checked, meshmap_pixels_checked);
     return 0;
 }

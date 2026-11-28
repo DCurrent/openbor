@@ -119,13 +119,7 @@ void _font_unload(s_font *font)
     {
         if(font->token[i] != NULL)
         {
-            gpu_release_sprite(font->token[i]);
-            if(font->token[i]->mask != NULL)
-            {
-                gpu_release_sprite(font->token[i]->mask);
-                free(font->token[i]->mask);
-            }
-            free(font->token[i]);
+            freesprite(font->token[i]);
         }
         font->token[i] = NULL;
     }
@@ -289,6 +283,7 @@ int _font_loadmask(s_font *font, char *filename, char *packfile)
                 goto err;
             }
             encodesprite(-cx, -cy, bitmap, font->token[index]->mask);
+            font->token[index]->mask_owned = 1;
             cw = font->mono ? tw : (font->token[index]->mask->width + (tw / 10));
             if(cw <= 1)
             {

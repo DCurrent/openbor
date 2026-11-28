@@ -260,6 +260,7 @@ typedef enum levelCommand
     CMD_LEVEL_WALL,
     CMD_LEVEL_WATER,
     CMD_LEVEL_WEAPON,
+    CMD_LEVEL_MESHMAP_DEPTH,
 } levelCommands;
 
 typedef enum modelCommand

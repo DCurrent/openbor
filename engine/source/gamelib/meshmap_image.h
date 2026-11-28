@@ -28,6 +28,12 @@ int meshmap_image_replace_geometry(s_meshmap *map, const char *filename,
 /* An empty artwork path removes only the optional picture. */
 int meshmap_image_replace_artwork(s_meshmap *map, const char *filename,
                                   const char *packfilename, char *error, size_t error_capacity);
+/* Depth companions match the artwork canvas, independently of terrain sample
+ * dimensions. Either resource can be declared first; a later mismatch leaves
+ * both previous resources intact. Empty depth paths clear only the companion. */
+int meshmap_image_replace_depth(s_meshmap *map, const char *filename,
+                                const char *packfilename, float adjust0, float adjust65535,
+                                char *error, size_t error_capacity);
 
 /* Independent resource transactions for selected level declarations.
  * Geometry includes its proposed configuration and preserves position and texture.
@@ -42,5 +48,9 @@ int meshmap_image_apply_texture(s_meshmap_store *store, uint32_t id,
                                 const char *texture_filename,
                                 const char *packfilename,
                                 char *error, size_t error_capacity);
+int meshmap_image_apply_depth(s_meshmap_store *store, uint32_t id,
+                              const char *depth_filename, const char *packfilename,
+                              float adjust0, float adjust65535,
+                              char *error, size_t error_capacity);
 
 #endif

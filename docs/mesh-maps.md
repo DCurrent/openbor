@@ -2,7 +2,7 @@
 
 Author: Damon V. Caskey
 
-Date: 2026-11-27
+Date: 2026-11-28
 
 ## Scope of this draft
 
@@ -21,7 +21,8 @@ or rendering backend.
 This implementation is a draft for the `experiment/gpu-palette-cache` branch.
 It supplies the actual terrain and rendering paths, along with regression
 tests. It does not introduce a general rigid-body physics engine, automatic
-world streaming, a level editor or a scene depth buffer. Existing solid
+world streaming or a level editor. Optional [drawing depth masks](depth-maps.md)
+provide per-pixel drawing-Z comparison through the GPU. Existing solid
 entities remain useful for moving platforms, destructible doors and authored
 exceptions.
 
@@ -255,6 +256,8 @@ meshmap_geometry axis minimum maximum geometry_png
 meshmap_position x y z
 meshmap_texture texture_png
 meshmap_texture none
+meshmap_depth adjust_0 adjust_65535 depth_png
+meshmap_depth none
 meshmap_spacing spacing_u spacing_v
 meshmap_config flag [flag ...]
 meshmap_side side
@@ -282,10 +285,10 @@ Every level load starts at 0/0/0/0. Selection persists until another
 advance the index. Selection itself allocates nothing and does not reset an
 existing map. Script APIs continue to take explicit map IDs.
 
-The geometry, position, texture, spacing, config, side, support group,
+The geometry, position, texture, depth, spacing, config, side, support group,
 slope limit, layer, active and bounds commands configure the selected map.
 If it does not yet exist, a valid assignment creates a map with the
-remaining defaults. Geometry, position and texture may be assigned in any
+remaining defaults. Geometry, position, texture and depth may be assigned in any
 order.
 Reselecting an existing map lets these commands change individual settings
 while preserving its other properties.
@@ -316,7 +319,7 @@ gates and are not translated with the map.
 
 `meshmap_texture` loads or replaces the visual surface texture independently
 of geometry. Use `meshmap_texture none` to remove it without affecting
-collision. A texture may be assigned before geometry; it cannot be drawn
+collision. Textures may be assigned before geometry; they cannot be drawn
 until geometry is present. Geometry without a texture remains invisible.
 Each command stages and validates its own resources before changing the
 selected map, so a failed load preserves its previous properties.
@@ -344,7 +347,7 @@ other settings, including the configuration flags:
 | `meshmap_side` | 0 for the negative solid side or 1 for the positive solid side |
 | `meshmap_support_group` | Unsigned 32-bit group ID; 4294967295 means independent support identity |
 | `meshmap_slope_limit` | Maximum walkable slope in degrees, from 0 through 90 |
-| `meshmap_layer` | Signed integer painter layer |
+| `meshmap_layer` | Signed integer drawing layer; baseline for per-pixel depth |
 
 IDs and other integer data fields accept decimal or hexadecimal text.
 
@@ -658,9 +661,11 @@ Function signatures:
 ```text
 get_meshmap_property(collection, id, property [, column, row])
 set_meshmap_property(collection, id, property, value [, column, row])
+set_meshmap_property(collection, id, MESHMAP_PROPERTY_DEPTH, path [, adjust_0, adjust_65535])
 ```
 
-Only `SAMPLE` uses column and row. Prefix every suffix below with
+`SAMPLE` uses column and row. `DEPTH` optionally accepts two adjustment
+endpoints after its path. Prefix every suffix below with
 `MESHMAP_PROPERTY_`.
 
 | Suffix | Access | Meaning |
@@ -676,11 +681,13 @@ Only `SAMPLE` uses column and row. Prefix every suffix below with
 | `FLAGS` | Read/write | Complete flag selection, supplied using named rule constants |
 | `COLLIDE`, `DRAW`, `WALKABLE`, `ONE_WAY`, `DROP_THROUGH` | Read/write | Individual rule switches as integer 0/1 |
 | `SUPPORT_GROUP` | Read/write | Unsigned group ID or `MESHMAP_GROUP_NONE` |
-| `LAYER` | Read/write | Automatic native painter layer |
+| `LAYER` | Read/write | Native queue layer and baseline for immediate mesh draws in an explicit depth pass |
 | `WIDTH`, `HEIGHT` | Read | Geometry dimensions in vertices |
 | `PRESENT_CELLS` | Read | Count of cells with all four corners present |
 | `SAMPLE` | Read/write | Raw uint16 sample at column/row |
 | `GEOMETRY`, `ARTWORK` | Read/write | Resource paths; setters load resources |
+| `DEPTH` | Read/write | Drawing-depth image path; optional setter endpoints follow the path |
+| `DEPTH_ADJUST0`, `DEPTH_ADJUST65535` | Read | Authored drawing-depth endpoint adjustments |
 | `REVISION` | Read | Resource/configuration revision |
 | `GENERATION` | Read | Allocation identity, changes when an ID is recreated |
 | `GATE_ENABLED` | Read/write | 0 makes this gate unrestricted |
@@ -690,6 +697,14 @@ Only `SAMPLE` uses column and row. Prefix every suffix below with
 IDs, selectors, sample coordinates and booleans require integer arguments.
 Use named constants for flags. Geometric quantities accept finite numeric
 values. Requests for an absent map are errors except for `EXISTS`.
+
+`meshmap_depth adjust_0 adjust_65535 depth_png` attaches an independent
+single-channel grayscale16 drawing-depth image to the selected map. Its canvas
+matches the visual texture, and its endpoints are signed adjustments to the
+existing drawing layer. Use `meshmap_depth none` to remove it. Texture and depth
+may be declared in either order; invalid replacements preserve both resources.
+See [drawing depth masks](depth-maps.md) for sprite/screen companions, default
+sample values, drawmethod overrides and explicit composition passes.
 
 ### World-space surface probes
 
@@ -957,7 +972,9 @@ screen_y = world_z - world_y - screeny + gfx_y_offset
 
 Queue entries retain the level collection and numeric map ID. They resolve
 the current resources when drawn. Removing a queued map, replacing its
-artwork or clearing its `DRAW` flag before playback is therefore safe.
+artwork or depth companion, or clearing its `DRAW` flag before playback is
+therefore safe. Their layer is captured when submitted; changing `LAYER`
+after submission affects subsequent queue entries.
 
 ### Explicit draw functions
 
@@ -984,8 +1001,10 @@ from the map and supplied view, not a drawmethod affine or curve transform.
 
 Explicit draws honor active ancestry and available artwork, but do not
 require `MESHMAP_DRAW`. Set `MESHMAP_PROPERTY_DRAW` to 0 for a map rendered exclusively
-through a scripted view. Its `LAYER` controls the automatic scene entry
-only; the caller chooses where a completed subscreen is queued.
+through a scripted view. In an explicit depth pass, each immediate mesh draw
+uses its current `LAYER` as the baseline for per-pixel depth. Without that
+pass, immediate meshes follow call order. The caller separately chooses
+where a completed subscreen is queued.
 
 Without a custom matrix, the projection is
 `screen_x = X + offset_x`, `screen_y = Z - Y + offset_y`.
@@ -1067,11 +1086,14 @@ entry. Release it through the game's usual script-resource teardown after
 the relevant queue is no longer using it; do not free it immediately after
 queueing the frame. Reset the stored global when disposing of it.
 
-There is **no scene Z buffer**. Native layers, explicit draw order and
-subscreen composition determine visibility. Perspective W controls
-projection and texture interpolation, not automatic occlusion between
-terrain, actors or overlapping maps. Self-overlapping projected surfaces
-also follow submission order.
+Optional [drawing depth masks](depth-maps.md) add per-pixel adjustments to
+the existing drawing layer. Native queued composition enables GPU depth
+comparison automatically when a companion is present. Custom-view scripts
+can use `begin_draw_depth()` / `end_draw_depth()` to compose several immediate
+mesh draws and sprites in one shared pass. Perspective W continues to control
+projection and texture interpolation; mesh geometry is not automatically
+converted into a camera-depth buffer. Draws without a depth pass retain their
+established layer/submission ordering.
 
 ## Coding walkthrough
 
@@ -1167,11 +1189,11 @@ bash tests/run_meshmap_render_tests.sh
 | Suite | What it checks |
 | --- | --- |
 | `test_meshmap.c` | Sparse IDs and banks, exact sample decoding/geometry, holes, gates, solids and boundaries, overlapping maps, slope projection and drop identity |
-| `test_meshmap_image.c` | Real grayscale16/interlaced PNGs, preserved values, odd-width indexed/RGB art, corrupt/truncated inputs and atomic resource replacement |
+| `test_meshmap_image.c` | Real grayscale16/interlaced terrain and depth PNGs, valid zero depth, original canvases, odd-width indexed/RGB art, corrupt/truncated inputs and atomic artwork/depth pairing |
 | `test_meshmap_script.c` | Production level/property entry points, constants, integer validation, image loading and property mutation without starting a graphical game |
 | `test_meshmap_entity.c` | Native movement-adapter outcomes for support, holes, slopes, side platforms, bounded steps, body-height obstructions, gates, fixed planes, one-way crests, disconnected platform pieces and drop-through |
 | `test_meshmap_native_hooks.c` | Exact production base/movement functions with unrelated services isolated; explicit zero basemaps, negative mesh floors, direct movement, Y movement events and unchanged legacy floors |
-| `test_meshmap_render.c` | Production renderer output against independent pixel expectations, all axes, holes, palette/RGB sources, perspective, near clipping, explicit/automatic visibility and queued resource changes |
+| `test_meshmap_render.c` | Production renderer output against independent pixel expectations, all axes, holes, palette/RGB sources, perspective, near clipping, explicit/automatic visibility, per-pixel queued depth and companion replacement/removal |
 
 The native-hook runner extracts the current `check_basemap`,
 `check_basemap_index`, `checkbase`, `adjust_base` and `check_move` function
@@ -1181,16 +1203,17 @@ Their unrelated platform/event services are isolated by the fixture; the
 current suite checks 51 native outcomes without starting the full game.
 
 The rendering suite has passed on desktop OpenGL and a verified OpenGL ES
-3.2 host context: nine independently checked images and 36,814 pixel
+3 host context: twelve independently checked images and 49,102 pixel
 comparisons per run. Expected pixels come from analytic rectangles and
 ray/plane intersections, rather than calling the meshmap projection code
 to predict its own results. Existing curve/material regression tests also
 pass.
 
-The core and PNG suites have passed AddressSanitizer and UndefinedBehaviorSanitizer
-with leak detection disabled. LeakSanitizer could not initialize under the
-test environment's ptrace restrictions. Host GLES execution uses the same
-renderer path as Android, but it does not establish results on physical
+Earlier core and terrain-PNG runs passed AddressSanitizer and
+UndefinedBehaviorSanitizer with leak detection disabled. Those runs predate
+the drawing-depth companion additions. LeakSanitizer could not initialize
+under that test environment's ptrace restrictions. Host GLES execution uses
+the same renderer path as Android, but it does not establish results on physical
 Android hardware.
 
 This draft intentionally retains several boundaries:
@@ -1207,8 +1230,9 @@ This draft intentionally retains several boundaries:
   renderer. There is no automatic mesh LOD,
   world streaming, spatial camera hierarchy or retained per-map world VBO.
 - Collision side boundaries do not acquire automatic textured side faces.
-- View projection does not add depth-buffer occlusion or automatically
-  project every entity in a game.
+- View projection does not automatically derive camera depth from mesh
+  geometry or project every entity in a game. Authored drawing-depth
+  companions provide per-pixel occlusion in a shared depth pass.
 - Tests establish specific numerical, resource, adapter and rendering
   behavior. No broad performance benchmark or complete game playthrough
   establishes that every scene will be faster than a wall-based design.

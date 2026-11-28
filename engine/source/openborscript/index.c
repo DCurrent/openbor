@@ -242,6 +242,18 @@ const char *Script_GetFunctionName(void *functionRef)
 	}
 
 	// Drawmethod
+    else if (functionRef == ((void *)openbor_begin_draw_depth))
+    {
+        return "begin_draw_depth";
+    }
+    else if (functionRef == ((void *)openbor_set_draw_depth))
+    {
+        return "set_draw_depth";
+    }
+    else if (functionRef == ((void *)openbor_end_draw_depth))
+    {
+        return "end_draw_depth";
+    }
     else if (functionRef == ((void *)openbor_set_draw_method))
     {
         return "set_draw_method";
@@ -1444,6 +1456,12 @@ void Script_LoadSystemFunctions()
 					(void *)openbor_update_bind, "update_bind");
 
 	// Drawmethod
+    List_InsertAfter(&theFunctionList,
+        (void *)openbor_begin_draw_depth, "begin_draw_depth");
+    List_InsertAfter(&theFunctionList,
+        (void *)openbor_set_draw_depth, "set_draw_depth");
+    List_InsertAfter(&theFunctionList,
+        (void *)openbor_end_draw_depth, "end_draw_depth");
     List_InsertAfter(&theFunctionList,
         (void *)openbor_set_draw_method, "set_draw_method");
     List_InsertAfter(&theFunctionList,

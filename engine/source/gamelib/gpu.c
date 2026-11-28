@@ -19,7 +19,7 @@ static int declined_movie_warning;
 static int declined_gif_frame_warning, declined_gif_merge_warning;
 static const char *const operation_names[GPU_OPERATION_COUNT] = {
     "screen draw", "sprite draw", "rectangle draw", "line draw",
-    "pixel draw", "screen clear", "screen copy", "scene presentation", "mesh draw"
+    "pixel draw", "screen clear", "screen copy", "scene presentation", "mesh draw", "drawing-depth pass"
 };
 
 /*
@@ -554,4 +554,27 @@ void gpu_invalidate_tables(void)
     {
         active_backend->invalidate_tables();
     }
+}
+
+/* Drawing-depth passes remain GPU-only, like ordinary scene submission. */
+int gpu_depth_begin(s_screen *target, double minimum, double maximum)
+{
+    return active_backend && active_backend->depth_begin
+        && active_backend->depth_begin(target, minimum, maximum);
+}
+
+void gpu_depth_set_layer(double drawing_z)
+{
+    if(active_backend && active_backend->depth_layer) active_backend->depth_layer(drawing_z);
+}
+
+void gpu_depth_end(s_screen *target)
+{
+    if(active_backend && active_backend->depth_end) active_backend->depth_end(target);
+}
+
+int gpu_depth_active(const s_screen *target)
+{
+    return active_backend && active_backend->depth_active
+        && active_backend->depth_active(target);
 }
