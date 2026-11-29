@@ -206,6 +206,11 @@ test_gpu_sources=(engine/source/gamelib/gpu.c engine/source/gamelib/gpu_shader.c
     "${test_profile_sources[@]}")
 export SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-offscreen}
 
+# Damon V. Caskey, 2026-11-29: exercise real RGB PNG decoding and indexed font
+# exclusion before creator APIs and driver-dependent sprite comparisons.
+OPENBOR_TEST_BUILD_DIR="$test_build_dir" \
+    bash tests/run_rgb_sprite_assets_tests.sh
+
 # The script entry points need SDL headers but no graphics context. Reuse the
 # standalone runner so local focused checks and the full suite test one path.
 OPENBOR_TEST_BUILD_DIR="$test_build_dir" \
@@ -222,6 +227,13 @@ OPENBOR_TEST_BUILD_DIR="$test_build_dir" \
     OPENBOR_TEST_SDL_CFLAGS="${test_sdl_flags[*]}" \
     OPENBOR_TEST_SDL_LIBS="${test_sdl_libs[*]}" \
     bash tests/run_gpu_depth_tests.sh
+
+# RGB sprites use the same native material, mask, depth and texture lifecycle
+# as indexed sprites, while retaining direct color and opaque black pixels.
+OPENBOR_TEST_BUILD_DIR="$test_build_dir" \
+    OPENBOR_TEST_SDL_CFLAGS="${test_sdl_flags[*]}" \
+    OPENBOR_TEST_SDL_LIBS="${test_sdl_libs[*]}" \
+    bash tests/run_gpu_rgb_sprite_tests.sh
 
 # Capability failures must be prominent before the first scene draw even when
 # profiling is disabled. Loader interception belongs only to this fixture.

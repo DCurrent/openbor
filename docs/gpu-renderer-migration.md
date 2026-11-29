@@ -2,7 +2,7 @@
 
 Author: Damon V. Caskey
 
-Date: 2026-11-20
+Date: 2026-11-29
 
 ## Scope
 
@@ -43,9 +43,10 @@ layout or each platform's default appearance. See [Video controls](video-control
 
 `PIXEL_32` is the scene target format. Indexed artwork remains supported as
 `PIXEL_8` or `PIXEL_x8` image storage; indexed sprites use GPU index textures
-and a separate palette texture. Indexed asset processing is distinct from a
-scene color mode. Main scenes, launcher screens, and script-created screens
-use RGB32.
+and a separate palette texture. RGB24 PNG sprites retain their source colors
+in `PIXEL_32` storage and use direct color textures. Indexed asset processing
+is distinct from a scene color mode. Main scenes, launcher screens, and
+script-created screens use RGB32.
 
 Desktop and Android video initialization reject non-RGB32 scene requests
 before changing live video state. Shared engine headers also enforce 64-bit
@@ -66,6 +67,7 @@ formats.
 | --- | --- |
 | RGB32 screens and scene composition | GPU textures and framebuffer objects |
 | Indexed sprites, source palettes and remaps | Cached index textures, bounded resident palette atlas, and draw-time palette lookup |
+| RGB24 PNG sprites | Exact source RGB in cached direct color textures; shared transforms, materials, masks and depth companions |
 | Alpha-mask sprites | Separate indexed opacity texture, existing precedence and opacity equation |
 | Existing scale, flip and rotation transforms | GPU pixel sampling with existing transform parameters |
 | Drawmethod resampling | Nearest default; opt-in bilinear/movie, three named cubics and Lanczos 2/3 on the GPU, with per-texel palette/key/mask coverage |
@@ -550,14 +552,45 @@ the shader rejects those pixels before texture sampling. Hardware frame-time
 measurements determine the resulting balance between less CPU work and more
 fragment coverage.
 
+## RGB24 sprite assets
+
+Sprite artwork accepts RGB PNG files with eight bits per color channel, as well
+as existing indexed images. Use the ordinary sprite filename in animation
+frames, icons, player arrows, hole sprites, sprite layers, or script
+`loadsprite()` calls. The loader selects the source representation automatically.
+Fonts continue to use indexed artwork.
+
+RGB PNG images retain their full source color values in `PIXEL_32` storage.
+Indexed sprites retain their indices and palette behavior. Models can mix both
+types of frame: model palettes and palette remaps apply to indexed frames,
+while RGB frames use their stored colors. Fill, tint, blending, chroma,
+Substitute, transforms and resampling use the shared native drawing path.
+Replica shadows retain the source's chroma and requested zero-key coverage
+while using their own shadow color and blending.
+
+Every RGB source pixel is initially opaque, including black. Explicitly
+requested background/zero-key transparency still keys RGB black in sprite
+layers. Use drawmethod chroma keys to remove selected source colors, or an
+indexed opacity-mask companion for partial transparency. Embedded PNG
+transparency is not imported: RGB `tRNS` metadata is ignored, and RGBA PNG files
+are not accepted as sprites.
+The high byte of `PIXEL_32` remains unused. Existing indexed mask arithmetic
+and precedence are preserved.
+
+Opacity and depth companions use the original image canvas. Sprite origins,
+offsets and depth-map alignment retain their ordinary authoring behavior.
+Depth companions remain grayscale16 PNG files. Font images, opacity masks and
+palette-remap images continue through their indexed loading paths.
+
 ## Sprite residency
 
-Sprites retain their compact RLE-encoded CPU source. On the first supported
-native draw, the renderer decodes that source into a temporary index buffer,
-uploads an indexed GPU texture, and frees the temporary buffer. Later draws
-reuse the texture across frames; they do not decode or upload the image again.
-Separate resident palettes preserve cheap color swaps, and opacity masks use
-their own cached index textures.
+Indexed sprites retain their compact RLE-encoded CPU source. On the first
+supported native draw, the renderer decodes that source into a temporary index
+buffer, uploads an indexed GPU texture, and frees the temporary buffer. RGB
+sprites retain packed RGB32 pixels and upload a direct color texture. Later
+draws reuse the resident texture across frames. Separate resident palettes
+preserve indexed color swaps, and opacity masks use their own cached index
+textures.
 
 The GPU copy lasts until sprite release, re-encoding, or native context
 shutdown. The CPU source supports asset access and rebuilding resources after
@@ -941,9 +974,9 @@ and bounded preparation are documented in [Curve transforms](curve-transforms.md
 Arbitrary projective matrices, general 3D scene/depth semantics and authored
 multi-point paths remain separate features.
 
-Future programmable materials should apply after source color decoding so
-indexed palettes and direct RGB assets can share geometry and material effects.
-True-color recoloring also needs a defined authoring contract: color transforms,
-lookup textures and optional region masks can express different kinds of color
-changes. RGB values alone do not retain the palette-index identities that
-indexed artwork currently supplies.
+Indexed palettes and direct RGB assets share geometry and material effects
+after source color decoding. Future programmable materials can extend that
+stage. Further true-color recoloring would need its own authoring contract:
+color transforms, lookup textures and optional region masks express different
+kinds of color changes. RGB values alone do not retain the palette-index
+identities that indexed artwork supplies.

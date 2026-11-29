@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <limits.h>
 #include <zlib.h>
+#include <png.h>
 
 #include "utils.h"
 #include "types.h"
@@ -956,6 +957,180 @@ s_bitmap *loadbitmap(char *filename, char *packfile, int format)
     #endif
 
     return bitmap;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * The sprite loader owns its libpng state on the heap. Decode failures use
+ * longjmp, so every resource modified after setjmp must remain reachable
+ * through this unchanged reader pointer until the common release path runs.
+ */
+typedef struct sprite_bitmap_png_reader
+{
+    png_structp png;
+    png_infop info;
+    int handle;
+    const char *filename;
+    png_bytep *rows;
+    s_bitmap *bitmap;
+} sprite_bitmap_png_reader;
+
+static void sprite_bitmap_png_error(png_structp png, png_const_charp message)
+{
+    sprite_bitmap_png_reader *reader = (sprite_bitmap_png_reader *)png_get_error_ptr(png);
+    printf("\n\n Error: Cannot load sprite image %s: %s.\n",
+           reader ? reader->filename : "(unknown)", message);
+    png_longjmp(png, 1);
+}
+
+static void sprite_bitmap_png_warning(png_structp png, png_const_charp message)
+{
+    (void)png;
+    (void)message;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Read through the packfile boundary rather than an unbounded memory cursor.
+ * Split only for the public int-sized read interface. Short reads include
+ * truncated PNG chunks and must unwind the complete decoder transaction.
+ */
+static void sprite_bitmap_png_read(png_structp png, png_bytep destination, png_size_t bytes)
+{
+    sprite_bitmap_png_reader *reader = (sprite_bitmap_png_reader *)png_get_io_ptr(png);
+    while(bytes)
+    {
+        int amount = bytes > INT_MAX ? INT_MAX : (int)bytes;
+        if(readpackfile(reader->handle, destination, amount) != amount)
+            png_error(png, "Truncated PNG");
+        destination += amount;
+        bytes -= (png_size_t)amount;
+    }
+}
+
+static void sprite_bitmap_png_release(sprite_bitmap_png_reader *reader)
+{
+    if(!reader) return;
+    if(reader->png) png_destroy_read_struct(&reader->png, &reader->info, NULL);
+    if(reader->handle >= 0) closepackfile(reader->handle);
+    free(reader->rows);
+    freebitmap(reader->bitmap);
+    free(reader);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Select a sprite's storage from its PNG color type. Indexed/grayscale
+ * sources retain the established loader and requested palette ownership.
+ * RGB24 sources become exact engine RGB32 words with their full authored
+ * width. No palette quantization, gamma correction, alpha expansion or
+ * transparent-color substitution is performed here. PNG tRNS metadata is
+ * therefore ignored; drawmethod chroma and companion masks control coverage.
+ * Fonts, palette reads and opacity-mask callers keep using loadbitmap().
+ */
+s_bitmap *loadspritebitmap(char *filename, char *packfile, int indexed_format)
+{
+    sprite_bitmap_png_reader *reader;
+    s_bitmap *result;
+    const char *extension;
+    char path[MAX_BUFFER_LEN];
+    int length;
+
+    if(!filename || !filename[0] || !pixel_format_indexed(indexed_format)) return NULL;
+    extension = get_image_extension(filename);
+    if(extension && stricmp(extension, ".png")) return NULL;
+    length = snprintf(path, sizeof(path), extension ? "%s" : "%s.png", filename);
+    if(length < 0 || (size_t)length >= sizeof(path)) return NULL;
+
+    /* Parenthesized standard allocation keeps partially built reader state
+     * nullable without changing the engine's other allocation wrappers. */
+    reader = (sprite_bitmap_png_reader *)(calloc)(1, sizeof(*reader));
+    if(!reader) return NULL;
+    reader->handle = -1;
+    reader->filename = filename;
+    reader->handle = openpackfile(path, packfile);
+    if(reader->handle < 0)
+    {
+        sprite_bitmap_png_release(reader);
+        return NULL;
+    }
+    reader->png = png_create_read_struct(PNG_LIBPNG_VER_STRING, reader,
+                                         sprite_bitmap_png_error, sprite_bitmap_png_warning);
+    if(!reader->png)
+    {
+        sprite_bitmap_png_release(reader);
+        return NULL;
+    }
+    if(setjmp(png_jmpbuf(reader->png)))
+    {
+        sprite_bitmap_png_release(reader);
+        return NULL;
+    }
+    reader->info = png_create_info_struct(reader->png);
+    if(!reader->info) png_error(reader->png, "Cannot allocate PNG information");
+    png_set_read_fn(reader->png, reader, sprite_bitmap_png_read);
+    png_set_crc_action(reader->png, PNG_CRC_ERROR_QUIT, PNG_CRC_ERROR_QUIT);
+    png_read_info(reader->png, reader->info);
+    {
+        png_uint_32 width, height;
+        int depth, color, interlace;
+        size_t row, count, index;
+        unsigned char *pixels;
+
+        png_get_IHDR(reader->png, reader->info, &width, &height, &depth,
+                     &color, &interlace, NULL, NULL);
+        if(depth != 8 || (color != PNG_COLOR_TYPE_RGB &&
+                         color != PNG_COLOR_TYPE_PALETTE && color != PNG_COLOR_TYPE_GRAY))
+            png_error(reader->png, "Use indexed or RGB24 PNG artwork; embedded alpha is unsupported");
+
+        if(color != PNG_COLOR_TYPE_RGB)
+        {
+            /* Closing the probe before the legacy loader opens the image
+             * keeps one owner per pack handle and leaves its byte RLE input
+             * and palette behavior unchanged. */
+            sprite_bitmap_png_release(reader);
+            return loadbitmap(filename, packfile, indexed_format);
+        }
+        if(!width || !height || width > INT_MAX || height > INT_MAX ||
+           (size_t)width > (UINT_MAX - sizeof(s_sprite)) / sizeof(uint32_t) / (size_t)height)
+            png_error(reader->png, "Sprite dimensions exceed encoded storage range");
+        count = (size_t)width * (size_t)height;
+        if((size_t)height > SIZE_MAX / sizeof(*reader->rows))
+            png_error(reader->png, "PNG row directory is too large");
+
+        /* Request four explicit bytes per source pixel, then pack with
+         * colour32() after decoding so endian/channel layout follows the
+         * engine on every target. The added byte carries no source alpha. */
+        png_set_filler(reader->png, 0, PNG_FILLER_AFTER);
+        png_set_interlace_handling(reader->png);
+        png_read_update_info(reader->png, reader->info);
+        if(png_get_rowbytes(reader->png, reader->info) != (size_t)width * sizeof(uint32_t))
+            png_error(reader->png, "Unexpected RGB PNG row layout");
+        reader->bitmap = allocbitmap((int)width, (int)height, PIXEL_32);
+        reader->rows = (png_bytep *)(malloc)((size_t)height * sizeof(*reader->rows));
+        if(!reader->bitmap || !reader->rows) png_error(reader->png, "Cannot allocate RGB sprite pixels");
+        /* The legacy structure declares a two-byte trailing placeholder.
+         * Address the allocated payload from its object offset so checked
+         * copies do not treat that placeholder as the pixel-plane extent. */
+        pixels = (unsigned char *)reader->bitmap + offsetof(s_bitmap, data);
+        for(row = 0; row < (size_t)height; ++row)
+            reader->rows[row] = pixels + row * (size_t)width * sizeof(uint32_t);
+        png_read_image(reader->png, reader->rows);
+        png_read_end(reader->png, reader->info);
+        for(index = 0; index < count; ++index)
+        {
+            unsigned char *pixel = pixels + index * sizeof(uint32_t);
+            uint32_t packed = colour32(pixel[0], pixel[1], pixel[2]);
+            memcpy(pixel, &packed, sizeof(packed));
+        }
+    }
+    result = reader->bitmap;
+    reader->bitmap = NULL;
+    sprite_bitmap_png_release(reader);
+    return result;
 }
 
 int loadimagepalette(char *filename, char *packfile, unsigned char *pal)

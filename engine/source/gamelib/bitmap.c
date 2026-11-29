@@ -27,26 +27,33 @@
 s_bitmap *allocbitmap(int width, int height, int format)
 {
     s_bitmap *b;
-    ptrdiff_t psize, extrab;
-    /* Indexed images remain valid sources; scene pixels use RGB32 only. */
+    size_t psize, extrab, total;
+    /* Indexed images and packed RGB artwork share these allocation bounds. */
     if(format != PIXEL_8 && format != PIXEL_x8 && format != PIXEL_32)
     {
         return NULL;
     }
-    if(width * height == 0)
+    if(width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / (size_t)height)
     {
         return NULL;
     }
-    psize = width * height * pixelbytes[(int)format];
+    /*
+     * Damon V. Caskey
+     * 2026-11-29
+     * Image dimensions come from assets. Widen before multiplication and
+     * account for the palette/alignment tail before requesting any storage.
+     */
+    psize = (size_t)width * (size_t)height;
+    if(psize > SIZE_MAX / (size_t)pixelbytes[format]) return NULL;
+    psize *= (size_t)pixelbytes[format];
     extrab = (4 - psize % 4) % 4;
+    total = sizeof(*b);
     if(format == PIXEL_x8)
     {
-        b = (s_bitmap *)malloc(sizeof(s_bitmap) + psize + extrab + PAL_BYTES);
+        total += extrab + PAL_BYTES;
     }
-    else
-    {
-        b = (s_bitmap *)malloc(sizeof(s_bitmap) + psize);
-    }
+    if(psize > SIZE_MAX - total) return NULL;
+    b = (s_bitmap *)malloc(total + psize);
     if(b)
     {
         b->width = width;
@@ -146,16 +153,41 @@ void getbitmap(int x, int y, int width, int height, s_bitmap *bitmap, s_screen *
 void flipbitmap(s_bitmap *bitmap)
 {
     int x, xo, y;
-    int xsize = bitmap->width;
-    int ysize = bitmap->height;
+    int xsize, ysize;
+    if(!bitmap || !pixel_format_supported(bitmap->pixelformat)) return;
+    xsize = bitmap->width;
+    ysize = bitmap->height;
+
+    /*
+     * Damon V. Caskey
+     * 2026-11-29
+     * Packed RGB artwork reverses whole pixel words. Indexed artwork keeps
+     * its original byte representation and palette identities.
+     */
+    if(bitmap->pixelformat == PIXEL_32)
+    {
+        uint32_t *pixels = (uint32_t *)bitmap->data;
+        for(y = 0; y < ysize; ++y)
+        {
+            size_t row = (size_t)y * (size_t)xsize;
+            for(x = 0, xo = xsize - 1; x < xsize / 2; ++x, --xo)
+            {
+                uint32_t temporary = pixels[row + x];
+                pixels[row + x] = pixels[row + xo];
+                pixels[row + xo] = temporary;
+            }
+        }
+        return;
+    }
 
     for(y = 0; y < ysize; y++)
     {
         for(x = 0, xo = xsize - 1; x < xsize / 2; x++, xo--)
         {
-            unsigned char t = bitmap->data[y * xsize + x];
-            bitmap->data[y * xsize + x] = bitmap->data[y * xsize + xo];
-            bitmap->data[y * xsize + xo] = t;
+            size_t row = (size_t)y * (size_t)xsize;
+            unsigned char t = bitmap->data[row + x];
+            bitmap->data[row + x] = bitmap->data[row + xo];
+            bitmap->data[row + xo] = t;
         }
     }
 }
@@ -170,13 +202,35 @@ void clipbitmap(s_bitmap *bitmap, int *clip_left, int *clip_right, int *clip_top
 
     int x, y;
     int clip, clear;
-    int xsize = bitmap->width;
-    int ysize = bitmap->height;
-    int fullwidth = bitmap->width;
+    int xsize, ysize, fullwidth;
     int top_clipmove = 0;
     int left_clipmove = 0;
     int bottom_clipmove = 0;
     int right_clipmove = 0;
+
+    if(!bitmap || !pixel_format_supported(bitmap->pixelformat)) return;
+    xsize = fullwidth = bitmap->width;
+    ysize = bitmap->height;
+
+    /*
+     * Damon V. Caskey
+     * 2026-11-29
+     * RGB artwork has no implicit transparent color. Preserve its complete
+     * source rectangle, including black borders, so origins, masks and depth
+     * companions remain in the authored canvas. Drawmethod chroma is applied
+     * later by the renderer and must not remove asset pixels during loading.
+     */
+    if(bitmap->pixelformat == PIXEL_32)
+    {
+        bitmap->clipped_x_offset = bitmap->clipped_y_offset = 0;
+        bitmap->clipped_width = bitmap->width;
+        bitmap->clipped_height = bitmap->height;
+        if(clip_left) *clip_left = 0;
+        if(clip_right) *clip_right = 0;
+        if(clip_top) *clip_top = 0;
+        if(clip_bottom) *clip_bottom = 0;
+        return;
+    }
 
 
 
@@ -187,7 +241,7 @@ void clipbitmap(s_bitmap *bitmap, int *clip_left, int *clip_right, int *clip_top
         clear = 1;
         for(x = 0; x < xsize && clear; x++)
         {
-            if(bitmap->data[y * xsize + x] != TRANS_INDEX)
+            if(bitmap->data[(size_t)y * (size_t)xsize + x] != TRANS_INDEX)
             {
                 clear = 0;
             }
@@ -242,7 +296,7 @@ void clipbitmap(s_bitmap *bitmap, int *clip_left, int *clip_right, int *clip_top
         clear = 1;
         for(x = 0; x < xsize && clear; x++)
         {
-            if(bitmap->data[y * xsize + x] != TRANS_INDEX)
+            if(bitmap->data[(size_t)y * (size_t)xsize + x] != TRANS_INDEX)
             {
                 clear = 0;
             }
@@ -270,7 +324,7 @@ void clipbitmap(s_bitmap *bitmap, int *clip_left, int *clip_right, int *clip_top
         clear = 0;
         for(x = 0; x < xsize; x++)
         {
-            if(bitmap->data[y * xsize + x] != TRANS_INDEX)
+            if(bitmap->data[(size_t)y * (size_t)xsize + x] != TRANS_INDEX)
             {
                 break;
             }
@@ -298,7 +352,7 @@ void clipbitmap(s_bitmap *bitmap, int *clip_left, int *clip_right, int *clip_top
         clear = 0;
         for(x = fullwidth - 1; x >= left_clipmove; x--)
         {
-            if(bitmap->data[y * fullwidth + x] != TRANS_INDEX)
+            if(bitmap->data[(size_t)y * (size_t)fullwidth + x] != TRANS_INDEX)
             {
                 break;
             }

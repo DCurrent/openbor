@@ -17224,6 +17224,9 @@ HRESULT openbor_getgfxproperty(ScriptVariant **varlist , ScriptVariant **pretvar
             }
             else
             {
+                /* Damon V. Caskey, 2026-11-29: sprite pixel queries preserve
+                 * their source representation, just like screen queries:
+                 * an unsigned palette index or the engine's packed RGB. */
                 v = (LONG)sprite_get_pixel(sprite, x, y);
             }
             break;

@@ -2184,24 +2184,42 @@ static int gpu_active_depth(const s_screen *screen)
 /*
  * Damon V. Caskey
  * 2026-11-12
- * Decode the engine's RLE sprite once into an indexed GPU source. Palette
- * choice remains a separate draw-time lookup, preserving cheap color swaps.
+ * 2026-11-29 - Cache packed RGB sprites alongside indexed RLE artwork.
+ * Indexed sprites decode once into a one-byte texture, retaining separate
+ * draw-time palette selection. RGB sprites already own tightly packed engine
+ * color words and upload directly into RGBA8 storage using the platform's
+ * established byte order. Their fourth byte remains unused, like RGB screens.
+ * Both textures retain sprite identity until release or re-encoding; the CPU
+ * sprite payload remains available to reconstruct a replacement GL context.
  */
 static gpu_image *gpu_sprite_image(s_sprite *sprite)
 {
     gpu_image *image;
-    unsigned char *pixels;
-    int x, y;
-    size_t bucket;
-    if(!sprite || sprite->width <= 0 || sprite->height <= 0 ||
+    unsigned char *decoded = NULL;
+    const void *pixels;
+    int x, y, format;
+    size_t bucket, pixel_count;
+    if(!sprite || !pixel_format_supported(sprite->pixelformat))
+    {
+        native_failure = EP_FALLBACK_SOURCE_FORMAT;
+        return NULL;
+    }
+    if(sprite->width <= 0 || sprite->height <= 0 ||
        sprite->width > maximum_texture_size || sprite->height > maximum_texture_size)
     {
         native_failure = EP_FALLBACK_IMAGE_SIZE;
         return NULL;
     }
+    format = pixel_format_indexed(sprite->pixelformat) ? PIXEL_x8 : PIXEL_32;
     image = gpu_find_image(sprite, 1);
     if(image)
     {
+        if(image->width != sprite->width || image->height != sprite->height ||
+           image->format != format)
+        {
+            native_failure = EP_FALLBACK_RESOURCE;
+            return NULL;
+        }
         return image;
     }
     if((size_t)sprite->width > SIZE_MAX / (size_t)sprite->height)
@@ -2209,41 +2227,51 @@ static gpu_image *gpu_sprite_image(s_sprite *sprite)
         native_failure = EP_FALLBACK_IMAGE_SIZE;
         return NULL;
     }
-    pixels = (unsigned char *)calloc((size_t)sprite->width, (size_t)sprite->height);
-    if(!pixels)
+    pixel_count = (size_t)sprite->width * sprite->height;
+    if(format == PIXEL_32 && pixel_count > SIZE_MAX / sizeof(uint32_t))
     {
-        native_failure = EP_FALLBACK_RESOURCE;
+        native_failure = EP_FALLBACK_IMAGE_SIZE;
         return NULL;
     }
-
-    /* Each row offset is relative to its own table entry. Zero-filled gaps
-     * preserve the transparent palette index while encoded runs supply the
-     * visible indices. Check both lengths before writing into the row. */
-    for(y = 0; y < sprite->height; y++)
+    pixels = sprite->data;
+    if(format == PIXEL_x8)
     {
-        const unsigned char *line = (const unsigned char *)&sprite->data[y] + sprite->data[y];
-        x = 0;
-        while(*line != 0xff)
+        decoded = (unsigned char *)calloc(pixel_count, 1);
+        if(!decoded)
         {
-            int skip = *line++;
-            int run = *line++;
-            if(skip > sprite->width - x || run > sprite->width - x - skip)
-            {
-                native_failure = EP_FALLBACK_OTHER;
-                free(pixels);
-                return NULL;
-            }
-            x += skip;
-            memcpy(pixels + (size_t)y * sprite->width + x, line, (size_t)run);
-            line += run;
-            x += run;
+            native_failure = EP_FALLBACK_RESOURCE;
+            return NULL;
         }
+        /* Each row offset is relative to its own table entry. Zero-filled
+         * gaps retain indexed transparency while runs supply visible indices.
+         * Packed RGB never enters this byte-RLE decoder. */
+        for(y = 0; y < sprite->height; y++)
+        {
+            const unsigned char *line = (const unsigned char *)&sprite->data[y] + sprite->data[y];
+            x = 0;
+            while(*line != 0xff)
+            {
+                int skip = *line++;
+                int run = *line++;
+                if(skip > sprite->width - x || run > sprite->width - x - skip)
+                {
+                    native_failure = EP_FALLBACK_OTHER;
+                    free(decoded);
+                    return NULL;
+                }
+                x += skip;
+                memcpy(decoded + (size_t)y * sprite->width + x, line, (size_t)run);
+                line += run;
+                x += run;
+            }
+        }
+        pixels = decoded;
     }
     image = (gpu_image *)calloc(1, sizeof(*image));
     if(!image)
     {
         native_failure = EP_FALLBACK_RESOURCE;
-        free(pixels);
+        free(decoded);
         return NULL;
     }
     image->owner = sprite;
@@ -2251,10 +2279,12 @@ static gpu_image *gpu_sprite_image(s_sprite *sprite)
     image->sprite = 1;
     image->width = sprite->width;
     image->height = sprite->height;
-    image->format = PIXEL_x8;
-    image->texture = gpu_new_texture(image->width, image->height, GPU_INDEX_INTERNAL_FORMAT,
-                                     GPU_INDEX_FORMAT, GL_UNSIGNED_BYTE, pixels);
-    free(pixels);
+    image->format = format;
+    image->texture = gpu_new_texture(image->width, image->height,
+                                     format == PIXEL_32 ? GL_RGBA8 : GPU_INDEX_INTERNAL_FORMAT,
+                                     format == PIXEL_32 ? GPU_PACKED_FORMAT : GPU_INDEX_FORMAT,
+                                     format == PIXEL_32 ? GPU_PACKED_TYPE : GL_UNSIGNED_BYTE, pixels);
+    free(decoded);
     if(!image->texture)
     {
         gpu_delete_image(image);
@@ -2976,7 +3006,12 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
     int masked = mask != NULL;
     int blend_mode = method->alpha > 0 ? method->alpha : 0;
     int resample = primitive ? DC_RESAMPLE_NEAREST : method->resample;
-    int color_key = !primitive && (source_is_sprite ||
+    /* Damon V. Caskey - 2026-11-29
+     * Indexed sprites reserve index zero for coverage. Packed RGB sprites
+     * have no reserved color: black stays visible unless the caller requests
+     * background transparency or a matching chroma rule. Mask opacity remains
+     * independent of source RGB and the unused packed high byte. */
+    int color_key = !primitive && ((source_is_sprite && indexed) ||
                     (method->config & DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY));
     int needs_destination;
     int self_draw = source == target;
@@ -4028,8 +4063,10 @@ int gpu_gl_draw_screen_scaled(s_screen *target, s_screen *source,
 /*
  * Damon V. Caskey
  * 2026-11-12
- * Draw a cached indexed sprite with its current palette, pivot and optional
- * independent opacity mask. Cached uploads are reused across frames.
+ * 2026-11-29 - Share sprite geometry and materials with packed RGB artwork.
+ * Draw a cached sprite with its pivot and optional independent opacity mask.
+ * Indexed sources select their current palette; RGB sources sample their own
+ * colors. Source uploads are reused while drawing settings change per call.
  */
 static int gpu_sprite_draw_body(s_screen *dest, s_sprite *sprite, int x, int y, const s_drawmethod *method)
 {
@@ -4045,12 +4082,13 @@ static int gpu_sprite_draw_body(s_screen *dest, s_sprite *sprite, int x, int y, 
     {
         return 1;
     }
-    if(sprite->pixelformat != PIXEL_x8 && sprite->pixelformat != PIXEL_8)
+    if(!pixel_format_supported(sprite->pixelformat))
     {
         native_failure = EP_FALLBACK_SOURCE_FORMAT;
         goto fallback;
     }
-    if(sprite->mask && (sprite->mask->width != sprite->width || sprite->mask->height != sprite->height))
+    if(sprite->mask && (!pixel_format_indexed(sprite->mask->pixelformat) ||
+                       sprite->mask->width != sprite->width || sprite->mask->height != sprite->height))
     {
         native_failure = EP_FALLBACK_MASK;
         goto fallback;
@@ -6230,7 +6268,7 @@ compile_scene_shader:
             (uint64_t)GPU_PLANE_CACHE_CAPACITY * GPU_PLANE_MAX_ROWS * sizeof(gpu_plane_row));
     gpu_query_init();
     gpu_log_capability_result(1);
-    fprintf(stderr, "Native GPU scene renderer enabled (RGB32 targets, indexed textures).\n");
+    fprintf(stderr, "Native GPU scene renderer enabled (RGB32 targets, indexed and RGB textures).\n");
     return 1;
 shader_failed:
     /* Retry only less demanding variants, releasing every failed program.

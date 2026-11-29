@@ -2,7 +2,7 @@
 
 Author: Damon V. Caskey
 
-Date: 2026-11-20
+Date: 2026-11-29
 
 ## Scope
 
@@ -12,8 +12,8 @@ colors, with no reserved black, white, red, green, or blue entries.
 
 Chroma makes matching source pixels transparent for that draw. Substitute
 replaces an exact final RGB result, including a color produced by blending.
-These operations work with indexed sprites, indexed or RGB32 source screens,
-and dots, lines, and boxes, using an RGB32 destination. Existing transforms,
+These operations work with indexed and RGB sprites, indexed or RGB32 source
+screens, and dots, lines, and boxes, using an RGB32 destination. Existing transforms,
 clipping, repeat order, palette lookup, and blend behavior remain in effect.
 
 The native renderer executes supported color rules in its fragment shader.
@@ -24,16 +24,18 @@ Indexed asset copies, resets and explicit CPU image access do not apply these
 drawmethod controls. Valid settings remain stored in the drawmethod for later
 supported native draws.
 
-These are reusable drawmethod controls; public programmable materials and
-RGB24 asset loading remain separate work. Games must opt into these rules
-explicitly.
+These are reusable drawmethod controls. Games must opt into these rules
+explicitly. RGB24 sprites use the same color controls after sampling their
+stored RGB values; palette selection and remapping apply to indexed artwork.
+See [RGB24 sprite assets](gpu-renderer-migration.md#rgb24-sprite-assets) for
+the supported source files and transparency behavior.
 
 ## Processing order
 
 1. Resolve source coverage and the sampled texel. Existing sprite gaps and
    requested zero-key transparency still apply.
 2. Resolve indexed color through the current source palette or drawmethod
-   palette override.
+   palette override, or read direct RGB source color.
 3. Compare the resolved RGB against enabled chroma keys. Matching samples leave
    the destination untouched. Dots, lines, and boxes compare their supplied
    primitive color.
@@ -58,11 +60,13 @@ Filtered color and coverage then enter the material operations above, while
 Substitute still examines the final output bytes. Transparent contributing
 texels cannot introduce their RGB into a neighboring visible sample.
 
-Sprite transparent index zero remains a hole regardless of its palette RGB.
-For screens, existing requested zero-key behavior also takes precedence:
-indexed zero or RGB black discarded by that setting cannot be restored by
-Substitute. Opaque black from a nonzero palette entry remains eligible unless
-an enabled chroma key matches it.
+Indexed sprite transparent index zero remains a hole regardless of its palette RGB.
+RGB sprites retain black as an ordinary opaque source color. Enabled chroma
+keys and indexed opacity masks determine their transparent regions.
+For screens and sprite layers, explicitly requested background/zero-key
+transparency also takes precedence: indexed zero or RGB black discarded by
+that setting cannot be restored by Substitute. Opaque black from a nonzero
+palette entry remains eligible unless an enabled chroma key matches it.
 
 ## Constant-based API
 

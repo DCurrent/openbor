@@ -209,6 +209,8 @@ typedef struct spritestruct
     int mask_owned;
     s_depthmap *depth;
     unsigned char *palette;
+    /* Damon V. Caskey, 2026-11-29: indexed sources use row-offset byte RLE;
+     * PIXEL_32 sources store width * height packed RGB words, without alpha. */
     int data[ANYNUMBER];
 } s_sprite;
 
@@ -217,6 +219,8 @@ struct sprite_list
     char *filename;
     char *alpha_filename;
     char *depth_filename;
+    /* Requested indexed palette policy, retained for reload. The decoded
+     * sprite selects PIXEL_32 independently when its source is RGB artwork. */
     int pixelformat;
     s_sprite *sprite;
     int ref;

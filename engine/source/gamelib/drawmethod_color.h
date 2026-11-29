@@ -125,4 +125,29 @@ static inline int drawmethod_set_chroma_enabled(s_drawmethod *method, unsigned m
     return 1;
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Replica shadows sample the same artwork with their own fill and blend.
+ * Preserve the source's active color-key coverage so RGB cutouts retain their
+ * silhouette. Final-color substitutions, tint and shadow material settings
+ * are independent. Stored rules on a disabled source method stay inactive.
+ */
+static inline void drawmethod_copy_coverage(s_drawmethod *destination,
+                                            const s_drawmethod *source)
+{
+    unsigned slot;
+    int enabled;
+    if(!destination || !source) return;
+    enabled = (source->config & DRAWMETHOD_CONFIG_ENABLED) != 0;
+    for(slot = 0; slot < DRAWMETHOD_COLOR_SLOTS; ++slot)
+    {
+        destination->colors.chroma[slot] = source->colors.chroma[slot];
+    }
+    destination->colors.chroma_enabled = enabled
+        ? source->colors.chroma_enabled & DRAWMETHOD_COLOR_MASK : 0;
+    destination->config = (destination->config & ~DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY)
+        | (enabled ? source->config & DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY : 0);
+}
+
 #endif

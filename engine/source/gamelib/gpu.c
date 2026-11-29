@@ -239,7 +239,10 @@ int gpu_draw_mesh(s_screen *dest, s_screen *source, const gpu_mesh_vertex *verti
  * Damon V. Caskey
  * 2026-11-12
  * 2026-11-15 - Validate the destination and indexed sprite/mask formats.
- * Submit an indexed sprite and its drawmethod to the active GPU renderer.
+ * 2026-11-29 - Admit packed RGB artwork without changing opacity-mask storage.
+ * Submit indexed or packed RGB sprites through the same native draw contract.
+ * Masks still contain one opacity byte per texel, regardless of the artwork's
+ * color format. Preserve source identity so both formats reuse cached uploads.
  */
 int gpu_draw_sprite(s_screen *dest, s_sprite *sprite, int x, int y, const s_drawmethod *method)
 {
@@ -247,7 +250,7 @@ int gpu_draw_sprite(s_screen *dest, s_sprite *sprite, int x, int y, const s_draw
     {
         return 0;
     }
-    if(!sprite || !pixel_format_indexed(sprite->pixelformat))
+    if(!sprite || !pixel_format_supported(sprite->pixelformat))
     {
         engine_profile_fallback(EP_FALLBACK_SOURCE_FORMAT);
         return 0;

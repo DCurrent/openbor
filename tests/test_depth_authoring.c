@@ -1,7 +1,8 @@
 /*
  * Damon V. Caskey - 2026-11-28
+ * 2026-11-29 - Cover RGB artwork, mixed model palettes and script pixel access.
  * Exercise actual sprite/frame/script authoring with deterministic indexed
- * artwork and real grayscale16 PNG companions. GPU stubs isolate resource
+ * and RGB artwork and real grayscale16 PNG companions. GPU stubs isolate resource
  * ownership from rendering, which has its own image comparison suite.
  */
 #include <assert.h>
@@ -9,6 +10,7 @@
 #include <limits.h>
 #include <math.h>
 #include <png.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,9 +30,14 @@ int pixelbytes[5] = {1, 1, 0, 0, 4};
 char packfile[MAX_FILENAME_LEN] = "";
 s_sprite_list *sprite_list;
 s_sprite_map *sprite_map;
+s_level *level;
 uint64_t sprites_loaded;
 int sprite_map_max_items;
 static unsigned bitmap_live, screen_releases;
+static unsigned palette_loads;
+static int expected_shutdown;
+static jmp_buf shutdown_jump;
+static char shutdown_message[512];
 static s_screen *depth_target;
 static unsigned depth_begins, depth_sets, depth_ends;
 static double drawing_depth;
@@ -48,6 +55,12 @@ void borShutdown(int status, const char *format, ...)
     va_list values;
     (void)status;
     va_start(values, format);
+    if(expected_shutdown)
+    {
+        vsnprintf(shutdown_message, sizeof(shutdown_message), format, values);
+        va_end(values);
+        longjmp(shutdown_jump, 1);
+    }
     vfprintf(stderr, format, values);
     va_end(values);
     abort();
@@ -56,6 +69,7 @@ void borShutdown(int status, const char *format, ...)
 void gpu_release_sprite(s_sprite *sprite) { (void)sprite; }
 void gpu_release_screen(s_screen *screen) { if(screen) ++screen_releases; }
 void gpu_mark_cpu_dirty(s_screen *screen) { (void)screen; }
+void gpu_sync_cpu(s_screen *screen) { (void)screen; }
 int gpu_clear_screen(s_screen *screen) { (void)screen; return 1; }
 void gpu_report_rejected_operation(const s_screen *screen, gpu_operation operation)
 { (void)screen; (void)operation; assert(!"unexpected GPU rejection"); }
@@ -136,7 +150,10 @@ s_bitmap *loadbitmap(char *filename, char *archive, int format)
     s_bitmap *bitmap;
     int x, y, width = strcmp(filename, "wrong-alpha") == 0 ? 5 : 6;
     (void)archive;
-    if(strcmp(filename, "missing") == 0) { return NULL; }
+    if(strcmp(filename, "missing") == 0 || strncmp(filename, "rgb", 3) == 0)
+    {
+        return NULL;
+    }
     bitmap = allocbitmap(width, 4, format);
     assert(bitmap);
     memset(bitmap->data, 0, (size_t)width * 4);
@@ -153,6 +170,67 @@ s_bitmap *loadbitmap(char *filename, char *archive, int format)
     }
     ++bitmap_live;
     return bitmap;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Keep indexed-only asset loading separate from ordinary sprite loading.
+ * Black borders are opaque RGB pixels and must survive the sprite crop. The
+ * PNG decoder has its own real-file tests; these fixtures isolate authoring.
+ */
+static unsigned rgb_fixture_color(unsigned x, unsigned y)
+{
+    if(x == 0 || x == 5 || y == 0 || y == 3) { return 0; }
+    return colour32((unsigned char)(0x81 + x * 7), (unsigned char)(0x40 + y * 13),
+                    (unsigned char)(0xc0 + x + y));
+}
+
+s_bitmap *loadspritebitmap(char *filename, char *archive, int indexed_format)
+{
+    s_bitmap *bitmap;
+    unsigned x, y;
+    assert(pixel_format_indexed(indexed_format));
+    if(strncmp(filename, "rgb", 3) != 0)
+    {
+        return loadbitmap(filename, archive, indexed_format);
+    }
+    bitmap = allocbitmap(6, 4, PIXEL_32);
+    assert(bitmap && !bitmap->palette);
+    for(y = 0; y < 4; ++y)
+        for(x = 0; x < 6; ++x)
+            ((unsigned *)bitmap->data)[y * 6 + x] = rgb_fixture_color(x, y);
+    ++bitmap_live;
+    return bitmap;
+}
+
+int loadscreen(char *filename, char *archive, unsigned char *palette,
+                int format, s_screen **screen)
+{
+    (void)filename; (void)archive; (void)palette; (void)format; (void)screen;
+    assert(!"sprite layer unexpectedly used the screen loader");
+    return 0;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Count automatic model palette reads independently from sprite decoding.
+ * RGB frames must never request a palette; failures must not publish one.
+ */
+int loadimagepalette(char *filename, char *archive, unsigned char *palette)
+{
+    unsigned index;
+    (void)archive;
+    ++palette_loads;
+    if(strncmp(filename, "rgb", 3) == 0 || strcmp(filename, "bad-palette") == 0)
+    {
+        return 0;
+    }
+    for(index = 0; index < 256; ++index)
+        ((unsigned *)palette)[index] = colour32((unsigned char)index,
+                                                (unsigned char)(255 - index), 37);
+    return 1;
 }
 
 void __real_freebitmap(s_bitmap *bitmap);
@@ -246,6 +324,148 @@ static void test_assets_and_cache(const char *depth_a, const char *depth_b, cons
     assert(!bitmap_live);
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Verify complete RGB canvases and independent companions through the public
+ * cache/reload path. Request format remains the indexed fallback in the cache;
+ * reloading must recover the decoded RGB format without changing map origins.
+ */
+static void check_rgb_sprite(const s_sprite *sprite)
+{
+    unsigned x, y;
+    assert(sprite && sprite->pixelformat == PIXEL_32 && !sprite->palette);
+    assert(sprite->width == 6 && sprite->height == 4 &&
+           sprite->srcwidth == 6 && sprite->srcheight == 4);
+    assert(sprite->offsetx == 0 && sprite->offsety == 0);
+    assert(sprite->canvas_width == 6 && sprite->canvas_height == 4);
+    for(y = 0; y < 4; ++y)
+        for(x = 0; x < 6; ++x)
+            assert(sprite_get_pixel((s_sprite *)sprite, (int)x, (int)y) == rgb_fixture_color(x, y));
+}
+
+static void check_rgb_companions(const s_sprite *sprite)
+{
+    check_rgb_sprite(sprite);
+    assert(sprite->mask_owned && sprite->mask &&
+           pixel_format_indexed(sprite->mask->pixelformat));
+    assert(sprite->mask->width == 6 && sprite->mask->height == 4);
+    assert(sprite_get_pixel(sprite->mask, 0, 0) == 255);
+    assert(sprite_get_pixel(sprite->mask, 2, 1) == 0);
+    assert(depthmap_matches_dimensions(sprite->depth, 6, 4));
+}
+
+static void test_rgb_assets_and_cache(const char *depth, const char *odd)
+{
+    char error[512];
+    s_sprite *sprite = loadsprite_with_companions("rgb", "alpha", depth, PIXEL_8,
+                                                  error, sizeof(error));
+    int first, same, offset, indexed, width = -1, height = -1;
+    int saved_format = pixelformat;
+    uint64_t count;
+    check_rgb_companions(sprite);
+    freesprite(sprite);
+    assert(!loadsprite_with_companions("rgb", "rgb", depth, PIXEL_8, error, sizeof(error)));
+    assert(!loadsprite_with_companions("rgb", "wrong-alpha", depth, PIXEL_8, error, sizeof(error)));
+    assert(!loadsprite_with_companions("rgb", "alpha", odd, PIXEL_8, error, sizeof(error)));
+    assert(!bitmap_live);
+
+    first = loadsprite_cached("rgb", 0, 0, PIXEL_8, "alpha", depth, error, sizeof(error));
+    same = loadsprite_cached("rgb", 0, 0, PIXEL_8, "alpha", depth, error, sizeof(error));
+    offset = loadsprite_cached("rgb", 11, 7, PIXEL_8, "alpha", depth, error, sizeof(error));
+    indexed = loadsprite_cached("art", 0, 0, PIXEL_8, "alpha", depth, error, sizeof(error));
+    assert(first >= 0 && first == same && first != offset && first != indexed);
+    assert(sprite_map[first].node == sprite_map[offset].node);
+    assert(sprite_map[first].node != sprite_map[indexed].node);
+    assert(sprite_map[offset].centerx == 11 && sprite_map[offset].centery == 7);
+    check_companions(sprite_map[indexed].node->sprite);
+    check_rgb_companions(sprite_map[first].node->sprite);
+    count = sprites_loaded;
+    assert(loadsprite_cached("rgb", 0, 0, PIXEL_8, "rgb", depth, error, sizeof(error)) < 0);
+    assert(sprites_loaded == count);
+    cachesprite(first, 0);
+    assert(!sprite_map[first].node->sprite && !sprite_map[offset].node->sprite);
+    assert(loadsprite_node(sprite_map[first].node));
+    check_rgb_companions(sprite_map[first].node->sprite);
+    assert(loadsprite_cached("rgb", 11, 7, PIXEL_8, "alpha", depth, error, sizeof(error)) == offset);
+
+    /* Layers/icons use the ordinary non-cache loader and report source size. */
+    pixelformat = PIXEL_x8;
+    sprite = loadsprite2("rgb", &width, &height);
+    check_rgb_sprite(sprite);
+    assert(width == 6 && height == 4);
+    freesprite(sprite);
+    sprite = loadsprite2("art", &width, &height);
+    assert(sprite && pixel_format_indexed(sprite->pixelformat));
+    assert(width == 6 && height == 4 && sprite->width == 3 && sprite->height == 2);
+    freesprite(sprite);
+    pixelformat = saved_format;
+    assert(!bitmap_live);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Layer loading owns one complete sprite/companion set. Invalid masks must
+ * leave the pending authoring path and empty layer intact for failure cleanup.
+ */
+static void expect_layer_mask_failure(char *mask)
+{
+    expected_shutdown = 1;
+    if(setjmp(shutdown_jump) == 0)
+    {
+        load_layer("rgb", mask, 1);
+        assert(!"invalid layer mask accepted");
+    }
+    expected_shutdown = 0;
+    assert(strstr(shutdown_message, "Alpha mask"));
+    assert(!level->layers[1].gfx.handle && !bitmap_live);
+}
+
+static void test_sprite_layers(void)
+{
+    s_level scene = {0};
+    s_layer layers[3] = {{0}};
+    int saved_format = pixelformat;
+    char mask[32] = "alpha";
+    scene.layers = layers;
+    level = &scene;
+    pixelformat = PIXEL_x8;
+    load_layer("rgb", mask, 0);
+    check_rgb_sprite(layers[0].gfx.sprite);
+    assert(!mask[0] && layers[0].size.x == 6 && layers[0].size.y == 4);
+    assert(layers[0].gfx.sprite->mask_owned && layers[0].gfx.sprite->mask);
+    assert(layers[0].gfx.sprite->mask->width == 6 &&
+           layers[0].gfx.sprite->mask->height == 4);
+
+    strcpy(mask, "rgb");
+    expect_layer_mask_failure(mask);
+    assert(strcmp(mask, "rgb") == 0);
+    strcpy(mask, "wrong-alpha");
+    expect_layer_mask_failure(mask);
+    assert(strcmp(mask, "wrong-alpha") == 0);
+
+    strcpy(mask, "alpha");
+    load_layer("art", mask, 1);
+    assert(!mask[0] && layers[1].size.x == 6 && layers[1].size.y == 4);
+    assert(layers[1].gfx.sprite->width == 3 && layers[1].gfx.sprite->height == 2);
+    assert(layers[1].gfx.sprite->mask_owned && layers[1].gfx.sprite->mask);
+    assert(layers[1].gfx.sprite->mask->width == 3 &&
+           layers[1].gfx.sprite->mask->height == 2);
+    assert(sprite_get_pixel(layers[1].gfx.sprite->mask, 1, 0) == 0);
+
+    layers[2].drawmethod.config = DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY;
+    load_layer("rgb", mask, 2);
+    check_rgb_sprite(layers[2].gfx.sprite);
+    assert(!layers[2].gfx.sprite->mask);
+    freesprite(layers[0].gfx.sprite);
+    freesprite(layers[1].gfx.sprite);
+    freesprite(layers[2].gfx.sprite);
+    level = NULL;
+    pixelformat = saved_format;
+    assert(!bitmap_live);
+}
+
 static int frame_line(const char *text, int *pending, int *index, char *error)
 {
     char input[1024], tokens[1024];
@@ -294,6 +514,85 @@ static void test_frames(const char *depth)
     }
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Exercise the actual frame parser with both representations and optional
+ * companions. Failed RGB mask authoring leaves the previous frame published.
+ */
+static void test_rgb_frames(const char *depth)
+{
+    char line[1024], error[512];
+    int pending = -1, index = -1, previous;
+    snprintf(line, sizeof(line), "frame rgb alpha %s", depth);
+    assert(frame_line(line, &pending, &index, error));
+    check_rgb_companions(sprite_map[index].node->sprite);
+    previous = index;
+    assert(!frame_line("frame rgb rgb", &pending, &index, error));
+    assert(index == previous && pending == -1);
+    assert(frame_line("frame art", &pending, &index, error));
+    assert(pixel_format_indexed(sprite_map[index].node->sprite->pixelformat));
+    assert(frame_line("frame rgb", &pending, &index, error));
+    check_rgb_sprite(sprite_map[index].node->sprite);
+    assert(!sprite_map[index].node->sprite->mask && !sprite_map[index].node->sprite->depth);
+    pending = loadsprite_cached("alpha", 0, 0, PIXEL_8, NULL, NULL, error, sizeof(error));
+    assert(pending >= 0 && frame_line("frame rgb", &pending, &index, error) && pending == -1);
+    assert(sprite_map[index].node->sprite->mask_owned);
+    check_rgb_sprite(sprite_map[index].node->sprite);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * RGB-first models establish their shared palette from the first indexed
+ * frame. Later RGB frames retain direct color even after that palette exists.
+ * Failed indexed palette reads must leave the model and source unmodified.
+ */
+static void test_mixed_model_palettes(void)
+{
+    s_model model = {0}, failed = {0};
+    char error[512];
+    int saved_format = pixelformat;
+    int rgb, indexed, independent, bad;
+    unsigned before = palette_loads;
+    unsigned char *own_palette;
+    pixelformat = PIXEL_x8;
+    rgb = loadsprite_cached("rgb", 0, 0, PIXEL_8, NULL, NULL, error, sizeof(error));
+    assert(rgb >= 0 && loadframe_palette(&model, rgb, "rgb", 0));
+    assert(!model.palette && palette_loads == before);
+    check_rgb_sprite(sprite_map[rgb].node->sprite);
+
+    indexed = loadsprite_cached("art", 0, 0, PIXEL_8, NULL, NULL, error, sizeof(error));
+    assert(indexed >= 0 && loadframe_palette(&model, indexed, "art", 0));
+    assert(model.palette && palette_loads == before + 1);
+    assert(sprite_map[indexed].node->sprite->pixelformat == PIXEL_x8);
+    assert(sprite_map[indexed].node->sprite->palette == model.palette);
+    assert(((unsigned *)model.palette)[1] == colour32(1, 254, 37));
+    assert(loadframe_palette(&model, rgb, "rgb", 0));
+    assert(palette_loads == before + 1);
+    check_rgb_sprite(sprite_map[rgb].node->sprite);
+
+    independent = loadsprite_cached("art", 0, 0, PIXEL_x8, NULL, NULL, error, sizeof(error));
+    assert(independent >= 0);
+    own_palette = sprite_map[independent].node->sprite->palette;
+    assert(own_palette && own_palette != model.palette);
+    assert(loadframe_palette(&model, independent, "art", 1));
+    assert(sprite_map[independent].node->sprite->palette == own_palette);
+    assert(palette_loads == before + 1);
+
+    bad = loadsprite_cached("bad-palette", 0, 0, PIXEL_8, NULL, NULL, error, sizeof(error));
+    assert(bad >= 0 && !loadframe_palette(&failed, bad, "bad-palette", 0));
+    assert(!failed.palette && !sprite_map[bad].node->sprite->palette);
+    assert(sprite_map[bad].node->sprite->pixelformat == PIXEL_8);
+    assert(palette_loads == before + 2);
+    pixelformat = saved_format;
+
+    /* Release cached borrowers before releasing the model-owned palette. */
+    freesprites();
+    free(model.palette);
+    assert(!bitmap_live);
+}
+
 static ScriptVariant arguments[4];
 static ScriptVariant *argument_ptrs[4];
 
@@ -335,6 +634,34 @@ static void script_free(void *pointer)
     assert(system_free(argument_ptrs, &result_pointer, 1) == S_OK);
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Script image access returns complete packed RGB values and the actual
+ * source format. Optional masks do not change the stored artwork pixels.
+ */
+static void check_rgb_script_properties(s_sprite *sprite)
+{
+    ScriptVariant result = {0}, *result_pointer = &result;
+    args_clear(); arg_pointer(0, sprite); arg_string(1, "pixelformat");
+    assert(openbor_getgfxproperty(argument_ptrs, &result_pointer, 2) == S_OK);
+    assert(result.vt == VT_INTEGER && result.lVal == PIXEL_32);
+    args_clear(); arg_pointer(0, sprite); arg_string(1, "palette");
+    assert(openbor_getgfxproperty(argument_ptrs, &result_pointer, 2) == S_OK);
+    assert(result.vt == VT_PTR && !result.ptrVal);
+    args_clear(); arg_pointer(0, sprite); arg_string(1, "pixel");
+    arg_integer(2, 2); arg_integer(3, 1);
+    assert(openbor_getgfxproperty(argument_ptrs, &result_pointer, 4) == S_OK);
+    assert(result.vt == VT_INTEGER && result.lVal == (LONG)rgb_fixture_color(2, 1));
+    arg_integer(2, 0); arg_integer(3, 0);
+    assert(openbor_getgfxproperty(argument_ptrs, &result_pointer, 4) == S_OK && result.lVal == 0);
+    arg_integer(2, 6);
+    assert(openbor_getgfxproperty(argument_ptrs, &result_pointer, 4) == S_OK && result.lVal == 0);
+    arg_integer(2, -1);
+    assert(openbor_getgfxproperty(argument_ptrs, &result_pointer, 4) == S_OK && result.lVal == 0);
+    args_clear(); ScriptVariant_Clear(&result);
+}
+
 static void test_script_loads(const char *depth, const char *odd)
 {
     ScriptVariant result = {0}, *result_pointer;
@@ -357,6 +684,22 @@ static void test_script_loads(const char *depth, const char *odd)
     sprite = result.ptrVal;
     check_companions(sprite);
     script_free(sprite);
+
+    for(count = 1; count <= 3; ++count)
+    {
+        args_clear(); arg_string(0, "rgb");
+        if(count == 3) { arg_string(1, "alpha"); arg_string(2, depth); }
+        result_pointer = &result;
+        assert(openbor_loadsprite(argument_ptrs, &result_pointer, count) == S_OK);
+        sprite = result.ptrVal;
+        if(count == 3) { check_rgb_companions(sprite); }
+        else { check_rgb_sprite(sprite); assert(!sprite->mask && !sprite->depth); }
+        check_rgb_script_properties(sprite);
+        script_free(sprite);
+    }
+    args_clear(); arg_string(0, "rgb"); arg_string(1, "rgb");
+    result_pointer = &result;
+    assert(FAILED(openbor_loadsprite(argument_ptrs, &result_pointer, 2)) && !result_pointer);
 
     args_clear(); arg_string(0, "art"); arg_integer(1, 4);
     result_pointer = &result;
@@ -529,15 +872,19 @@ int main(int count, char **values)
     write_depth(depth_b, 6, 4, 500);
     write_depth(odd, 5, 3, 0);
     test_assets_and_cache(depth_a, depth_b, odd);
+    test_rgb_assets_and_cache(depth_a, odd);
+    test_sprite_layers();
     test_frames(depth_a);
+    test_rgb_frames(depth_a);
     test_script_loads(depth_a, odd);
     test_text_ranges();
     test_sprite_encoding_layout();
     test_explicit_depth_composition();
+    test_mixed_model_palettes();
     freesprites();
     assert(!sprite_list && !sprite_map && !sprites_loaded && !bitmap_live);
     assert(screen_releases >= 10);
     StrCache_Clear();
-    puts("Depth authoring checks passed: source-canvas alignment, optional masks, atomic failure, frame cache identity/reload, odd-width screens, ownership, paired text ranges and explicit composition lifecycle.");
+    puts("Sprite/depth authoring checks passed: indexed/RGB frames, sprite layers and script loads, full-color pixel access, mixed model palettes, cache reload, source-canvas companions, atomic failure, ownership, paired ranges and explicit depth composition.");
     return 0;
 }

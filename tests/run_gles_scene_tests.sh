@@ -56,7 +56,7 @@ export MESA_GLES_VERSION_OVERRIDE=${MESA_GLES_VERSION_OVERRIDE:-3.0}
 
 # Focused local reruns can select a subset after an observed failure. The full
 # integration runner leaves this unset and executes every listed contract.
-read -r -a test_cases <<< "${OPENBOR_GLES_TEST_CASES:-renderer depth shutdown palette_cache state_cache transform_gl colors resample curve output_filter launcher_text movie movie_failures anigif submission capabilities lifecycle}"
+read -r -a test_cases <<< "${OPENBOR_GLES_TEST_CASES:-renderer depth shutdown palette_cache state_cache transform_gl colors rgb_sprites resample curve output_filter launcher_text movie movie_failures anigif submission capabilities lifecycle}"
 for test_case in "${test_cases[@]}"; do
     test_extra_sources=()
     test_wrappers=()
@@ -65,7 +65,7 @@ for test_case in "${test_cases[@]}"; do
         renderer|shutdown|palette_cache|state_cache) ;;
         transform_gl)
             test_extra_sources=(engine/source/gamelib/pixelformat.c) ;;
-        colors|depth)
+        colors|depth|rgb_sprites)
             test_extra_sources=(engine/source/gamelib/screen.c engine/source/gamelib/draw.c
                 engine/source/gamelib/sprite.c engine/source/gamelib/spriteq.c
                 engine/source/gamelib/bitmap.c engine/source/gamelib/pixelformat.c) ;;

@@ -12,6 +12,7 @@
 #include "gpu.h"
 #include "depthmap.h"
 #include <stddef.h>
+#include <limits.h>
 
 /* Retire native resources before freeing their identities. Model-cache and
  * script owners both use this path; a borrowed legacy opacity mask is retained. */
@@ -32,14 +33,15 @@ enum
 /*
  * Damon V. Caskey
  * 2026-11-20
- * Submit indexed artwork, masks and repetitions exclusively to the GPU.
+ * 2026-11-29 - Include packed RGB sprite artwork without changing mask data.
+ * Submit indexed or RGB artwork, masks and repetitions exclusively to the GPU.
  * Source indices remain asset data; the scene destination is always RGB32.
  * Rejection leaves the CPU shadow and its ownership unchanged.
  */
 void putsprite(int x, int y, s_sprite *sprite, s_screen *screen, s_drawmethod *drawmethod)
 {
     if(!screen || !sprite || screen->pixelformat != PIXEL_32 ||
-       !pixel_format_indexed(sprite->pixelformat) ||
+       !pixel_format_supported(sprite->pixelformat) ||
        (sprite->mask && !pixel_format_indexed(sprite->mask->pixelformat)))
     {
         return;
@@ -54,20 +56,26 @@ void putsprite(int x, int y, s_sprite *sprite, s_screen *screen, s_drawmethod *d
 /*
  * Damon V. Caskey
  * 2026-11-20
- * Read a source-artwork index for explicit script image access. This decodes
- * one RLE row without drawing to a scene or changing GPU resource ownership.
- * Preserve the public char result used by the script pixel-reading API.
+ * 2026-11-29 - Return packed RGB colors and unsigned palette indices.
+ * Read an authored pixel without drawing or changing GPU resource ownership.
+ * Indexed sources decode one RLE row; RGB sources read one packed pixel word.
+ * Invalid coordinates retain the established zero result.
  */
-char sprite_get_pixel(s_sprite *sprite, int x, int y)
+unsigned sprite_get_pixel(s_sprite *sprite, int x, int y)
 {
     int *linetab;
     int lx = 0, count;
     unsigned char *data;
 
-    if(!sprite || !pixel_format_indexed(sprite->pixelformat) ||
+    if(!sprite || !pixel_format_supported(sprite->pixelformat) ||
        x < 0 || x >= sprite->width || y < 0 || y >= sprite->height)
     {
         return TRANSPARENT_IDX;
+    }
+
+    if(sprite->pixelformat == PIXEL_32)
+    {
+        return ((const uint32_t *)sprite->data)[(size_t)y * (size_t)sprite->width + x];
     }
 
     linetab = ((int *)sprite->data) + y;
@@ -97,7 +105,85 @@ char sprite_get_pixel(s_sprite *sprite, int x, int y)
 
 /*
  * Damon V. Caskey
+ * 2026-11-29
+ * Validate the cropped view before either sizing or encoding. Subtraction
+ * keeps malicious offsets and dimensions from overflowing an integer sum.
+ * Empty views are valid; their source canvas and crop origin still describe
+ * the authored alignment used by depth maps and opacity companions.
+ */
+static int sprite_bitmap_bounds_valid(const s_bitmap *bitmap)
+{
+    if(!bitmap || !pixel_format_supported(bitmap->pixelformat) ||
+       bitmap->width < 0 || bitmap->height < 0 ||
+       bitmap->clipped_x_offset < 0 || bitmap->clipped_y_offset < 0 ||
+       bitmap->clipped_width < 0 || bitmap->clipped_height < 0 ||
+       bitmap->clipped_x_offset > bitmap->width ||
+       bitmap->clipped_y_offset > bitmap->height ||
+       bitmap->clipped_width > bitmap->width - bitmap->clipped_x_offset ||
+       bitmap->clipped_height > bitmap->height - bitmap->clipped_y_offset)
+    {
+        return 0;
+    }
+    return !bitmap->height ||
+           (size_t)bitmap->width <= SIZE_MAX / (size_t)bitmap->height /
+                                    (size_t)pixelbytes[bitmap->pixelformat];
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * RGB sprites retain exact packed colors in a dense pixel plane. The GPU
+ * uploads this plane directly; palette lookup and indexed RLE remain separate
+ * source formats. Size queries and writes share the same checked calculation,
+ * including the unsigned size returned by the public encoding interface.
+ */
+static unsigned encode_rgb_sprite(int centerx, int centery,
+                                  const s_bitmap *bitmap, s_sprite *dest)
+{
+    size_t count, size, row;
+    int width = bitmap->clipped_width, height = bitmap->clipped_height;
+    if(!width || !height) width = height = 0;
+    if(height && (size_t)width > (UINT_MAX - sizeof(s_sprite)) /
+                                  sizeof(uint32_t) / (size_t)height)
+    {
+        return 0;
+    }
+    count = (size_t)width * (size_t)height;
+    size = sizeof(s_sprite) + count * sizeof(uint32_t);
+    if(!dest) return (unsigned)size;
+
+    gpu_release_sprite(dest);
+    dest->magic = sprite_magic;
+    dest->centerx = width ? centerx : 0;
+    dest->centery = height ? centery : 0;
+    dest->width = width;
+    dest->height = height;
+    dest->canvas_width = bitmap->width;
+    dest->canvas_height = bitmap->height;
+    dest->offsetx = bitmap->clipped_x_offset;
+    dest->offsety = bitmap->clipped_y_offset;
+    dest->srcwidth = bitmap->clipped_width;
+    dest->srcheight = bitmap->clipped_height;
+    dest->pixelformat = PIXEL_32;
+    dest->palette = NULL;
+    dest->mask = NULL;
+    dest->mask_owned = 0;
+    dest->depth = NULL;
+    for(row = 0; row < (size_t)height; ++row)
+    {
+        size_t source = ((size_t)bitmap->clipped_y_offset + row) *
+                         (size_t)bitmap->width + (size_t)bitmap->clipped_x_offset;
+        memcpy((uint32_t *)dest->data + row * (size_t)width,
+               (const uint32_t *)bitmap->data + source,
+               (size_t)width * sizeof(uint32_t));
+    }
+    return (unsigned)size;
+}
+
+/*
+ * Damon V. Caskey
  * 2026-11-15
+ * 2026-11-29 - Dispatch RGB artwork to packed storage and validate size/crops.
  * Encode indexed artwork and alpha masks into byte RLE sprites. Invalid
  * pixel formats must not become mislabeled sprite data. NULL for dest
  * requests the encoded storage size without writing a sprite.
@@ -114,12 +200,14 @@ unsigned encodesprite(
     size_t data_size;
     int pb = PAL_BYTES, extrab;
 
-    if(!bitmap || !pixel_format_indexed(bitmap->pixelformat))
+    if(!sprite_bitmap_bounds_valid(bitmap))
     {
         return 0;
     }
-    src = bitmap->data;
-
+    if(bitmap->pixelformat == PIXEL_32)
+    {
+        return encode_rgb_sprite(centerx, centery, bitmap, dest);
+    }
     if(dest)
     {
         /* Encoding can replace a previously uploaded sprite at this address. */
@@ -169,17 +257,19 @@ unsigned encodesprite(
     }
     /* Size queries have no destination object. Count bytes independently of
      * pointers so the sizing and writing passes retain identical layout. */
+    if((size_t)h > (UINT_MAX - offsetof(s_sprite, data)) / sizeof(*linetab)) return 0;
     data_size = offsetof(s_sprite, data) + (size_t)h * sizeof(*linetab);
     if(dest) { linetab = dest->data; }
 
-    src += bitmap->clipped_y_offset * origwidth;
-    src += xoffset;
-
-    for(y = 0; y < h; y++, src += origwidth)
+    for(y = 0; y < h; y++)
     {
+        size_t row_offset = data_size - offsetof(s_sprite, data) - (size_t)y * sizeof(*linetab);
+        if(row_offset > INT_MAX) return 0;
+        src = (unsigned char *)bitmap + offsetof(s_bitmap, data) +
+              ((size_t)bitmap->clipped_y_offset + (size_t)y) * (size_t)origwidth + (size_t)xoffset;
         if(dest)
         {
-            linetab[y] = data_size - offsetof(s_sprite, data) - (size_t)y * sizeof(*linetab);
+            linetab[y] = (int)row_offset;
         }
         x = 0;
         for(;;)
@@ -196,6 +286,7 @@ unsigned encodesprite(
             // handle EOL
             if(x >= w)
             {
+                if(data_size == UINT_MAX) return 0;
                 if(dest)
                 {
                     data[data_size] = 0xFF;
@@ -204,6 +295,7 @@ unsigned encodesprite(
                 break;
             }
             // encode clearcount
+            if(data_size == UINT_MAX) return 0;
             if(dest)
             {
                 data[data_size] = x - x0;
@@ -212,6 +304,7 @@ unsigned encodesprite(
             // if we're still not visible, encode a null visible count and continue
             if(!src[x])
             {
+                if(data_size == UINT_MAX) return 0;
                 if(dest)
                 {
                     data[data_size] = 0;
@@ -229,6 +322,7 @@ unsigned encodesprite(
                 }
             }
             // encode viscount and visible pixels
+            if(data_size > UINT_MAX - 1u - (unsigned)(x - x0)) return 0;
             if(dest)
             {
                 data[data_size] = x - x0;
@@ -246,6 +340,8 @@ unsigned encodesprite(
     {
         extrab = (4 - data_size % 4) % 4;
     }
+
+    if(data_size > UINT_MAX - (size_t)extrab - (size_t)pb - ANYNUMBER) return 0;
 
     //point palette to the last byte of the pixel data
     if(dest)

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Damon V. Caskey - 2026-11-28
+# 2026-11-29 - Include RGB sprite loading and mixed-frame palette ownership.
 # Compile production creator APIs without starting the game or opening GL.
 set -euo pipefail
 test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -60,9 +61,9 @@ start = source.index('typedef struct s_command_token\n')
 end = source.index('static void clear_saved_allowselect_arguments', start)
 parts = [f'#line {source.count(chr(10), 0, start) + 1} "engine/openbor.c"\n' + source[start:end]]
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
-names = ('ParseArgs', 'loadsprite_with_companions', 'loadsprite_node',
+names = ('ParseArgs', 'loadsprite_with_companions', 'loadsprite2', 'load_layer', 'loadsprite_node',
          'prepare_sprite_map', 'sprite_companion_path_equal', 'sprite_cache_path_copy', 'loadsprite_cached',
-         'loadframe_sprite', 'loadframe_command', 'cachesprite', 'freesprites')
+         'loadframe_sprite', 'loadframe_command', 'loadframe_palette', 'cachesprite', 'freesprites')
 for name in names:
     matches = list(re.finditer(r'(?m)^(?:static )?(?:s_sprite\s*\*|char\s*\*|int|void|size_t)\s*' +
                               name + r'\([^;{}]*\)\s*\{', source))
@@ -83,6 +84,7 @@ for name in names:
 frame_start = source.index('            case CMD_MODEL_FRAME:')
 frame_end = source.index('            case CMD_MODEL_ALPHAMASK:', frame_start)
 assert 'loadframe_command(buf + pos' in source[frame_start:frame_end]
+assert 'loadframe_palette(' in source[frame_start:frame_end]
 assert 'drawmethod_depth_range_parse(&drawmethod' in source
 index = pathlib.Path('engine/source/openborscript/index.c').read_text()
 for name in ('begin_draw_depth', 'set_draw_depth', 'end_draw_depth'):

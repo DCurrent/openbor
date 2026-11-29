@@ -21,6 +21,7 @@
 #include "source/gamelib/meshmap_render.h"
 #include "source/gamelib/meshmap_events_runtime.h"
 #include "source/gamelib/drawmethod_depth.h"
+#include "source/gamelib/drawmethod_color.h"
 #include "source/gamelib/depthmap.h"
 #include "engine_profile.h"
 #include "video_settings.h"
@@ -6141,14 +6142,27 @@ void load_layer(char *filename, char *maskfilename, int index)
     {
         if(*maskfilename || ((level->layers[index].drawmethod.alpha > 0 || level->layers[index].drawmethod.config & DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY) && !level->layers[index].drawmethod.water.watermode))
         {
-            // assume sprites are faster than screen when transparency or alpha are specified
-            level->layers[index].gfx.sprite = loadsprite2(filename, &(level->layers[index].size.x), &(level->layers[index].size.y));
-            if (*maskfilename)
+            /*
+             * Damon V. Caskey
+             * 2026-11-29
+             * Sprite layers share the artwork/companion loader with model
+             * frames and scripts. It accepts indexed or RGB artwork while
+             * validating an indexed mask against the original canvas and
+             * applying the artwork's crop to both images.
+             */
+            char error[512];
+            s_sprite *sprite = loadsprite_with_companions(filename,
+                                  *maskfilename ? maskfilename : NULL, NULL,
+                                  pixelformat, error, sizeof(error));
+            if(!sprite)
             {
-                level->layers[index].gfx.sprite->mask = loadsprite2(maskfilename, &(level->layers[index].size.x), &(level->layers[index].size.y));
-                level->layers[index].gfx.sprite->mask_owned = 1;
-                *maskfilename = 0; // clear mask filename so mask is only used for this one sprite
+                borShutdown(1, "%s", error);
+                return;
             }
+            level->layers[index].gfx.sprite = sprite;
+            level->layers[index].size.x = sprite->canvas_width;
+            level->layers[index].size.y = sprite->canvas_height;
+            *maskfilename = 0; // the companion belongs to this layer only
         }
         else
         {
@@ -6185,77 +6199,33 @@ void load_layer(char *filename, char *maskfilename, int index)
 }
 
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Standalone sprite callers use the same source-format selection, crop and
+ * ownership rules as cached frames. Report the original canvas dimensions
+ * even when an indexed sprite's transparent border is trimmed.
+ */
 s_sprite *loadsprite2(char *filename, int *width, int *height)
 {
-    size_t size;
-    s_bitmap *bitmap = NULL;
-    s_sprite *sprite = NULL;
-    int clip_left;
-    int clip_right;
-    int clip_top;
-    int clip_bottom;
-
-    // Load raw bitmap (image) file from pack. If this
-    // fails, then we return NULL.
-    bitmap = loadbitmap(filename, packfile, pixelformat);
-
-    if(!bitmap)
+    s_sprite *sprite = loadsprite_with_companions(filename, NULL, NULL,
+                                                 pixelformat, NULL, 0);
+    if(sprite)
     {
-        return NULL;
+        if(width) { *width = sprite->canvas_width; }
+        if(height) { *height = sprite->canvas_height; }
     }
-
-    // Apply width and height adjustments, if any.
-    if(width)
-    {
-        *width = bitmap->width;
-    }
-
-    if(height)
-    {
-        *height = bitmap->height;
-    }
-
-    // Trim empty pixels from the bitmap to save memory.
-    // We will pass the arguments by reference - they will
-    // be modified by the clipping function to tell us
-    // exactly how much trim work on each axis was done.
-    clipbitmap(bitmap, &clip_left, &clip_right, &clip_top, &clip_bottom);
-
-    // Get size of trimmed bitmap and allocate memory for
-    // use as a sprite. If this fails, then free the memory
-    // bitmap occupies, and return NULL.
-    size = fakey_encodesprite(bitmap);
-    sprite = (s_sprite *)malloc(size);
-
-    if(!sprite)
-    {
-        freebitmap(bitmap);
-        return NULL;
-    }
-
-    // Transpose bitmap to a sprite, using the memory
-    // we allocated for it above. The trim arguments
-    // from our trimming function will be used as an
-    // offset. We'll also store/ the bitmap's trimmed
-    // dimensions for later use.
-    encodesprite(-clip_left, -clip_top, bitmap, sprite);
-    sprite->offsetx = clip_left;
-    sprite->offsety = clip_top;
-    sprite->srcwidth = bitmap->clipped_width;
-    sprite->srcheight = bitmap->clipped_height;
-
-    // Delete the raw bitmap, we don't need it
-    // any more.
-    freebitmap(bitmap);
-
-    // Return encoded sprite.
     return sprite;
 }
 
 
 /*
- * Load artwork and both optional companions as one atomic resource. Alpha
- * follows the artwork crop; numerical depth keeps the original image canvas.
+ * Damon V. Caskey
+ * 2026-11-29
+ * Load indexed or RGB artwork and both optional companions as one atomic
+ * resource. RGB pixels retain their original color, including opaque black.
+ * Opacity remains an indexed companion; embedded PNG alpha is not imported.
+ * Opacity follows the artwork crop; numerical depth keeps the original canvas.
  */
 s_sprite *loadsprite_with_companions(const char *filename, const char *alpha_filename,
                                      const char *depth_filename, int bitmap_format,
@@ -6268,10 +6238,10 @@ s_sprite *loadsprite_with_companions(const char *filename, const char *alpha_fil
     size_t size;
 
     if(error && error_capacity) { error[0] = 0; }
-    artwork = loadbitmap((char *)filename, packfile, bitmap_format);
-    if(!artwork || !pixel_format_indexed(artwork->pixelformat))
+    artwork = loadspritebitmap((char *)filename, packfile, bitmap_format);
+    if(!artwork || !pixel_format_supported(artwork->pixelformat))
     {
-        if(error && error_capacity) { snprintf(error, error_capacity, "Unable to load indexed artwork '%s'.", filename); }
+        if(error && error_capacity) { snprintf(error, error_capacity, "Unable to load sprite artwork '%s': expected an indexed or 24-bit RGB PNG.", filename); }
         goto failed;
     }
     if(alpha_filename)
@@ -6280,7 +6250,7 @@ s_sprite *loadsprite_with_companions(const char *filename, const char *alpha_fil
         if(!alpha || !pixel_format_indexed(alpha->pixelformat) ||
            alpha->width != artwork->width || alpha->height != artwork->height)
         {
-            if(error && error_capacity) { snprintf(error, error_capacity, "Alpha mask '%s' must match the artwork's original dimensions.", alpha_filename); }
+            if(error && error_capacity) { snprintf(error, error_capacity, "Alpha mask '%s' must be indexed and match the artwork's original dimensions.", alpha_filename); }
             goto failed;
         }
     }
@@ -6653,6 +6623,44 @@ int loadframe_command(const char *command_line, int offset_x, int offset_y,
     }
     return loadframe_sprite(&arguments, offset_x, offset_y, bitmap_format,
                               mask_index, sprite_index, error, error_capacity);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Only indexed frames participate in model palettes. Models may begin with
+ * RGB artwork or mix both formats; their first applicable indexed frame still
+ * supplies the automatic palette. Never relabel packed RGB pixels as indices
+ * or attach a palette to them. Publish a newly loaded palette only on success.
+ */
+static int loadframe_palette(s_model *model, int sprite_index,
+                              const char *filename, int nopalette)
+{
+    s_sprite *sprite;
+    unsigned char *palette;
+    if(sprite_index < 0 || pixelformat != PIXEL_x8 || nopalette)
+    {
+        return 1;
+    }
+    sprite = sprite_map[sprite_index].node->sprite;
+    if(!pixel_format_indexed(sprite->pixelformat))
+    {
+        return 1;
+    }
+    if(!model->palette)
+    {
+        palette = (malloc)(PAL_BYTES);
+        if(!palette) { return 0; }
+        if(!loadimagepalette((char *)filename, packfile, palette))
+        {
+            free(palette);
+            return 0;
+        }
+        model->palette = palette;
+    }
+    sprite->palette = model->palette;
+    sprite->pixelformat = PIXEL_x8;
+    return 1;
 }
 
 int loadsprite(char *filename, int offset_x, int offset_y, int bitmap_format)
@@ -20587,38 +20595,11 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 }
                 index = frame_sprite_index;
                 
-                if(index >= 0) {
-
-                    // If the model does not have a designated palette
-                    // yet and the creator did not specify palette none
-                    // or global palette, then we will use this frame's
-                    // sprite to load a color table. Effectively the first
-                    // frame of a model becomes its palette base.
-                    if(pixelformat == PIXEL_x8 && !nopalette) {
-
-                        // No master color table assigned yet?
-                        if(newchar->palette == NULL) {
-                            //printf("\t\t\tAuto Palette - 'Palette' not defined. Attempting to load color table from this frame: ");
-
-                            // Allocate memory for color table.
-                            newchar->palette = malloc(PAL_BYTES);
-                            //
-                            if(loadimagepalette(value, packfile, newchar->palette) == 0) {
-                                //printf("\t\t\t%s%s\n", "Failed to load color table from image: ", value);
-                                goto lCleanup;
-                            }
-                        }
-
-                        //printf("\t\t\t%s\n", "Success. Loaded color selection 0 from frame.");
-
-                        // Assign the color table to sprite.
-                        if(!nopalette) {
-                            sprite_map[index].node->sprite->palette = newchar->palette;
-                            sprite_map[index].node->sprite->pixelformat = pixelformat;
-                        }
-                    }
-
-                }                           
+                if(!loadframe_palette(newchar, index, value, nopalette))
+                {
+                    shutdownmessage = "Unable to load the model palette from indexed frame artwork.";
+                    goto lCleanup;
+                }
                
                 if(platform[PLATFORM_X] == PLATFORM_DEFAULT_X) { // old style
                     platform_con[PLATFORM_X] = 0;
@@ -20743,6 +20724,11 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 //printf("frame count: %d\n",framecount);
                 //printf("Load sprite '%s'...\n", value);
                 index = loadsprite(value, offset.x, offset.y, PIXEL_8); //don't use palette for the mask
+                if(!pixel_format_indexed(sprite_map[index].node->sprite->pixelformat))
+                {
+                    shutdownmessage = "Alpha masks must use indexed PNG artwork.";
+                    goto lCleanup;
+                }
                 maskindex = index;
                 break;
             case CMD_MODEL_FLIPFRAME:
@@ -34829,6 +34815,7 @@ void display_ents()
                                         sy -= e->animation->shadow_coords[e->animpos][1];
                                     }
                                     shadowmethod = plainmethod;
+                                    drawmethod_copy_coverage(&shadowmethod, drawmethod);
                                     shadowmethod.fillcolor = (shadowcolor > 0 ? shadowcolor : 0);
                                     shadowmethod.alpha = shadowalpha;
                                     shadowmethod.channelb = shadowmethod.channelg = shadowmethod.channelr = shadowopacity;
