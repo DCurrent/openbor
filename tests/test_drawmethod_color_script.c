@@ -6,6 +6,7 @@
  * 2026-11-14
  * Exercise production script entry points, constant lookup, and property maps.
  * 2026-11-15: cover static resamplers through object, common and named APIs.
+ * 2026-11-29: preserve byte-sized channel access across all script routes.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -14,6 +15,8 @@
 #include <strings.h>
 #include <math.h>
 #include <float.h>
+#include <limits.h>
+#include <unistd.h>
 #include "scriptcommon.h"
 #include "drawmethod_curve.h"
 
@@ -54,6 +57,7 @@ static unsigned color_atomic_rejections;
 static unsigned resample_atomic_rejections;
 static unsigned drawmethod_constant_checks;
 static unsigned curve_atomic_rejections;
+static unsigned channel_roundtrips;
 
 /*
  * Damon V. Caskey
@@ -152,6 +156,17 @@ static const char *color_script_name(int property)
         "chromakeyenabled", "substitutea", "substituteb", "substitutec",
         "substituted", "substitutee", "substituteenabled"
     };
+    switch(property)
+    {
+    case DRAWMETHOD_PROPERTY_ALPHA: return "alpha";
+    case DRAWMETHOD_PROPERTY_CHANNEL_RED: return "channelr";
+    case DRAWMETHOD_PROPERTY_CHANNEL_GREEN: return "channelg";
+    case DRAWMETHOD_PROPERTY_CHANNEL_BLUE: return "channelb";
+    case DRAWMETHOD_PROPERTY_SPAN_X: return "xspan";
+    case DRAWMETHOD_PROPERTY_SPAN_Y: return "yspan";
+    case DRAWMETHOD_PROPERTY_TINT_MODE: return "tintmode";
+    case DRAWMETHOD_PROPERTY_TINT_COLOR: return "tintcolor";
+    }
     if(property == DM_DEPTH_RANGE) { return "depthrange"; }
     if(property == DM_RESAMPLE)
     {
@@ -317,6 +332,218 @@ static void color_script_reset(enum color_script_api api)
     color_script_string(1, "reset");
     color_script_integer(2, 1);
     assert(color_script_set(COLOR_LEGACY, 3) == S_OK);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Exercise scalar storage through production entry points, not property-map
+ * emulation. Named setters provide the established byte-conversion contract.
+ */
+static void channel_script_integer(enum color_script_api api, int property, LONG value)
+{
+    color_script_prepare(api, property);
+    color_script_integer(2, value);
+    assert(color_script_set(api, 3) == S_OK);
+}
+
+static void channel_script_decimal(enum color_script_api api, int property, DOUBLE value)
+{
+    color_script_prepare(api, property);
+    ScriptVariant_ChangeType(&color_arguments[2], VT_DECIMAL);
+    color_arguments[2].dblVal = value;
+    assert(color_script_set(api, 3) == S_OK);
+}
+
+static void channel_script_seed(enum color_script_api api, const s_drawmethod *baseline)
+{
+    if(api != COLOR_COMMON && api != COLOR_LEGACY_COMMON)
+    {
+        memcpy(&color_object, baseline, sizeof(color_object));
+        return;
+    }
+    color_script_reset(api);
+    channel_script_integer(COLOR_LEGACY_COMMON, DRAWMETHOD_PROPERTY_ALPHA, baseline->alpha);
+    channel_script_integer(COLOR_LEGACY_COMMON, DRAWMETHOD_PROPERTY_SPAN_X, baseline->xspan);
+    channel_script_integer(COLOR_LEGACY_COMMON, DRAWMETHOD_PROPERTY_SPAN_Y, baseline->yspan);
+    channel_script_integer(COLOR_LEGACY_COMMON, DRAWMETHOD_PROPERTY_CHANNEL_RED, baseline->channelr);
+    channel_script_integer(COLOR_LEGACY_COMMON, DRAWMETHOD_PROPERTY_CHANNEL_GREEN, baseline->channelg);
+    channel_script_integer(COLOR_LEGACY_COMMON, DRAWMETHOD_PROPERTY_CHANNEL_BLUE, baseline->channelb);
+    channel_script_integer(COLOR_LEGACY_COMMON, DRAWMETHOD_PROPERTY_TINT_MODE, baseline->tintmode);
+    channel_script_integer(COLOR_LEGACY_COMMON, DRAWMETHOD_PROPERTY_TINT_COLOR, baseline->tintcolor);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * The neighboring channels, padding, tint and unrelated draw state must survive
+ * every byte write. Object routes permit a whole-struct comparison; the private
+ * common method is checked through its public getters and adjacent sentinels.
+ */
+static void channel_script_matches(enum color_script_api api, const s_drawmethod *expected)
+{
+    assert(color_script_read(api, DRAWMETHOD_PROPERTY_CHANNEL_RED, -1) == expected->channelr);
+    assert(color_script_read(api, DRAWMETHOD_PROPERTY_CHANNEL_GREEN, -1) == expected->channelg);
+    assert(color_script_read(api, DRAWMETHOD_PROPERTY_CHANNEL_BLUE, -1) == expected->channelb);
+    assert(color_script_read(api, DRAWMETHOD_PROPERTY_ALPHA, -1) == expected->alpha);
+    assert(color_script_read(api, DRAWMETHOD_PROPERTY_SPAN_X, -1) == expected->xspan);
+    assert(color_script_read(api, DRAWMETHOD_PROPERTY_SPAN_Y, -1) == expected->yspan);
+    assert(color_script_read(api, DRAWMETHOD_PROPERTY_TINT_MODE, -1) == (LONG)expected->tintmode);
+    assert(color_script_read(api, DRAWMETHOD_PROPERTY_TINT_COLOR, -1) == (LONG)expected->tintcolor);
+    if(api != COLOR_COMMON && api != COLOR_LEGACY_COMMON)
+        assert(memcmp(&color_object, expected, sizeof(color_object)) == 0);
+}
+
+static void channel_script_contract(enum color_script_api api)
+{
+    static const int properties[] = {
+        DRAWMETHOD_PROPERTY_CHANNEL_RED, DRAWMETHOD_PROPERTY_CHANNEL_GREEN,
+        DRAWMETHOD_PROPERTY_CHANNEL_BLUE
+    };
+    static const LONG values[] = {
+        INT_MIN, -257, -1, 0, 1, 127, 128, 254, 255, 256, 257, 511, INT_MAX
+    };
+    static const DOUBLE decimals[] = {128.75, -1.75};
+    s_drawmethod baseline, expected;
+    unsigned channel, value;
+    memcpy(&baseline, &plainmethod, sizeof(baseline));
+    baseline.alpha = 6;
+    baseline.xspan = 0x01020304;
+    baseline.yspan = -1234567;
+    baseline.channelr = 17;
+    baseline.channelg = 129;
+    baseline.channelb = 250;
+    baseline.tintmode = 0x12345678;
+    baseline.tintcolor = 0x51A3C7;
+
+    color_script_reset(api);
+    for(channel = 0; channel < sizeof(properties) / sizeof(properties[0]); ++channel)
+        assert(color_script_read(api, properties[channel], -1) == 255);
+
+    for(channel = 0; channel < sizeof(properties) / sizeof(properties[0]); ++channel)
+    {
+        for(value = 0; value < sizeof(values) / sizeof(values[0]); ++value)
+        {
+            /* Retain named conversion, including existing wrap at byte edges. */
+            memcpy(&color_object, &baseline, sizeof(color_object));
+            channel_script_integer(COLOR_LEGACY, properties[channel], values[value]);
+            memcpy(&expected, &color_object, sizeof(expected));
+            channel_script_seed(api, &baseline);
+            channel_script_integer(api, properties[channel], values[value]);
+            channel_script_matches(api, &expected);
+            ++channel_roundtrips;
+        }
+        for(value = 0; value < sizeof(decimals) / sizeof(decimals[0]); ++value)
+        {
+            /* Finite decimals retain the named path's truncation and wrapping. */
+            memcpy(&color_object, &baseline, sizeof(color_object));
+            channel_script_decimal(COLOR_LEGACY, properties[channel], decimals[value]);
+            memcpy(&expected, &color_object, sizeof(expected));
+            channel_script_seed(api, &baseline);
+            channel_script_decimal(api, properties[channel], decimals[value]);
+            channel_script_matches(api, &expected);
+            ++channel_roundtrips;
+        }
+    }
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Byte-aware access must not narrow ordinary integer properties. CONFIG keeps
+ * its complete enum value and leaves every neighboring field unchanged.
+ */
+static void channel_script_config(void)
+{
+    static const enum color_script_api apis[] = {
+        COLOR_COMMON, COLOR_OBJECT, COLOR_COMMON_OBJECT
+    };
+    static const LONG values[] = {
+        DRAWMETHOD_CONFIG_NONE, DRAWMETHOD_CONFIG_ENABLED,
+        DRAWMETHOD_CONFIG_ENABLED | DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY |
+        DRAWMETHOD_CONFIG_FLIP_X | DRAWMETHOD_CONFIG_CURVE,
+        0x12345678 /* The scalar property preserves bits beyond one byte too. */
+    };
+    s_drawmethod baseline, expected;
+    unsigned api, value;
+    memcpy(&baseline, &plainmethod, sizeof(baseline));
+    baseline.alpha = 6;
+    baseline.tintmode = 0x12345678;
+    baseline.tintcolor = 0x51A3C7;
+    for(api = 0; api < sizeof(apis) / sizeof(apis[0]); ++api)
+    {
+        for(value = 0; value < sizeof(values) / sizeof(values[0]); ++value)
+        {
+            channel_script_seed(apis[api], &baseline);
+            memcpy(&expected, &baseline, sizeof(expected));
+            expected.config = (e_drawmethod_config)values[value];
+            channel_script_integer(apis[api], DRAWMETHOD_PROPERTY_CONFIG, values[value]);
+            assert(color_script_read(apis[api], DRAWMETHOD_PROPERTY_CONFIG, -1) == values[value]);
+            channel_script_matches(apis[api], &expected);
+        }
+    }
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Property dumps share the same storage metadata as getters. Capture the real
+ * script dump and require independent channel values, without reading adjacent
+ * bytes into a printed integer or changing the object's contents.
+ */
+static void channel_script_dump(enum color_script_api api)
+{
+    static const char *const names[] = {
+        "DRAWMETHOD_PROPERTY_CHANNEL_RED", "DRAWMETHOD_PROPERTY_CHANNEL_GREEN",
+        "DRAWMETHOD_PROPERTY_CHANNEL_BLUE"
+    };
+    static const LONG values[] = {17, 129, 250};
+    s_drawmethod baseline;
+    ScriptVariant result = {0}, *result_pointer = &result;
+    FILE *capture = tmpfile();
+    int saved_stdout;
+    HRESULT status;
+    char line[512];
+    unsigned found = 0, channel;
+    assert(capture);
+    memcpy(&baseline, &plainmethod, sizeof(baseline));
+    baseline.channelr = values[0];
+    baseline.channelg = values[1];
+    baseline.channelb = values[2];
+    baseline.tintmode = 0x12345678;
+    channel_script_seed(api, &baseline);
+    color_script_prepare(api, PROPERTY_ACCESS_DUMP);
+    assert(fflush(stdout) == 0);
+    saved_stdout = dup(STDOUT_FILENO);
+    assert(saved_stdout >= 0 && dup2(fileno(capture), STDOUT_FILENO) >= 0);
+    if(api == COLOR_OBJECT)
+        status = openbor_get_drawmethod_property((const ScriptVariant *const *)color_argument_ptrs,
+                                                 &result_pointer, 2);
+    else
+        status = openbor_get_draw_method(color_argument_ptrs, &result_pointer, 2);
+    assert(fflush(stdout) == 0 && dup2(saved_stdout, STDOUT_FILENO) >= 0);
+    assert(close(saved_stdout) == 0 && status == S_OK);
+    rewind(capture);
+    while(fgets(line, sizeof(line), capture))
+    {
+        for(channel = 0; channel < sizeof(names) / sizeof(names[0]); ++channel)
+        {
+            if(strstr(line, names[channel]))
+            {
+                char *column = strrchr(line, '|'), *end;
+                long value;
+                assert(column);
+                value = strtol(column + 1, &end, 10);
+                assert(end != column + 1 && value == values[channel]);
+                assert(!(found & (1u << channel)));
+                found |= 1u << channel;
+            }
+        }
+    }
+    assert(found == 7);
+    assert(fclose(capture) == 0);
+    ScriptVariant_Clear(&result);
+    channel_script_matches(api, &baseline);
 }
 
 /*
@@ -1306,6 +1533,12 @@ int main(void)
     color_owner.drawmethod = &color_object;
     color_script_arguments();
     color_script_constants();
+    for(api = COLOR_COMMON; api <= COLOR_LEGACY_COMMON; ++api)
+        channel_script_contract((enum color_script_api)api);
+    channel_script_config();
+    channel_script_dump(COLOR_COMMON);
+    channel_script_dump(COLOR_OBJECT);
+    channel_script_dump(COLOR_COMMON_OBJECT);
     for(api = COLOR_COMMON; api <= COLOR_LEGACY; ++api)
     {
         color_script_slots((enum color_script_api)api);
@@ -1333,12 +1566,14 @@ int main(void)
     assert(color_sorted_searches > 0 && color_atomic_rejections == 60);
     assert(resample_atomic_rejections == 95 && drawmethod_constant_checks == 73);
     assert(curve_atomic_rejections >= 600);
+    assert(channel_roundtrips == 225);
     color_script_arguments();
     StrCache_Clear();
     printf("drawmethod color/resample/curve/depth script checks passed: %u constants, "
            "3 production APIs, 5 resample access paths, %u color and %u resample "
-           "and %u curve atomic rejections; copy/default/reset and paired depth ranges verified; legacy tables sorted\n",
+           "and %u curve atomic rejections; %u channel roundtrips across 5 access paths, "
+           "channel dumps and CONFIG preservation; copy/default/reset and paired depth ranges verified; legacy tables sorted\n",
            drawmethod_constant_checks, color_atomic_rejections, resample_atomic_rejections,
-           curve_atomic_rejections);
+           curve_atomic_rejections, channel_roundtrips);
     return 0;
 }

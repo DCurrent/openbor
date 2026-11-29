@@ -387,6 +387,7 @@ int drawmethod_color_property_get(const s_drawmethod *method, int property,
  * 2026-11-15
  * Describe drawmethod properties for reads and dumps. Sampler writes pass
  * through their validated setter rather than the generic numeric conversion.
+ * 2026-11-29: expose byte-sized channels as script integers without touching neighbors.
  */
 const s_property_access_map drawmethod_get_property_map(const void* acting_object_param, const unsigned int property_index_param)
 {
@@ -418,21 +419,21 @@ const s_property_access_map drawmethod_get_property_map(const void* acting_objec
 		break;
 
 	case DRAWMETHOD_PROPERTY_CHANNEL_BLUE:
-		property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
+		property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE;
 		property_map.field = &acting_object->channelb;
 		property_map.id_string = "DRAWMETHOD_PROPERTY_CHANNEL_BLUE";
 		property_map.type = VT_INTEGER;
 		break;
 
 	case DRAWMETHOD_PROPERTY_CHANNEL_GREEN:
-		property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
+		property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE;
 		property_map.field = &acting_object->channelg;
 		property_map.id_string = "DRAWMETHOD_PROPERTY_CHANNEL_GREEN";
 		property_map.type = VT_INTEGER;
 		break;
 
 	case DRAWMETHOD_PROPERTY_CHANNEL_RED:
-		property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
+		property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE;
 		property_map.field = &acting_object->channelr;
 		property_map.id_string = "DRAWMETHOD_PROPERTY_CHANNEL_RED";
 		property_map.type = VT_INTEGER;

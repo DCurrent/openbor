@@ -1,6 +1,35 @@
 #include "scriptcommon.h"
 
 /*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Script integers are 32-bit, but some properties occupy one unsigned byte.
+ * Honor their storage width for reads, writes, and dumps so channel access
+ * cannot consume or overwrite neighboring fields. Byte assignment preserves
+ * the named setters' existing conversion and wrap behavior.
+ */
+static inline LONG property_access_get_property_integer(const s_property_access_map* property_map)
+{
+    if (property_map->config_flags & PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE)
+    {
+        return *(const unsigned char*)property_map->field;
+    }
+    return *(const LONG*)property_map->field;
+}
+
+static inline void property_access_set_property_integer(const s_property_access_map* property_map, const LONG value)
+{
+    if (property_map->config_flags & PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE)
+    {
+        *(unsigned char*)property_map->field = (unsigned char)value;
+    }
+    else
+    {
+        *(LONG*)property_map->field = value;
+    }
+}
+
+/*
 * Caskey, Damon V.
 * 2025-05-04
 * 
@@ -117,7 +146,7 @@ void property_access_dump_members(property_access_map get_property_map, const in
                     break;
 
                 case VT_INTEGER:
-                    printf(" | %d", *(LONG*)property_map.field);
+                    printf(" | %d", property_access_get_property_integer(&property_map));
                     break;
 
                 case VT_INTEGER64:
@@ -192,7 +221,7 @@ HRESULT property_access_get_member(const s_property_access_map* property_map, Sc
     case VT_INTEGER:
 
         //printf("\n\t VT_INTEGER");
-        pretvar->lVal = *(LONG*)property_map->field;        
+        pretvar->lVal = property_access_get_property_integer(property_map);
         break;
 
     case VT_INTEGER64:
@@ -288,7 +317,7 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(acting_value, &temp_int))) {
 
-                *(LONG*)property_map->field = temp_int;
+                property_access_set_property_integer(property_map, temp_int);
             }
             break;
 
