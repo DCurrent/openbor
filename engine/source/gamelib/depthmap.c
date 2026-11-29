@@ -110,7 +110,10 @@ s_depthmap *depthmap_load(const char *filename, const char *packfilename,
                          float adjust0, float adjust65535,
                          char *error, size_t error_capacity)
 {
-    depthmap_reader *reader;
+    /* The error path uses this owning pointer after libpng longjmp. Keep the
+     * pointer itself observable across that boundary; mutable decoder and
+     * resource ownership state remains in the heap object it references. */
+    depthmap_reader *volatile reader;
     s_depthmap *result;
     if(error && error_capacity) error[0] = '\0';
     if(!filename || !filename[0] || !depthmap_adjustments_valid(adjust0, adjust65535))
