@@ -131,7 +131,7 @@ extern s_attack emptyattack;
 *
 * Flags to set any special behaviors
 * or configuration for property maps.
-* Damon V. Caskey, 2026-11-29: distinguish unsigned byte storage from script integers.
+* Damon V. Caskey, 2026-11-29: distinguish byte and native Boolean storage from script integers.
 */
 typedef enum e_property_access_config_flags
 {
@@ -141,6 +141,7 @@ typedef enum e_property_access_config_flags
     PROPERTY_ACCESS_CONFIG_STATIC_LENGTH = (1 << 2),
     PROPERTY_ACCESS_CONFIG_STATIC_POINTER = (1 << 3),
     PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE = (1 << 4),
+    PROPERTY_ACCESS_CONFIG_BOOLEAN = (1 << 5),
 
     PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT = (PROPERTY_ACCESS_CONFIG_READ | PROPERTY_ACCESS_CONFIG_WRITE)
 }e_property_access_config_flags;

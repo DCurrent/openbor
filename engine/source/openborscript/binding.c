@@ -16,7 +16,12 @@
 
 #include "scriptcommon.h"
 
-
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Animation IDs use unsigned 64-bit storage. Match the script type so reads
+ * preserve the complete ID and writes replace both halves of the native field.
+ */
 const s_property_access_map bind_get_property_map(const void* acting_object_param, const unsigned int property_index_param)
 {
     s_property_access_map property_map;
@@ -36,7 +41,7 @@ const s_property_access_map bind_get_property_map(const void* acting_object_para
         property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
         property_map.field = &acting_object->animation;
         property_map.id_string = "BIND_PROPERTY_ANIMATION_ID";
-        property_map.type = VT_INTEGER;
+        property_map.type = VT_UINTEGER64;
         break;
 
     case BIND_PROPERTY_CONFIG:

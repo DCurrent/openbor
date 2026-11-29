@@ -1,18 +1,25 @@
 #include "scriptcommon.h"
+#include <inttypes.h>
 
 /*
  * Damon V. Caskey
  * 2026-11-29
- * Script integers are 32-bit, but some properties occupy one unsigned byte.
- * Honor their storage width for reads, writes, and dumps so channel access
- * cannot consume or overwrite neighboring fields. Byte assignment preserves
- * the named setters' existing conversion and wrap behavior.
+ * Script integers are 32-bit, while channels and Boolean flags use their own
+ * native storage types. Honor those types for reads, writes, and dumps so
+ * property access cannot consume or overwrite neighboring fields. Unsigned
+ * byte assignment preserves channel wrapping. Native bool assignment retains
+ * the named entity setters' conversion and produces a valid Boolean value
+ * for the build's bool definition.
  */
 static inline LONG property_access_get_property_integer(const s_property_access_map* property_map)
 {
     if (property_map->config_flags & PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE)
     {
         return *(const unsigned char*)property_map->field;
+    }
+    if (property_map->config_flags & PROPERTY_ACCESS_CONFIG_BOOLEAN)
+    {
+        return *(const bool*)property_map->field;
     }
     return *(const LONG*)property_map->field;
 }
@@ -22,6 +29,10 @@ static inline void property_access_set_property_integer(const s_property_access_
     if (property_map->config_flags & PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE)
     {
         *(unsigned char*)property_map->field = (unsigned char)value;
+    }
+    else if (property_map->config_flags & PROPERTY_ACCESS_CONFIG_BOOLEAN)
+    {
+        *(bool*)property_map->field = (bool)value;
     }
     else
     {
@@ -150,11 +161,11 @@ void property_access_dump_members(property_access_map get_property_map, const in
                     break;
 
                 case VT_INTEGER64:
-                    printf(" | %lld", *(int64_t*)property_map.field);
+                    printf(" | %" PRId64, *(const int64_t*)property_map.field);
                     break;
 
                 case VT_UINTEGER64:
-                    printf(" | %llu", *(uint64_t*)property_map.field);
+                    printf(" | %" PRIu64, *(const uint64_t*)property_map.field);
                     break;
 
                 case VT_PTR:

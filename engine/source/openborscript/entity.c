@@ -22,10 +22,18 @@ typedef struct {
 
 #define PROPERTY_MEMBER_OFFSET(type, member) ((size_t)&(((type *)0)->member))
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Match each property's access type to its native member. Boolean flags remain
+ * script integers but require typed bool access to preserve neighboring state.
+ * Timers, counters, and signed values use their complete 64-bit fields; native
+ * pointers and floating-point values retain their own script representations.
+ */
 static const entity_property_info entity_properties[] = {
 	{.property = ENTITY_PROPERTY_AI_DISABLE,
 	.id_string = "ENTITY_PROPERTY_AI_DISABLE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, noaicontrol),
 	.type = VT_INTEGER },
 
@@ -39,13 +47,13 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_ALTERNATE_IDLE",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, idlemode),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_ALTERNATE_WALK,
 	.id_string = "ENTITY_PROPERTY_ALTERNATE_WALK",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, walkmode),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_ANIMATION,
 	.id_string = "ENTITY_PROPERTY_ANIMATION",
@@ -85,7 +93,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_ARROW_STATE,
 	.id_string = "ENTITY_PROPERTY_ARROW_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, arrowon),
 	.type = VT_INTEGER },
 
@@ -99,7 +107,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_ATTACK_ID_OUTGOING",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, attack_id_outgoing),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_ATTACK_STATE,
 	.id_string = "ENTITY_PROPERTY_ATTACK_STATE",
@@ -133,7 +141,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_BLINK,
 	.id_string = "ENTITY_PROPERTY_BLINK",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, blink),
 	.type = VT_INTEGER },
 
@@ -145,13 +153,13 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_BOSS,
 	.id_string = "ENTITY_PROPERTY_BOSS",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, boss),
 	.type = VT_INTEGER },
 
 	{.property = ENTITY_PROPERTY_CHARGE_STATE,
 	.id_string = "ENTITY_PROPERTY_CHARGE_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, charging),
 	.type = VT_INTEGER },
 
@@ -165,31 +173,31 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_COLORSET_DEFAULT",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, map),
-	.type = VT_INTEGER },
+	.type = VT_INTEGER64 },
 
 	{.property = ENTITY_PROPERTY_COLORSET_DYING_HEALTH_1,
 	.id_string = "ENTITY_PROPERTY_COLORSET_DYING_HEALTH_1",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, per1),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_COLORSET_DYING_HEALTH_2,
 	.id_string = "ENTITY_PROPERTY_COLORSET_DYING_HEALTH_2",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, per2),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_COLORSET_DYING_INDEX_1,
 	.id_string = "ENTITY_PROPERTY_COLORSET_DYING_INDEX_1",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, dying),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_COLORSET_DYING_INDEX_2,
 	.id_string = "ENTITY_PROPERTY_COLORSET_DYING_INDEX_2",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, dying2),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_COLORSET_TABLE,
 	.id_string = "ENTITY_PROPERTY_COLORSET_TABLE",
@@ -201,7 +209,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_COLORSET_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, maptime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_COMBO_STEP,
 	.id_string = "ENTITY_PROPERTY_COMBO_STEP",
@@ -213,13 +221,13 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_COMBO_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, combotime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_COMMAND_TIME,
 	.id_string = "ENTITY_PROPERTY_COMMAND_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, command_time),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_DAMAGE_ON_LANDING,
 	.id_string = "ENTITY_PROPERTY_DAMAGE_ON_LANDING",
@@ -253,7 +261,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_DIE_ON_LANDING,
 	.id_string = "ENTITY_PROPERTY_DIE_ON_LANDING",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, die_on_landing),
 	.type = VT_INTEGER },
 
@@ -265,7 +273,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_DROP,
 	.id_string = "ENTITY_PROPERTY_DROP",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, drop),
 	.type = VT_INTEGER },
 
@@ -285,11 +293,11 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_ESCAPE_COUNT",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, escapecount),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_EXISTS,
 	.id_string = "ENTITY_PROPERTY_EXISTS",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, exists),
 	.type = VT_INTEGER },
 
@@ -307,13 +315,13 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_FALL_STATE,
 	.id_string = "ENTITY_PROPERTY_FALL_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, falling),
 	.type = VT_INTEGER },
 
 	{.property = ENTITY_PROPERTY_FREEZE_STATE,
 	.id_string = "ENTITY_PROPERTY_FREEZE_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, frozen),
 	.type = VT_INTEGER },
 
@@ -321,7 +329,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_FREEZE_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, freezetime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_FUNCTION_TAKE_ACTION,
 	.id_string = "ENTITY_PROPERTY_FUNCTION_TAKE_ACTION",
@@ -349,7 +357,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_GET_STATE,
 	.id_string = "ENTITY_PROPERTY_GET_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, getting),
 	.type = VT_INTEGER },
 
@@ -361,7 +369,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_GRAB_WALK_STATE,
 	.id_string = "ENTITY_PROPERTY_GRAB_WALK_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, grabwalking),
 	.type = VT_INTEGER },
 
@@ -375,7 +383,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_GUARD_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, guardtime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_HP,
 	.id_string = "ENTITY_PROPERTY_HP",
@@ -403,7 +411,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_IN_PAIN_BACK,
 	.id_string = "ENTITY_PROPERTY_IN_PAIN_BACK",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, inbackpain),
 	.type = VT_INTEGER },
 
@@ -417,7 +425,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_INVINCIBLE_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, invinctime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_ITEM_DATA,
 	.id_string = "ENTITY_PROPERTY_ITEM_DATA",
@@ -433,7 +441,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_JUMP_STATE,
 	.id_string = "ENTITY_PROPERTY_JUMP_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, jumping),
 	.type = VT_INTEGER },
 
@@ -459,19 +467,19 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_KNOCKDOWN_COUNT",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, knockdowncount),
-	.type = VT_INTEGER },
+	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_KNOCKDOWN_TIME,
 	.id_string = "ENTITY_PROPERTY_KNOCKDOWN_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, knockdowntime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_LAST_DAMAGE_TYPE,
 	.id_string = "ENTITY_PROPERTY_LAST_DAMAGE_TYPE",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, last_damage_type),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_LAST_HIT,
 	.id_string = "ENTITY_PROPERTY_LAST_HIT",
@@ -483,7 +491,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_LIFESPAN",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, lifespancountdown),
-	.type = VT_INTEGER },
+	.type = VT_INTEGER64 },
 
 	{.property = ENTITY_PROPERTY_LINK,
 	.id_string = "ENTITY_PROPERTY_LINK",
@@ -513,7 +521,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_MOVE_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, nextmove),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_MOVE_X,
 	.id_string = "ENTITY_PROPERTY_MOVE_X",
@@ -537,7 +545,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_MP_CHARGE_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, mpchargetime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_MP_OLD,
 	.id_string = "ENTITY_PROPERTY_MP_OLD",
@@ -549,7 +557,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_MP_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, magictime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_NAME,
 	.id_string = "ENTITY_PROPERTY_NAME",
@@ -561,29 +569,29 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_NEXT_ATTACK_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, nextattack),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_NEXT_HIT_TIME,
 	.id_string = "ENTITY_PROPERTY_NEXT_HIT_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, next_hit_time),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_NOGRAB,
 	.id_string = "ENTITY_PROPERTY_NOGRAB",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, nograb),
-	.type = VT_INTEGER },
+	.type = VT_INTEGER64 },
 
 	{.property = ENTITY_PROPERTY_NOGRAB_DEFAULT,
 	.id_string = "ENTITY_PROPERTY_NOGRAB_DEFAULT",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, nograb_default),
-	.type = VT_INTEGER },
+	.type = VT_INTEGER64 },
 
 	{.property = ENTITY_PROPERTY_OBSTRUCTED,
 	.id_string = "ENTITY_PROPERTY_OBSTRUCTED",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, hitwall),
 	.type = VT_INTEGER },
 
@@ -591,7 +599,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_OBSTRUCTION_OVERHEAD",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, hithead),
-	.type = VT_INTEGER },
+	.type = VT_PTR },
 
 	{.property = ENTITY_PROPERTY_OFFENSE,
 	.id_string = "ENTITY_PROPERTY_OFFENSE",
@@ -621,13 +629,13 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_PATH_OBSTRUCTED_WAIT",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, pathblocked),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_PAUSE_TIME,
 	.id_string = "ENTITY_PROPERTY_PAUSE_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, pausetime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_PLATFORM_LAND,
 	.id_string = "ENTITY_PROPERTY_PLATFORM_LAND",
@@ -639,7 +647,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_PLAYER_INDEX",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, playerindex),
-	.type = VT_INTEGER },
+	.type = VT_INTEGER64 },
 
 	{.property = ENTITY_PROPERTY_POSITION_BASE,
 	.id_string = "ENTITY_PROPERTY_POSITION_BASE",
@@ -693,25 +701,25 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_RELEASE_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, releasetime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_RISE_ATTACK_DELAY,
 	.id_string = "ENTITY_PROPERTY_RISE_ATTACK_DELAY",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, staydown.riseattack),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_RISE_ATTACK_TIME,
 	.id_string = "ENTITY_PROPERTY_RISE_ATTACK_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, staydown.riseattack_stall),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_RISE_DELAY,
 	.id_string = "ENTITY_PROPERTY_RISE_DELAY",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, staydown.rise),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_RISE_STATE,
 	.id_string = "ENTITY_PROPERTY_RISE_STATE",
@@ -747,7 +755,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_SEAL_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, sealtime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_SHADOW_CONFIG_FLAGS,
 	.id_string = "ENTITY_PROPERTY_SHADOW_CONFIG_FLAGS",
@@ -759,13 +767,13 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_SLEEP_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, sleeptime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_SORT_ID,
 	.id_string = "ENTITY_PROPERTY_SORT_ID",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, sortid),
-	.type = VT_INTEGER },
+	.type = VT_INTEGER64 },
 
 	{.property = ENTITY_PROPERTY_SPACE_OTHER,
 	.id_string = "ENTITY_PROPERTY_SPACE_OTHER",
@@ -789,23 +797,23 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_STALL_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, stalltime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_THINK_TIME,
 	.id_string = "ENTITY_PROPERTY_THINK_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, nextthink),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_TIMESTAMP,
 	.id_string = "ENTITY_PROPERTY_TIMESTAMP",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, timestamp),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_TO_COST,
 	.id_string = "ENTITY_PROPERTY_TO_COST",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, tocost),
 	.type = VT_INTEGER },
 
@@ -813,11 +821,11 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_TOSS_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, toss_time),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_TURN_STATE,
 	.id_string = "ENTITY_PROPERTY_TURN_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, turning),
 	.type = VT_INTEGER },
 
@@ -825,7 +833,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_TURN_TIME",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, turntime),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_UNIQUE_ID,
 	.id_string = "ENTITY_PROPERTY_UNIQUE_ID",
@@ -859,7 +867,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_WALK_STATE,
 	.id_string = "ENTITY_PROPERTY_WALK_STATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, walking),
 	.type = VT_INTEGER },
 
@@ -873,7 +881,7 @@ static const entity_property_info entity_properties[] = {
 	.id_string = "ENTITY_PROPERTY_WAYPOINT_COUNT",
 	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, numwaypoints),
-	.type = VT_INTEGER },
+	.type = VT_UINTEGER64 },
 
 	{.property = ENTITY_PROPERTY_WEAPON_ITEM,
 	.id_string = "ENTITY_PROPERTY_WEAPON_ITEM",

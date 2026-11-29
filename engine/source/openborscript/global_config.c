@@ -14,6 +14,13 @@
 
 #include "scriptcommon.h"
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Preserve the complete native values of block_ratio and showgo through the
+ * shared getter, setter, and property dump by matching their unsigned 64-bit type.
+ */
+
 
 const s_property_access_map global_config_get_property_map(const void* acting_object_param, const unsigned int property_index_param)
 {
@@ -34,7 +41,7 @@ const s_property_access_map global_config_get_property_map(const void* acting_ob
 		property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
 		property_map.field = &acting_object->block_ratio;
 		property_map.id_string = "GLOBAL_CONFIG_PROPERTY_BLOCK_RATIO";
-		property_map.type = VT_INTEGER;
+		property_map.type = VT_UINTEGER64;
 		break;
 
 	case GLOBAL_CONFIG_PROPERTY_BLOCK_TYPE:
@@ -63,7 +70,7 @@ const s_property_access_map global_config_get_property_map(const void* acting_ob
 		property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
 		property_map.field = &acting_object->showgo;
 		property_map.id_string = "GLOBAL_CONFIG_PROPERTY_SHOW_GO";
-		property_map.type = VT_INTEGER;
+		property_map.type = VT_UINTEGER64;
 		break;
 
 	case GLOBAL_CONFIG_PROPERTY_END:
