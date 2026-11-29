@@ -33,7 +33,9 @@ else
     read -r -a test_png_libs <<< "$(pkg-config --libs libpng)"
 fi
 test_flags+=("${test_sdl_flags[@]}" "${test_png_flags[@]}")
-test_link_flags=(-lm)
+# Damon V. Caskey, 2026-11-29: loadimg.c calls zlib directly. Declare that
+# dependency here because libpng's pkg-config flags can omit transitive libraries.
+test_link_flags=(-lm -lz)
 if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_link <<< "$OPENBOR_TEST_LDFLAGS"
     test_link_flags+=("${test_extra_link[@]}")
