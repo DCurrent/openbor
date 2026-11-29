@@ -63,24 +63,26 @@ static int count_map(const s_meshmap *map, void *context)
 static void test_bank_types(void)
 {
     static const e_meshmap_bank_type kinds[] = {
-        MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR, MESHMAP_BANK_ROOM, MESHMAP_BANK_MESH
+        MESHMAP_BANK_LEVEL, MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR,
+        MESHMAP_BANK_ROOM, MESHMAP_BANK_MESH
     };
-    static const char *const names[] = {"area", "sector", "room", "mesh"};
+    static const char *const names[] = {"level", "area", "sector", "room", "mesh"};
+    static const unsigned values[] = {1u << 4, 1u << 0, 1u << 1, 1u << 2, 1u << 3};
     unsigned value, depth;
     CHECK(MESHMAP_BANK_NONE == 0);
-    for(value = 0; value < 4; ++value)
+    for(value = 0; value < 5; ++value)
     {
         depth = 99;
-        CHECK(kinds[value] == (1u << value));
+        CHECK(kinds[value] == values[value]);
         CHECK(meshmap_bank_depth_from_type(kinds[value], &depth) && depth == value);
         CHECK(meshmap_bank_type_from_depth(value) == kinds[value]);
         CHECK(!strcmp(meshmap_bank_type_name(kinds[value]), names[value]));
         CHECK(!meshmap_bank_depth_from_type(kinds[value], NULL));
     }
     CHECK(!strcmp(meshmap_bank_type_name(MESHMAP_BANK_NONE), "none"));
-    for(value = 0; value < 32; ++value)
+    for(value = 0; value < 64; ++value)
     {
-        if(value == 1 || value == 2 || value == 4 || value == 8) continue;
+        if(value == 1 || value == 2 || value == 4 || value == 8 || value == 16) continue;
         depth = 99;
         CHECK(!meshmap_bank_depth_from_type((e_meshmap_bank_type)value, &depth));
         CHECK(depth == 99);
@@ -89,7 +91,7 @@ static void test_bank_types(void)
     depth = 99;
     CHECK(!meshmap_bank_depth_from_type((e_meshmap_bank_type)-1, &depth) && depth == 99);
     CHECK(meshmap_bank_type_name((e_meshmap_bank_type)-1) == NULL);
-    CHECK(meshmap_bank_type_from_depth(4) == MESHMAP_BANK_NONE);
+    CHECK(meshmap_bank_type_from_depth(5) == MESHMAP_BANK_NONE);
     CHECK(meshmap_bank_type_from_depth(UINT32_MAX) == MESHMAP_BANK_NONE);
 }
 
@@ -102,6 +104,8 @@ static void test_sparse_banks(void)
     uint64_t generation;
     unsigned count;
     CHECK(store != NULL);
+    CHECK(!meshmap_bank_get(store, 4, 0, 1));
+    CHECK(!meshmap_bank_remove(store, 4, 0));
     CHECK(store->bank_count == 1 && store->map_count == 0);
     CHECK(meshmap_pack_id(0, 0, 0, 0, &id) && id == 0);
     CHECK(meshmap_pack_id(63, 63, 63, 63, &id) && id == MESHMAP_ID_MAX);

@@ -300,8 +300,8 @@ static s_meshmap *wall(uint32_t id)
 static void test_hierarchy_and_identity(void)
 {
     static const e_meshmap_bank_type expected_banks[] = {
-        MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR, MESHMAP_BANK_ROOM,
-        MESHMAP_BANK_MESH, MESHMAP_BANK_NONE
+        MESHMAP_BANK_LEVEL, MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR,
+        MESHMAP_BANK_ROOM, MESHMAP_BANK_MESH
     };
     unsigned depth;
     s_meshmap_gate gate = bounds();
@@ -319,15 +319,21 @@ static void test_hierarchy_and_identity(void)
     CHECK(record_count == 5);
     for(depth = 0; depth < 5; ++depth)
     {
+        unsigned native_depth = 99;
         CHECK(records[depth].event.depth == depth && records[depth].subject == e);
         CHECK(records[depth].bank == expected_banks[depth]);
-        if(depth < 4)
+        CHECK(meshmap_bank_depth_from_type(records[depth].bank, &native_depth));
+        CHECK(native_depth == depth);
+        if(native_depth < 4)
         {
-            unsigned native_depth = 99;
             s_meshmap_bank *owner;
-            CHECK(meshmap_bank_depth_from_type(records[depth].bank, &native_depth));
             owner = meshmap_bank_get(level->meshmaps, native_depth, records[depth].event.id, 0);
-            CHECK(native_depth == depth && owner && owner->generation == records[depth].event.generation);
+            CHECK(owner && owner->generation == records[depth].event.generation);
+        }
+        else
+        {
+            s_meshmap *owner = meshmap_get(level->meshmaps, records[depth].event.id);
+            CHECK(owner && owner->generation == records[depth].event.generation);
         }
         CHECK(records[depth].event.entity.pool_id == 149 && records[depth].event.entity.unique_id == e->unique_id);
         CHECK(records[depth].entity_type == TYPE_PLAYER && records[depth].playerindex == 2);

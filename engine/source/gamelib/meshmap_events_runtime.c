@@ -438,6 +438,7 @@ static void dispatch_event(s_meshmap_pending_event *pending)
     local_integer(script, "event", event->kind);
     local_integer(script, "reason", event->reason);
     local_integer(script, "scope", event->depth);
+    /* Public selectors identify this owner, including individual meshes. */
     local_integer(script, "bank", meshmap_bank_type_from_depth(event->depth));
     local_unsigned(script, "id", event->id);
     local_unsigned(script, "generation", event->generation);

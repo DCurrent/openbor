@@ -178,10 +178,11 @@ int meshmap_bank_depth_from_type(e_meshmap_bank_type type, unsigned *depth)
     if(!depth) return 0;
     switch(type)
     {
-    case MESHMAP_BANK_AREA: result = 0; break;
-    case MESHMAP_BANK_SECTOR: result = 1; break;
-    case MESHMAP_BANK_ROOM: result = 2; break;
-    case MESHMAP_BANK_MESH: result = 3; break;
+    case MESHMAP_BANK_LEVEL: result = 0; break;
+    case MESHMAP_BANK_AREA: result = 1; break;
+    case MESHMAP_BANK_SECTOR: result = 2; break;
+    case MESHMAP_BANK_ROOM: result = 3; break;
+    case MESHMAP_BANK_MESH: result = 4; break;
     default: return 0;
     }
     *depth = result;
@@ -192,10 +193,11 @@ e_meshmap_bank_type meshmap_bank_type_from_depth(unsigned depth)
 {
     switch(depth)
     {
-    case 0: return MESHMAP_BANK_AREA;
-    case 1: return MESHMAP_BANK_SECTOR;
-    case 2: return MESHMAP_BANK_ROOM;
-    case 3: return MESHMAP_BANK_MESH;
+    case 0: return MESHMAP_BANK_LEVEL;
+    case 1: return MESHMAP_BANK_AREA;
+    case 2: return MESHMAP_BANK_SECTOR;
+    case 3: return MESHMAP_BANK_ROOM;
+    case 4: return MESHMAP_BANK_MESH;
     default: return MESHMAP_BANK_NONE;
     }
 }
@@ -205,6 +207,7 @@ const char *meshmap_bank_type_name(e_meshmap_bank_type type)
     switch(type)
     {
     case MESHMAP_BANK_NONE: return "none";
+    case MESHMAP_BANK_LEVEL: return "level";
     case MESHMAP_BANK_AREA: return "area";
     case MESHMAP_BANK_SECTOR: return "sector";
     case MESHMAP_BANK_ROOM: return "room";

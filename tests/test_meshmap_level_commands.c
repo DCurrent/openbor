@@ -123,12 +123,12 @@ static void append_slot(char *line, size_t capacity, unsigned slot)
 
 static void test_named_bank_selectors(List *commands)
 {
-    static const char *const names[] = {"ArEa", "sEcToR", "RoOm", "mEsH"};
+    static const char *const names[] = {"LeVeL", "ArEa", "sEcToR", "RoOm", "mEsH"};
     static const unsigned slots[] = {2, 3, 4, 5};
     static const char *const bounded_nodes[] = {"meshmap_area", "meshmap_sector", "meshmap_room"};
     static const char *const invalid_names[] = {
-        "0", "1", "2", "3", "4", "none", "all", "area|mesh", "area,mesh",
-        "unknown", "1.0", "-1", "MESHMAP_BANK_AREA"
+        "0", "1", "2", "3", "4", "16", "none", "all", "area|mesh", "level,mesh",
+        "unknown", "1.0", "-1", "MESHMAP_BANK_LEVEL"
     };
     static const char *const invalid_commands[] = {
         "meshmap_bank %s -99 -1 -1 99 1 1",
@@ -136,12 +136,16 @@ static void test_named_bank_selectors(List *commands)
         "meshmap_bank_script_enter %s data/scripts/rejected.c",
         "meshmap_bank_script_exit %s data/scripts/rejected.c"
     };
+    static const char *const invalid_mesh_masks[] = {
+        "meshmap_mask mesh none", "meshmap_mask MeSh all", "meshmap_mask mesh slots 5"
+    };
     s_level isolated = {0}, *previous_level = level;
     s_meshmap_authoring_context context = {0};
     s_meshmap_bank *banks[4];
-    s_meshmap_gate gates[4];
+    s_meshmap_gate *node_gates[5], gates[5];
     s_meshmap *map;
     uint32_t id;
+    uint64_t revision;
     char line[512], error[512];
     unsigned depth, other, calls, invalid, command, pass;
 
@@ -158,25 +162,30 @@ static void test_named_bank_selectors(List *commands)
     {
         banks[depth] = meshmap_bank_get(isolated.meshmaps, depth, id, 0);
         assert(banks[depth]);
+        node_gates[depth] = &banks[depth]->gate;
     }
+    node_gates[4] = &map->gate;
 
-    /* Each case-insensitive name addresses the bank containing that kind of
-     * child. Check bounds, numeric child activation and both handler routes. */
-    for(depth = 0; depth < 4; ++depth)
+    /* Each case-insensitive name addresses its hierarchy owner directly.
+     * Check shared bounds and handlers, plus numeric slots for actual banks. */
+    for(depth = 0; depth < 5; ++depth)
     {
         snprintf(line, sizeof(line), "MeShMaP_BaNk %s -%u -1 -1 1 1 1", names[depth], depth + 10);
         assert(load_command(&context, commands, line, error, sizeof(error)));
-        for(other = 0; other < 4; ++other)
-            assert(banks[other]->gate.bounds.min.x == (other <= depth ? -(double)(other + 10) : 0.0));
-        assert(banks[depth]->gate.enabled);
+        for(other = 0; other < 5; ++other)
+            assert(node_gates[other]->bounds.min.x == (other <= depth ? -(double)(other + 10) : 0.0));
+        assert(node_gates[depth]->enabled);
 
-        snprintf(line, sizeof(line), "meshmap_mask %s none", names[depth]);
-        assert(load_command(&context, commands, line, error, sizeof(error)));
-        for(other = 0; other < 4; ++other)
-            assert(banks[other]->active_mask == (other == depth ? 0 : (UINT64_C(1) << slots[other])));
-        snprintf(line, sizeof(line), "meshmap_mask %s slots %u", names[depth], slots[depth]);
-        assert(load_command(&context, commands, line, error, sizeof(error)));
-        assert(banks[depth]->active_mask == (UINT64_C(1) << slots[depth]));
+        if(depth < 4)
+        {
+            snprintf(line, sizeof(line), "meshmap_mask %s none", names[depth]);
+            assert(load_command(&context, commands, line, error, sizeof(error)));
+            for(other = 0; other < 4; ++other)
+                assert(banks[other]->active_mask == (other == depth ? 0 : (UINT64_C(1) << slots[other])));
+            snprintf(line, sizeof(line), "meshmap_mask %s slots %u", names[depth], slots[depth]);
+            assert(load_command(&context, commands, line, error, sizeof(error)));
+            assert(banks[depth]->active_mask == (UINT64_C(1) << slots[depth]));
+        }
         assert(meshmap_is_active(isolated.meshmaps, id));
 
         calls = event_script_calls;
@@ -191,8 +200,8 @@ static void test_named_bank_selectors(List *commands)
         assert(context.id == id);
     }
 
-    /* Direct area/sector/room bounds retain their existing node meaning:
-     * meshmap_area bounds the selected area, which contains a sector bank. */
+    /* Direct area/sector/room commands retain their node meaning and address
+     * the same owners as the corresponding names in meshmap_bank. */
     for(depth = 1; depth < 4; ++depth)
     {
         snprintf(line, sizeof(line), "%s -%u -1 -1 1 1 1", bounded_nodes[depth - 1], depth + 100);
@@ -200,8 +209,10 @@ static void test_named_bank_selectors(List *commands)
         assert(banks[0]->gate.bounds.min.x == -10.0);
         for(other = 1; other < 4; ++other)
             assert(banks[other]->gate.bounds.min.x == -(double)(other + (other <= depth ? 100 : 10)));
+        assert(map->gate.bounds.min.x == -14.0);
     }
-    for(depth = 0; depth < 4; ++depth) memcpy(&gates[depth], &banks[depth]->gate, sizeof(gates[depth]));
+    for(depth = 0; depth < 5; ++depth) memcpy(&gates[depth], node_gates[depth], sizeof(gates[depth]));
+    revision = map->revision;
 
     /* Numeric legacy depths and combined/unknown names fail atomically with
      * an existing tree, and cannot allocate a new collection in an empty level. */
@@ -224,6 +235,7 @@ static void test_named_bank_selectors(List *commands)
                 {
                     assert(isolated.meshmaps->map_count == 1 && isolated.meshmaps->bank_count == 4);
                     assert(meshmap_get(isolated.meshmaps, id) == map);
+                    assert(map->revision == revision && !memcmp(&map->gate, &gates[4], sizeof(gates[4])));
                     for(depth = 0; depth < 4; ++depth)
                     {
                         assert(meshmap_bank_get(isolated.meshmaps, depth, id, 0) == banks[depth]);
@@ -233,7 +245,38 @@ static void test_named_bank_selectors(List *commands)
                     }
                 }
             }
+        for(invalid = 0; invalid < sizeof(invalid_mesh_masks) / sizeof(*invalid_mesh_masks); ++invalid)
+        {
+            calls = event_script_calls;
+            snprintf(line, sizeof(line), "%s", invalid_mesh_masks[invalid]);
+            assert(!load_command(&context, commands, line, error, sizeof(error)));
+            assert(error[0] && context.id == id && event_script_calls == calls);
+            if(pass) assert(!isolated.meshmaps);
+            else
+            {
+                assert(isolated.meshmaps->map_count == 1 && isolated.meshmaps->bank_count == 4);
+                assert(meshmap_get(isolated.meshmaps, id) == map && map->revision == revision);
+                for(depth = 0; depth < 4; ++depth)
+                    assert(banks[depth]->active_mask == (UINT64_C(1) << slots[depth]));
+            }
+        }
     }
+
+    /* Leaf bounds and leaf event declarations also work before that mesh has
+     * been created. The selected address, including its mesh slot, is retained. */
+    strcpy(line, "meshmap_bank mEsH -25 -2 -3 25 2 3");
+    assert(load_command(&context, commands, line, error, sizeof(error)));
+    map = meshmap_get(isolated.meshmaps, id);
+    assert(map && isolated.meshmaps->map_count == 1 && isolated.meshmaps->bank_count == 4);
+    assert(map->gate.enabled && map->gate.bounds.min.x == -25.0 && map->gate.bounds.max.z == 3.0);
+    assert(!meshmap_bank_get(isolated.meshmaps, 3, id, 0)->gate.enabled);
+    meshmap_store_free(isolated.meshmaps);
+    isolated.meshmaps = NULL;
+    strcpy(line, "meshmap_bank_script_enter MeSh data/scripts/leaf.c");
+    assert(load_command(&context, commands, line, error, sizeof(error)));
+    assert(meshmap_get(isolated.meshmaps, id));
+    assert(event_script_depth == 4 && event_script_id == id && event_script_kind == MESHMAP_EVENT_ENTER);
+    meshmap_store_free(isolated.meshmaps);
     level = previous_level;
 }
 
@@ -305,7 +348,7 @@ int main(void)
         assert(meshmap_pack_id(i, 0, 0, 0, &id));
         assert(meshmap_bank_get(level->meshmaps, 1, id, 1));
     }
-    strcpy(line, "meshmap_mask area slots");
+    strcpy(line, "meshmap_mask level slots");
     for(i = 0; i < MESHMAP_BANK_SLOTS; ++i) append_slot(line, sizeof(line), i);
     assert(meshmap_bank_set_mask(&level->meshmaps->root, 0));
     assert(load_command(&context, commands, line, error, sizeof(error)));
@@ -319,7 +362,7 @@ int main(void)
     assert(level->meshmaps->root.active_mask == (UINT64_C(1) << 7));
     assert(strstr(error, "slots"));
 
-    strcpy(line, "meshmap_mask area slots");
+    strcpy(line, "meshmap_mask level slots");
     for(i = 0; i < MAX_ARG_LEN; ++i) append_slot(line, sizeof(line), 1);
     append_slot(line, sizeof(line), 63);
     assert(strlen(line) > MAX_ARG_LEN);
@@ -384,12 +427,12 @@ int main(void)
 
     strcpy(line, "meshmap_index 12 13 14 15");
     assert(load_command(&context, commands, line, error, sizeof(error)));
-    strcpy(line, "meshmap_bank_script_enter mesh \"data/scripts/room enter.c\"");
+    strcpy(line, "meshmap_bank_script_enter room \"data/scripts/room enter.c\"");
     assert(load_command(&context, commands, line, error, sizeof(error)));
     assert(event_script_depth == 3 && event_script_id == context.id);
     assert(event_script_kind == MESHMAP_EVENT_ENTER && !strcmp(event_script_path, "data/scripts/room enter.c"));
     assert(!meshmap_get(level->meshmaps, context.id));
-    strcpy(line, "meshmap_bank_script_exit area none");
+    strcpy(line, "meshmap_bank_script_exit level none");
     assert(load_command(&context, commands, line, error, sizeof(error)));
     assert(event_script_depth == 0 && event_script_kind == MESHMAP_EVENT_EXIT && !event_script_path[0]);
     strcpy(line, "meshmap_script_block data/scripts/block.c");

@@ -282,10 +282,11 @@ meshmap_bank_script_enter bank_type path_or_none
 meshmap_bank_script_exit bank_type path_or_none
 ```
 
-`bank_type` is one case-insensitive name: `area`, `sector`, `room` or
-`mesh`. It identifies the kind of children held by the bank. Numeric bank
-selectors and combined names are rejected. Script paths use `none` to clear
-the corresponding handler.
+`bank_type` is one case-insensitive name: `level`, `area`, `sector`, `room`
+or `mesh`. It identifies the hierarchy node being configured. Numeric bank
+selectors and combined names are rejected. `meshmap_mask` accepts the four
+container types; individual meshes have no child mask. Script paths use
+`none` to clear the corresponding handler.
 
 ### Select a map and configure it
 
@@ -336,14 +337,13 @@ selected map, so a failed load preserves its previous properties.
 
 Bank declarations can precede maps. `meshmap_area`, `meshmap_sector` and
 `meshmap_room` configure the area, sector and room along the selected path.
-`meshmap_bank` selects a bank by the kind of children it contains along that
-same path. For example, `meshmap_bank sector` configures the selected area,
-which holds sectors; `meshmap_bank area` configures the collection root,
-which holds areas. These commands create banks when needed and leave the
-selected map address unchanged. Ancestors created implicitly by a map start
-with unrestricted gates. The default `gate_mode` is 0, current position;
-1 selects the optional current body box. `meshmap_bounds` adds the same kind
-of gate to the map.
+`meshmap_bank level` configures the level's collection root; `area`, `sector`
+and `room` configure those containers along the selected path; `mesh`
+configures the selected map itself. These commands create the selected node
+when needed and leave the selected map address unchanged. Ancestors created
+implicitly by a map start with unrestricted gates. The default `gate_mode`
+is 0, current position; 1 selects the optional current body box.
+`meshmap_bounds` configures the same map gate as `meshmap_bank mesh`.
 
 `meshmap_config` replaces the map's complete flag selection with the named
 flags on that line. The names are combined internally. For example,
@@ -445,37 +445,39 @@ has a present mask and an active mask. Collision and rendering visit only
 existing, active children; disabling a parent removes its descendants from
 collision and drawing without freeing their resources.
 
-| Level-sheet bank type | Script constant | Bank addressed | Child slots refer to |
+| Level-sheet bank type | Script constant | Node addressed | Child slots refer to |
 | --- | --- | --- | --- |
-| `area` | `MESHMAP_BANK_AREA` | Collection root | Areas |
-| `sector` | `MESHMAP_BANK_SECTOR` | Selected area | Sectors |
-| `room` | `MESHMAP_BANK_ROOM` | Selected area/sector | Rooms |
-| `mesh` | `MESHMAP_BANK_MESH` | Selected area/sector/room | Mesh maps |
+| `level` | `MESHMAP_BANK_LEVEL` | Collection root | Areas |
+| `area` | `MESHMAP_BANK_AREA` | Selected area | Sectors |
+| `sector` | `MESHMAP_BANK_SECTOR` | Selected area/sector | Rooms |
+| `room` | `MESHMAP_BANK_ROOM` | Selected area/sector/room | Mesh maps |
+| `mesh` | `MESHMAP_BANK_MESH` | Selected individual mesh | No children |
 
-Bank types name the **children**, while the bank's range and handlers belong
-to the container shown in the third column. Each script call selects exactly
-one named bank constant. These constants are individual flags, but combining
-them does not identify a bank. `MESHMAP_BANK_NONE` represents no bank and is
-not a valid bank selector.
+Bank types name the **selected node**, which owns its range and handlers.
+Each script call selects exactly one named bank constant. These constants
+are individual flags, but combining them does not identify a node.
+`MESHMAP_BANK_NONE` represents no selection and is not a valid selector.
 
 Native bank commands derive their path from the current `meshmap_index`.
-`area` selects the collection root regardless of that address; the other
-types select the appropriate container on its path. The shortcut bounds
-commands name the bounded container directly:
+`level` selects the collection root regardless of that address; the other
+types select the corresponding node on its path. The shortcut bounds
+commands have the following equivalents:
 
 | Shortcut bounds command | Equivalent bank bounds command |
 | --- | --- |
-| `meshmap_area ...` | `meshmap_bank sector ...` |
-| `meshmap_sector ...` | `meshmap_bank room ...` |
-| `meshmap_room ...` | `meshmap_bank mesh ...` |
+| `meshmap_area ...` | `meshmap_bank area ...` |
+| `meshmap_sector ...` | `meshmap_bank sector ...` |
+| `meshmap_room ...` | `meshmap_bank room ...` |
+| `meshmap_bounds ...` | `meshmap_bank mesh ...` |
 
 Bounds, mask and handler commands leave the selected map address unchanged.
 
 Script bank APIs still take an explicit packed prefix in full map-ID
-format. Components below the selected container are ignored. Prefix 270532
-therefore selects area 1 with `MESHMAP_BANK_SECTOR`, sector 1/2 with
-`MESHMAP_BANK_ROOM`, or room 1/2/3 with `MESHMAP_BANK_MESH`. Use
-`MESHMAP_BANK_AREA` with prefix 0 for the collection root.
+format. Components below the selected node are ignored. Prefix 270532
+therefore selects area 1 with `MESHMAP_BANK_AREA`, sector 1/2 with
+`MESHMAP_BANK_SECTOR`, room 1/2/3 with `MESHMAP_BANK_ROOM`, or mesh 1/2/3/4
+with `MESHMAP_BANK_MESH`. Use `MESHMAP_BANK_LEVEL` with prefix 0 for the
+collection root.
 
 `meshmap_mask` replaces a bank's active selection. Use `slots` followed by
 ordinary child indices from 0 through 63, `none` to disable every child, or
@@ -483,18 +485,20 @@ ordinary child indices from 0 through 63, `none` to disable every child, or
 appear alone after the bank type. Keywords are case-insensitive. The `slots`
 keyword identifies a list of indices; the engine builds its internal mask.
 Each selected slot must already exist. Packed numeric masks are rejected.
+The selected type must be `level`, `area`, `sector` or `room`; `mesh` is
+rejected because an individual mesh has no child slots.
 
 For example, when areas 0 and 1 already exist:
 
 ```text
 # Keep these two areas active and disable the other areas.
-meshmap_mask area slots 0 1
+meshmap_mask level slots 0 1
 
 # Temporarily disable every area while retaining their resources.
-meshmap_mask area none
+meshmap_mask level none
 
 # Enable every area that currently exists.
-meshmap_mask area all
+meshmap_mask level all
 ```
 
 The active selection cannot include a nonexistent child. Creating children
@@ -786,31 +790,37 @@ set_meshmap_bank_property(collection, bank_type, prefix, child_property, value, 
 get_meshmap_bank_property(collection, bank_type, prefix, MESHMAP_BANK_PROPERTY_OCCUPANT, pool_id)
 ```
 
-Pass exactly one of `MESHMAP_BANK_AREA`, `MESHMAP_BANK_SECTOR`,
-`MESHMAP_BANK_ROOM` or `MESHMAP_BANK_MESH` as `bank_type`. The selector names
-the bank's immediate children. `MESHMAP_BANK_NONE`, combined flags and
-unrecognized values are rejected.
+Pass exactly one of `MESHMAP_BANK_LEVEL`, `MESHMAP_BANK_AREA`,
+`MESHMAP_BANK_SECTOR`, `MESHMAP_BANK_ROOM` or `MESHMAP_BANK_MESH` as
+`bank_type`. The selector names the hierarchy node being accessed.
+`MESHMAP_BANK_NONE`, combined flags and unrecognized values are rejected.
 
 Prefix the following names with `MESHMAP_BANK_PROPERTY_`:
 
 | Suffix | Access | Meaning |
 | --- | --- | --- |
-| `EXISTS` | Read/write | Create or remove the selected bank |
+| `EXISTS` | Read/write | Query presence; create or remove the selected node |
 | `DEPTH` | Read | Selected `MESHMAP_BANK_*` type flag, suitable for reuse as `bank_type` |
-| `PRESENT_MASK` | Read | Opaque selection of existing immediate children; assign to `ACTIVE_MASK` to enable them |
-| `ACTIVE_MASK` | Read/write | Enabled immediate children; use an opaque returned mask or `MESHMAP_BANK_MASK_NONE` |
-| `CHILD_PRESENT` | Read | Whether the selected immediate child exists; extra `slot` argument |
-| `CHILD_ACTIVE` | Read/write | Selected immediate child's local active state as 0/1; extra `slot` argument |
-| `CHILD_COUNT` | Read | Number of present immediate children |
+| `PRESENT_MASK` | Read | Container only: opaque selection of existing immediate children; assign to `ACTIVE_MASK` to enable them |
+| `ACTIVE_MASK` | Read/write | Container only: enabled immediate children; use an opaque returned mask or `MESHMAP_BANK_MASK_NONE` |
+| `CHILD_PRESENT` | Read | Container only: whether the selected immediate child exists; extra `slot` argument |
+| `CHILD_ACTIVE` | Read/write | Container only: selected immediate child's local active state as 0/1; extra `slot` argument |
+| `CHILD_COUNT` | Read | Container only: number of present immediate children |
 | `GATE_ENABLED`, `GATE_MODE` | Read/write | Gate activation and position/body mode |
 | `MIN_X`, `MIN_Y`, `MIN_Z`, `MAX_X`, `MAX_Y`, `MAX_Z` | Read/write | World gate bounds |
 | `SCRIPT_ENTER`, `SCRIPT_EXIT` | Read/write | Handler script path; set to `NULL()` or an empty string to remove |
-| `OCCUPANT_COUNT` | Read | Number of entities currently observed inside this bank's range |
+| `OCCUPANT_COUNT` | Read | Number of entities currently observed inside this node's range |
 | `OCCUPANT` | Read | Membership as 0/1; append the entity's pool ID |
-| `GENERATION` | Read | Allocation identity; changes when the bank is recreated |
+| `GENERATION` | Read | Allocation identity; changes when the node is recreated |
+
+`MESHMAP_BANK_MESH` exposes the individual mesh's common node properties:
+existence, type, gate bounds and mode, entry/exit handlers, occupancy and
+generation. Child and mask properties are invalid for a mesh. Mesh-specific
+settings, including the blocking handler, use `get_meshmap_property()` and
+`set_meshmap_property()`.
 
 Removing a bank also removes its descendants. Removing the
-`MESHMAP_BANK_AREA` bank clears the collection while retaining the level-owned
+`MESHMAP_BANK_LEVEL` bank clears the collection while retaining the level-owned
 collection handle. Removing one map does not automatically prune its empty
 ancestor banks.
 
@@ -819,10 +829,10 @@ ordinary index from 0 through 63. It follows the value in the setter:
 
 ```c
 // Disable area 1 while preserving every other area's active state.
-if(get_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+if(get_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_LEVEL"), 0,
     openborconstant("MESHMAP_BANK_PROPERTY_CHILD_PRESENT"), 1))
 {
-    set_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+    set_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_LEVEL"), 0,
         openborconstant("MESHMAP_BANK_PROPERTY_CHILD_ACTIVE"), 0, 1);
 }
 ```
@@ -831,9 +841,9 @@ To enable every currently present child, pass the opaque `PRESENT_MASK`
 value to `ACTIVE_MASK`:
 
 ```c
-set_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+set_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_LEVEL"), 0,
     openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"),
-    get_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+    get_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_LEVEL"), 0,
         openborconstant("MESHMAP_BANK_PROPERTY_PRESENT_MASK")));
 ```
 
@@ -843,17 +853,17 @@ narrower integer type, so every slot is preserved:
 
 ```c
 void saved_mask = get_meshmap_bank_property(
-    maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+    maps, openborconstant("MESHMAP_BANK_LEVEL"), 0,
     openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"));
 
 set_meshmap_bank_property(
-    maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+    maps, openborconstant("MESHMAP_BANK_LEVEL"), 0,
     openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"),
     openborconstant("MESHMAP_BANK_MASK_NONE"));
 
 // Later, while these children still exist:
 set_meshmap_bank_property(
-    maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+    maps, openborconstant("MESHMAP_BANK_LEVEL"), 0,
     openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"), saved_mask);
 ```
 
@@ -876,18 +886,18 @@ active when collision or drawing is disabled, including when a bank's child
 active mask is empty. This lets a region's entry handler enable its contents.
 
 For example, these declarations assign handlers to room 1/2/3 and mesh
-1/2/3/4. The room contains meshes, so its bank selector is `mesh`:
+1/2/3/4:
 
 ```text
 meshmap_index 1 2 3 4
 
-meshmap_bank mesh 0 -128 0 1024 512 256
-meshmap_bank_script_enter mesh data/scripts/terrain/room_enter.c
-meshmap_bank_script_exit mesh data/scripts/terrain/room_exit.c
+meshmap_bank room 0 -128 0 1024 512 256
+meshmap_bank_script_enter room data/scripts/terrain/room_enter.c
+meshmap_bank_script_exit room data/scripts/terrain/room_exit.c
 
-meshmap_bounds 128 -64 32 512 256 224
-meshmap_script_enter data/scripts/terrain/mesh_enter.c
-meshmap_script_exit data/scripts/terrain/mesh_exit.c
+meshmap_bank mesh 128 -64 32 512 256 224
+meshmap_bank_script_enter mesh data/scripts/terrain/mesh_enter.c
+meshmap_bank_script_exit mesh data/scripts/terrain/mesh_exit.c
 meshmap_script_block data/scripts/terrain/mesh_block.c
 ```
 
@@ -911,20 +921,22 @@ find their accepted route.
 
 ### Handler locals
 
-`bank` identifies the owner's child-bank type. `scope` identifies the owner
-itself. Their values serve different purposes:
+`bank` identifies the handler's owner using the selector accepted by the
+bank property functions. `scope` identifies that same owner using the
+separate event-scope constants:
 
 | Handler owner | `bank` | `scope` |
 | --- | --- | --- |
-| Level collection | `MESHMAP_BANK_AREA` | `MESHMAP_EVENT_SCOPE_LEVEL` |
-| Selected area | `MESHMAP_BANK_SECTOR` | `MESHMAP_EVENT_SCOPE_AREA` |
-| Selected sector | `MESHMAP_BANK_ROOM` | `MESHMAP_EVENT_SCOPE_SECTOR` |
-| Selected room | `MESHMAP_BANK_MESH` | `MESHMAP_EVENT_SCOPE_ROOM` |
-| Individual mesh | `MESHMAP_BANK_NONE` | `MESHMAP_EVENT_SCOPE_MESH` |
+| Level collection | `MESHMAP_BANK_LEVEL` | `MESHMAP_EVENT_SCOPE_LEVEL` |
+| Selected area | `MESHMAP_BANK_AREA` | `MESHMAP_EVENT_SCOPE_AREA` |
+| Selected sector | `MESHMAP_BANK_SECTOR` | `MESHMAP_EVENT_SCOPE_SECTOR` |
+| Selected room | `MESHMAP_BANK_ROOM` | `MESHMAP_EVENT_SCOPE_ROOM` |
+| Individual mesh | `MESHMAP_BANK_MESH` | `MESHMAP_EVENT_SCOPE_MESH` |
 
-For bank callbacks, pass `collection`, `bank` and `id` directly to a bank
-property getter or setter. For individual mesh callbacks, pass `collection`
-and `id` to the corresponding mesh property functions.
+Pass `collection`, `bank` and `id` directly to a bank property getter or
+setter for common node properties. Individual mesh callbacks can also pass
+`collection` and `id` to the mesh property functions for mesh-specific
+settings.
 
 | Local | Meaning |
 | --- | --- |

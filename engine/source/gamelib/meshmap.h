@@ -19,13 +19,14 @@
 #define MESHMAP_GROUP_NONE UINT32_MAX
 #define MESHMAP_EPSILON 0.000001
 
-/* Public bank kinds name the child slots a bank contains. Native hierarchy
- * traversal keeps its ordinal depth: root owns areas, area owns sectors,
- * sector owns rooms, and room owns meshes. Single-bank operations require
- * exactly one kind; NONE and combinations do not select a bank. */
+/* Public selectors name the hierarchy owner: level, area, sector, room, or
+ * individual mesh. Native depths 0..3 address banks; depth 4 identifies a
+ * mesh leaf. Single-owner operations require exactly one kind; NONE and
+ * combinations do not select an owner. */
 typedef enum e_meshmap_bank_type
 {
     MESHMAP_BANK_NONE = 0u,
+    MESHMAP_BANK_LEVEL = 1u << 4,
     MESHMAP_BANK_AREA = 1u << 0,
     MESHMAP_BANK_SECTOR = 1u << 1,
     MESHMAP_BANK_ROOM = 1u << 2,
@@ -215,8 +216,9 @@ int meshmap_config_valid(const s_meshmap_config *config);
 int meshmap_gate_valid(const s_meshmap_gate *gate);
 int meshmap_pack_id(unsigned area, unsigned sector, unsigned room, unsigned map, uint32_t *id);
 unsigned meshmap_id_slot(uint32_t id, unsigned depth);
-/* Invalid kinds leave the caller's depth untouched. Invalid native depths
- * map to NONE; invalid/composite kinds have no display name. */
+/* Owner depths are level=0, area=1, sector=2, room=3, and mesh=4. Invalid
+ * kinds leave the caller's depth untouched. Depths above 4 map to NONE;
+ * invalid/composite kinds have no display name. */
 int meshmap_bank_depth_from_type(e_meshmap_bank_type type, unsigned *depth);
 e_meshmap_bank_type meshmap_bank_type_from_depth(unsigned depth);
 const char *meshmap_bank_type_name(e_meshmap_bank_type type);
@@ -227,7 +229,8 @@ int meshmap_store_uses_body_gates(const s_meshmap_store *store);
 /* Cached conservative lower surface bound for active, nonempty collision maps.
  * Authoring gates do not affect the global pit/death floor. */
 double meshmap_store_minimum_y(s_meshmap_store *store, double fallback);
-/* prefix is a packed map address. Slots below the requested depth are ignored. */
+/* Native bank depths are 0..3. A mesh leaf uses meshmap_get instead.
+ * prefix is a packed map address. Slots below the requested depth are ignored. */
 s_meshmap_bank *meshmap_bank_get(s_meshmap_store *store, unsigned depth, uint32_t prefix, int create);
 int meshmap_bank_remove(s_meshmap_store *store, unsigned depth, uint32_t prefix);
 int meshmap_bank_set_gate(s_meshmap_bank *bank, const s_meshmap_gate *gate);

@@ -117,7 +117,7 @@ static int meshmap_script_uint(ScriptVariant *argument, uint64_t maximum, uint64
 static int meshmap_script_bank(ScriptVariant *argument, unsigned *depth)
 {
     uint64_t type;
-    return meshmap_script_uint(argument, MESHMAP_BANK_MESH, &type)
+    return meshmap_script_uint(argument, UINT32_MAX, &type)
         && meshmap_bank_depth_from_type((e_meshmap_bank_type)type, depth);
 }
 
@@ -495,6 +495,55 @@ HRESULT openbor_set_meshmap_property(ScriptVariant **varlist, ScriptVariant **pr
     return S_OK;
 }
 
+/* The named hierarchy also includes individual mesh leaves. Common owner
+ * properties reuse the mesh API so resource lifetime and validation follow
+ * the same path as direct mesh access. Child-slot properties apply to banks. */
+static int meshmap_leaf_property(int property)
+{
+    if(property >= MESHMAP_BANK_PROPERTY_GATE_ENABLED && property <= MESHMAP_BANK_PROPERTY_MAX_Z)
+        return MESHMAP_PROPERTY_GATE_ENABLED + property - MESHMAP_BANK_PROPERTY_GATE_ENABLED;
+    switch(property)
+    {
+    case MESHMAP_BANK_PROPERTY_EXISTS: return MESHMAP_PROPERTY_EXISTS;
+    case MESHMAP_BANK_PROPERTY_SCRIPT_ENTER: return MESHMAP_PROPERTY_SCRIPT_ENTER;
+    case MESHMAP_BANK_PROPERTY_SCRIPT_EXIT: return MESHMAP_PROPERTY_SCRIPT_EXIT;
+    case MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT: return MESHMAP_PROPERTY_OCCUPANT_COUNT;
+    case MESHMAP_BANK_PROPERTY_OCCUPANT: return MESHMAP_PROPERTY_OCCUPANT;
+    case MESHMAP_BANK_PROPERTY_GENERATION: return MESHMAP_PROPERTY_GENERATION;
+    case PROPERTY_ACCESS_DUMP: return PROPERTY_ACCESS_DUMP;
+    default: return -1;
+    }
+}
+
+static HRESULT meshmap_script_leaf_access(const char *function, s_meshmap_store *store,
+                                          uint32_t id, int property, int write,
+                                          ScriptVariant **varlist, ScriptVariant **pretvar,
+                                          int paramCount)
+{
+    ScriptVariant mapped_property;
+    ScriptVariant *arguments[5] = {varlist[0], varlist[2], &mapped_property};
+    HRESULT result;
+    int mapped, i;
+    if(property == MESHMAP_BANK_PROPERTY_DEPTH)
+    {
+        if(write) return meshmap_script_error(function, "DEPTH is read-only");
+        if(!meshmap_get(store, id)) return meshmap_script_error(function, "mesh does not exist");
+        meshmap_return_int(*pretvar, MESHMAP_BANK_MESH);
+        return S_OK;
+    }
+    mapped = meshmap_leaf_property(property);
+    if(mapped < 0)
+        return meshmap_script_error(function, "property does not apply to an individual mesh");
+    ScriptVariant_Init(&mapped_property);
+    ScriptVariant_ChangeType(&mapped_property, VT_INTEGER);
+    mapped_property.lVal = mapped;
+    for(i = 4; i < paramCount; ++i) arguments[i - 1] = varlist[i];
+    result = write ? openbor_set_meshmap_property(arguments, pretvar, paramCount - 1)
+                   : openbor_get_meshmap_property(arguments, pretvar, paramCount - 1);
+    ScriptVariant_Clear(&mapped_property);
+    return result;
+}
+
 static unsigned meshmap_mask_count(uint64_t mask)
 {
     unsigned count = 0;
@@ -530,7 +579,7 @@ HRESULT openbor_get_meshmap_bank_property(ScriptVariant **varlist, ScriptVariant
        || !meshmap_script_bank(varlist[1], &depth)
        || !meshmap_script_uint(varlist[2], MESHMAP_ID_MAX, &prefix)
        || !meshmap_script_int(varlist[3], &property))
-        return meshmap_script_error(function, "expected collection, one MESHMAP_BANK_AREA/SECTOR/ROOM/MESH selector, packed prefix and property");
+        return meshmap_script_error(function, "expected collection, one MESHMAP_BANK_LEVEL/AREA/SECTOR/ROOM/MESH selector, packed prefix and property");
     indexed = property == MESHMAP_BANK_PROPERTY_CHILD_PRESENT
         || property == MESHMAP_BANK_PROPERTY_CHILD_ACTIVE
         || property == MESHMAP_BANK_PROPERTY_OCCUPANT;
@@ -542,6 +591,9 @@ HRESULT openbor_get_meshmap_bank_property(ScriptVariant **varlist, ScriptVariant
     }
     else if(paramCount != 4)
         return meshmap_script_error(function, "only indexed properties accept an extra argument");
+    if(depth == MESHMAP_EVENT_SCOPE_MESH)
+        return meshmap_script_leaf_access(function, store, (uint32_t)prefix, property, 0,
+                                          varlist, pretvar, paramCount);
     bank = meshmap_bank_get(store, (unsigned)depth, (uint32_t)prefix, 0);
     if(property == MESHMAP_BANK_PROPERTY_EXISTS)
     {
@@ -608,7 +660,7 @@ HRESULT openbor_set_meshmap_bank_property(ScriptVariant **varlist, ScriptVariant
        || !meshmap_script_bank(varlist[1], &depth)
        || !meshmap_script_uint(varlist[2], MESHMAP_ID_MAX, &prefix)
        || !meshmap_script_int(varlist[3], &property))
-        return meshmap_script_error(function, "expected collection, one MESHMAP_BANK_AREA/SECTOR/ROOM/MESH selector, packed prefix, property and value");
+        return meshmap_script_error(function, "expected collection, one MESHMAP_BANK_LEVEL/AREA/SECTOR/ROOM/MESH selector, packed prefix, property and value");
     /* Validate argument shape before any allocation or mutation. Following the
      * SAMPLE setter, the value precedes its extra index. Ordinary properties
      * remain exact-arity calls, so accidental trailing indices cannot hide. */
@@ -620,6 +672,9 @@ HRESULT openbor_set_meshmap_bank_property(ScriptVariant **varlist, ScriptVariant
     }
     else if(paramCount != 5)
         return meshmap_script_error(function, "only CHILD_ACTIVE accepts a slot argument");
+    if(depth == MESHMAP_EVENT_SCOPE_MESH)
+        return meshmap_script_leaf_access(function, store, (uint32_t)prefix, property, 1,
+                                          varlist, pretvar, paramCount);
     bank = meshmap_bank_get(store, (unsigned)depth, (uint32_t)prefix, 0);
     if(property == MESHMAP_BANK_PROPERTY_EXISTS)
     {
@@ -786,13 +841,14 @@ static int meshmap_text_axis(const char *text, e_meshmap_axis *axis)
     return 1;
 }
 
-/* Bank names describe their child slots: area is the level's area bank, while
- * mesh is the selected room's mesh bank. Numeric text and combinations are
- * rejected because these commands operate on exactly one bank. */
+/* Names select an owner in the level -> area -> sector -> room -> mesh path.
+ * Numeric text and combinations are rejected because each command selects
+ * one owner. Mesh leaves use the same range and handler validation as banks. */
 static int meshmap_text_bank(const char *text, unsigned *depth)
 {
     static const e_meshmap_bank_type types[] = {
-        MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR, MESHMAP_BANK_ROOM, MESHMAP_BANK_MESH
+        MESHMAP_BANK_LEVEL, MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR,
+        MESHMAP_BANK_ROOM, MESHMAP_BANK_MESH
     };
     size_t i;
     if(!text) return 0;
@@ -1010,10 +1066,15 @@ int meshmap_level_command(s_meshmap_authoring_context *context, int command,
     case CMD_LEVEL_MESHMAP_BANK_SCRIPT_ENTER:
     case CMD_LEVEL_MESHMAP_BANK_SCRIPT_EXIT:
         if(count != 3 || !meshmap_text_bank(arguments[1], &depth))
-            return meshmap_text_error(error, error_capacity, "meshmap bank script expects area, sector, room or mesh, followed by a path or none");
+            return meshmap_text_error(error, error_capacity, "meshmap bank script expects level, area, sector, room or mesh, followed by a path or none");
         store = meshmap_text_require_store(error, error_capacity);
-        bank = store ? meshmap_bank_get(store, (unsigned)depth, id, 1) : NULL;
-        return bank && meshmap_events_script_set(store, (unsigned)depth, id,
+        if(!store) return 0;
+        if(depth == MESHMAP_EVENT_SCOPE_MESH)
+        {
+            if(!meshmap_text_upsert_selected(id, error, error_capacity)) return 0;
+        }
+        else if(!meshmap_bank_get(store, depth, id, 1)) return 0;
+        return meshmap_events_script_set(store, depth, id,
             command == CMD_LEVEL_MESHMAP_BANK_SCRIPT_ENTER ? MESHMAP_EVENT_ENTER : MESHMAP_EVENT_EXIT,
             stricmp(arguments[2], "none") ? arguments[2] : NULL, error, error_capacity);
     case CMD_LEVEL_MESHMAP_GEOMETRY:
@@ -1129,17 +1190,18 @@ int meshmap_level_command(s_meshmap_authoring_context *context, int command,
     case CMD_LEVEL_MESHMAP_ROOM: depth = 3; break;
     case CMD_LEVEL_MESHMAP_BANK:
         if((count != 8 && count != 9) || !meshmap_text_bank(arguments[1], &depth))
-            return meshmap_text_error(error, error_capacity, "meshmap_bank expects area, sector, room or mesh, followed by min_x min_y min_z max_x max_y max_z [gate_mode]");
+            return meshmap_text_error(error, error_capacity, "meshmap_bank expects level, area, sector, room or mesh, followed by min_x min_y min_z max_x max_y max_z [gate_mode]");
         first_bound = 2;
         break;
 
     case CMD_LEVEL_MESHMAP_MASK:
         if(count < 3 || !meshmap_text_bank(arguments[1], &depth)
+           || depth == MESHMAP_EVENT_SCOPE_MESH
            || !(bank = meshmap_bank_get(store, (unsigned)depth, id, 0))
            || !meshmap_text_slots(count - 2, arguments + 2, bank, &mask)
            || !meshmap_bank_set_mask(bank, mask))
             return meshmap_text_error(error, error_capacity,
-                "meshmap_mask expects area, sector, room or mesh for an existing bank, followed by none, all, or slots and existing child indices from 0 through 63");
+                "meshmap_mask expects level, area, sector or room for an existing bank, followed by none, all, or slots and existing child indices from 0 through 63; individual meshes have no child slots");
         return 1;
     default:
         return meshmap_text_error(error, error_capacity, "unknown meshmap command");
@@ -1148,6 +1210,13 @@ int meshmap_level_command(s_meshmap_authoring_context *context, int command,
     if((count != first_bound + 6 && count != first_bound + 7)
        || !meshmap_text_gate(arguments + first_bound, count == first_bound + 7, &gate))
         return meshmap_text_error(error, error_capacity, "meshmap bank bounds expect min_x min_y min_z max_x max_y max_z [gate_mode]");
+    if(depth == MESHMAP_EVENT_SCOPE_MESH)
+    {
+        map = meshmap_text_upsert_selected(id, error, error_capacity);
+        if(!map || !meshmap_set_gate(map, &gate))
+            return meshmap_text_error(error, error_capacity, "could not configure the selected mesh bounds");
+        return 1;
+    }
     store = meshmap_text_require_store(error, error_capacity);
     if(!store) return 0;
     bank = meshmap_bank_get(store, (unsigned)depth, id, 1);
