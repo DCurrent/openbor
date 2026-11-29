@@ -194,7 +194,16 @@ static void test_body_and_transient_motion(void)
     CHECK(context.handlers[2] == 4 && context.handlers[3] == 3);
     CHECK(fabs(context.events[0].fraction - 0.2) < 1e-12);
     CHECK(fabs(context.events[2].fraction - 0.8) < 1e-12);
-    CHECK(context.events[0].entity.position.x == -1 && context.events[2].entity.position.x == 11);
+    /*
+     * Damon V. Caskey
+     * 2026-11-29
+     * Event positions are interpolated from non-exact binary fractions.
+     * Fused multiply-add and separate arithmetic may round differently.
+     * Use the same tight tolerance as the fraction checks above so a
+     * correct crossing passes on either floating-point implementation.
+     */
+    CHECK(fabs(context.events[0].entity.position.x + 1.0) < 1e-12);
+    CHECK(fabs(context.events[2].entity.position.x - 11.0) < 1e-12);
     CHECK(map->event_watch->occupant_count == 0 && room->event_watch->occupant_count == 0);
     current = entity_at(0, 99, -1);
     CHECK(meshmap_events_update_entity(collection, &current, NULL, MESHMAP_EVENT_REASON_UPDATE));
