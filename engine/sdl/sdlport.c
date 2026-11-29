@@ -13,6 +13,7 @@
 #include "opengl.h"
 #include "menu.h"
 #include "engine_profile.h"
+#include "spriteq.h"
 #include <time.h>
 #include <unistd.h>
 
@@ -68,6 +69,17 @@ void borExit(int reset)
 	/* Flush the final partial measurement window before the shutdown delay or
 	 * context teardown can be mistaken for gameplay work. */
 	engine_profile_shutdown();
+
+	/*
+	 * Damon V. Caskey
+	 * 2026-11-29
+	 * Command blocks and their sorting/depth workspaces retain the largest
+	 * queue used during this process. Release that storage only at terminal
+	 * shutdown, including failures that exit before initialization completes.
+	 * Queue cleanup owns bookkeeping alone; its borrowed images and mesh
+	 * resources remain under their existing renderer/game lifetimes.
+	 */
+	spriteq_shutdown();
 	SDL_Delay(1000);
 
 	/* Drain native drawing while its SDL window and GL context remain valid. */
@@ -142,6 +154,16 @@ int main(int argc, char *argv[])
 	dirExists(savesDir, 1);
 	dirExists(logsDir, 1);
 	dirExists(screenShotsDir, 1);
+
+	/*
+	 * Damon V. Caskey
+	 * 2026-11-29
+	 * Prepare the first 256 command slots and their workspaces before either
+	 * the launcher or the game can submit drawings. Later peaks add blocks;
+	 * ordinary clears and level/video changes reuse the retained allocation.
+	 * Directory setup precedes allocation so startup failures can be logged.
+	 */
+	spriteq_init();
 
    // Test command line argument to launch MOD
    int romArg = 0;

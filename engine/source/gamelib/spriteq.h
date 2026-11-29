@@ -9,6 +9,8 @@
 #ifndef	SPRITEQ_H
 #define	SPRITEQ_H
 
+#include <stddef.h>
+
 
 #define			SFX_NONE		0
 #define			SFX_REMAP		1
@@ -22,6 +24,16 @@
 
 
 extern int  pixelformat;
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Initialize the 256-entry baseline before submitting draws. Further blocks
+ * are allocated on demand and retained until shutdown. Initialization and
+ * shutdown are idempotent; clearing commands never releases queue storage.
+ */
+void spriteq_init(void);
+void spriteq_shutdown(void);
+
 // Sprite queueing and sorting
 void spriteq_add_sprite(int x, int y, int z, int id, s_drawmethod *pdrawmethod, int sortid);
 void spriteq_add_frame(int x, int y, int z, s_sprite *frame, s_drawmethod *pdrawmethod, int sortid);
@@ -41,15 +53,15 @@ void spriteq_add_mesh_depth(void *owner, unsigned id, int x, int y, int z,
                            spriteq_mesh_depth_fn depth);
 void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int dy);
 
-// Quantity readouts.
-int spriteq_get_sprite_count();
-int spriteq_get_sprite_max();
+// Live command count and retained capacity, respectively; max is not a ceiling.
+size_t spriteq_get_sprite_count(void);
+size_t spriteq_get_sprite_max(void);
 
-void spriteq_lock();
-void spriteq_unlock();
-int  spriteq_islocked();
+void spriteq_lock(void);
+void spriteq_unlock(void);
+int  spriteq_islocked(void);
 
-void spriteq_clear();
+void spriteq_clear(void);
 
 
 #endif

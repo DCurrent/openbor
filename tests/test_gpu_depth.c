@@ -338,6 +338,71 @@ static void depth_test_queue_integration(void)
     release_test_screen(target);
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Cross two command-block boundaries with overlapping native drawing kinds.
+ * The mapped sprite appears after the first boundary, while the final HUD
+ * pixel appears after the second. Their independent expected colors expose
+ * truncated playback and broken depth grouping without CPU render fallbacks.
+ */
+static void depth_test_queue_growth(void)
+{
+    const unsigned char indices[4] = {1, 1, 1, 1};
+    const unsigned short samples[4] = {32768, 32769, 32770, 32766};
+    const unsigned expected[4] = {0xff0000, 0xff0000, 0x0000ff, 0x00ff00};
+    s_depthmap map = depth_test_map(4, 1, samples);
+    s_sprite *mapped = test_sprite(indices), *ordinary = test_sprite(indices);
+    s_screen *source = depth_test_color(4, 1, 0xff0000);
+    s_screen *target = test_screen(4, 1, PIXEL_32);
+    uint64_t passes = gpu_gl_get_stats()->depth_passes;
+    uint64_t readbacks = gpu_gl_get_stats()->readbacks;
+    int i;
+    mapped->depth = &map;
+    ((unsigned *)mapped->palette)[1] = 0x0000ff;
+    ((unsigned *)ordinary->palette)[1] = 0xff0000;
+    spriteq_unlock();
+    spriteq_clear();
+    for(i = 0; i < 513; ++i)
+    {
+        if(i == 256)
+        {
+            spriteq_add_frame(0, 0, 100, mapped, NULL, 0);
+            continue;
+        }
+        switch(i % 4)
+        {
+        case 0: spriteq_add_box(0, 0, 4, 1, 101, 0xff0000, NULL); break;
+        case 1: spriteq_add_line(0, 0, 3, 0, 101, 0xff0000, NULL); break;
+        case 2: spriteq_add_screen(0, 0, 101, source, NULL, 0); break;
+        case 3: spriteq_add_frame(0, 0, 101, ordinary, NULL, 0); break;
+        }
+    }
+    spriteq_add_dot(3, 0, INT_MAX, 0x00ff00, NULL);
+    assert(spriteq_get_sprite_count() == 514 && spriteq_get_sprite_max() == 768);
+    spriteq_draw(target, 0, INT_MIN, INT_MAX, 0, 0);
+    assert(!gpu_depth_active(NULL));
+    assert(gpu_gl_get_stats()->depth_passes == passes + 1);
+    assert(gpu_gl_get_stats()->readbacks == readbacks);
+    depth_test_pixels(target, expected);
+
+    /* Discard commands before releasing borrowed artwork. Capacity persists
+     * through clearing and the later renderer context renewal in main. */
+    spriteq_clear();
+    assert(spriteq_get_sprite_max() == 768);
+    gpu_release_sprite(mapped); gpu_release_sprite(ordinary);
+    free(mapped); free(ordinary);
+    release_test_screen(map.image);
+    release_test_screen(source);
+    release_test_screen(target);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Keep drawing command storage through GPU recreation, then release it at
+ * fixture shutdown just as the engine does at process shutdown.
+ */
 int main(void)
 {
     SDL_Window *window;
@@ -350,6 +415,7 @@ int main(void)
     context = window ? SDL_GL_CreateContext(window) : NULL;
     if(!context) { if(window) SDL_DestroyWindow(window); SDL_Quit(); return 77; }
     assert(LoadGLFunctions() && gpu_gl_init());
+    spriteq_init();
     depth_test_default_and_order();
     depth_test_range_and_ties();
     depth_test_numeric_bytes();
@@ -358,11 +424,14 @@ int main(void)
     depth_test_filtered_coverage();
     depth_test_pass_lifecycle();
     depth_test_queue_integration();
+    depth_test_queue_growth();
     assert(gpu_gl_get_stats()->fallback_draws == 0);
     assert(gpu_gl_get_stats()->depth_mapped_draws >= 6);
     gpu_gl_shutdown();
     assert(gpu_gl_init());
+    assert(spriteq_get_sprite_max() == 768);
     depth_test_default_and_order();
+    spriteq_shutdown();
     gpu_gl_shutdown();
     SDL_GL_DeleteContext(context); SDL_DestroyWindow(window); SDL_Quit();
     printf("GPU artwork depth passed: %u images; numeric endpoints, order independence, ties, remapping, full-canvas crops, opacity, flips, targets and context renewal.\n", depth_images_checked);

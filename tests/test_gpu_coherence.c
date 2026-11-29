@@ -587,6 +587,7 @@ static void test_rejected_dispatch(s_screen *source, s_sprite *sprite,
 /*
  * Damon V. Caskey
  * 2026-11-20
+ * 2026-11-29 - Exercise explicit drawing queue initialization and shutdown.
  * Cover GPU-only public dispatch, explicit CPU image edits, queue captures,
  * indexed source maintenance and native identity lifetime in one driver-free
  * fixture. Separate native pixel suites verify actual rendered appearance.
@@ -603,6 +604,7 @@ int main(void)
     unsigned char *tables[MAX_BLENDINGS] = {0};
     int previous_downloads, previous_uploads, previous_sprites, i;
 
+    spriteq_init();
     test_image_format_contract();
     /* No registered backend exists at startup. A primitive cannot silently
      * enable a software renderer even before the first successful GPU draw. */
@@ -705,6 +707,7 @@ int main(void)
     putbox(0, 0, 4, 4, 0x654321, small, NULL);
     for(i = 0; i < 16; ++i) assert(((unsigned *)small->data)[i] == 0);
     freescreen(&small);
+    spriteq_shutdown();
     puts("GPU-only dispatch, explicit image access and queue capture tests passed.");
     return 0;
 }

@@ -1785,6 +1785,7 @@ static void test_shutdown(void)
  * Damon V. Caskey
  * 2026-11-12
  * 2026-11-15 - Exercise sampled row effects, masks, capture and feedback across contexts.
+ * 2026-11-29 - Retain drawing queue storage across graphics context renewal.
  * Create a real hidden OpenGL context and run native rendering/coherence
  * tests. Report unavailable graphics environments separately from failures.
  */
@@ -1792,6 +1793,7 @@ int main(void)
 {
     SDL_Window *window;
     SDL_GLContext context;
+    size_t queue_capacity;
 
     /* Treat missing video infrastructure as an explicit skip, then require
      * successful native initialization before exercising any image contract. */
@@ -1815,6 +1817,7 @@ int main(void)
     }
     assert(LoadGLFunctions());
     assert(gpu_gl_init());
+    spriteq_init();
     test_plane_cache_lifecycle();
     /* Exercise resource dependencies first, then material calculations and
      * shutdown while the same context owns every cached object. */
@@ -1838,6 +1841,7 @@ int main(void)
     test_affine_queue_replay();
     test_affine_rejection_atomicity();
     test_custom_blend_table();
+    queue_capacity = spriteq_get_sprite_max();
     test_shutdown();
     SDL_GL_DeleteContext(context);
 
@@ -1846,10 +1850,12 @@ int main(void)
     assert(context);
     assert(LoadGLFunctions());
     assert(gpu_gl_init());
+    assert(spriteq_get_sprite_max() == queue_capacity);
     test_plane_cache_lifecycle();
     test_queue_capture();
     test_affine_queue_replay();
     test_row_queue_capture();
+    spriteq_shutdown();
     gpu_gl_shutdown();
     SDL_GL_DeleteContext(context);
     SDL_DestroyWindow(window);

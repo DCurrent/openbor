@@ -630,6 +630,7 @@ static void colors_test_native_cache(void)
 /*
  * Damon V. Caskey
  * 2026-11-14
+ * 2026-11-29 - Exercise explicit drawing queue initialization and shutdown.
  * Separate unavailable graphics infrastructure from a failed native contract.
  */
 int main(void)
@@ -653,6 +654,7 @@ int main(void)
     }
     assert(LoadGLFunctions());
     assert(gpu_gl_init());
+    spriteq_init();
     engine_profile_set_hooks(colors_profile_clock, colors_profile_log);
     engine_profile_configure(1, 1, 0);
     color_profile_time = 1000;
@@ -670,6 +672,7 @@ int main(void)
     assert(report->counts[EP_COUNT_NATIVE_SUBSTITUTE_DRAWS] > 0);
     assert(gpu_gl_get_stats()->draws > 0);
     assert(gpu_gl_get_stats()->fallback_draws == 0);
+    spriteq_shutdown();
     gpu_gl_shutdown();
     SDL_GL_DeleteContext(context);
     SDL_DestroyWindow(window);
