@@ -20,6 +20,6 @@ else
     read -r -a test_png_libs <<< "$(pkg-config --libs libpng)"
 fi
 "$test_compiler" "${test_flags[@]}" "${test_png_flags[@]}" tests/test_meshmap_image.c \
-    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_image.c engine/source/gamelib/depthmap.c \
+    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_events.c engine/source/gamelib/meshmap_image.c engine/source/gamelib/depthmap.c \
     "${test_png_libs[@]}" -lm -o "$test_build_dir/test_meshmap_image"
 "$test_build_dir/test_meshmap_image" "$test_build_dir"

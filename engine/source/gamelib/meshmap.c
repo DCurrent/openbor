@@ -12,6 +12,7 @@
  * its animation, gravity, jump state or current platform.
  */
 #include "meshmap.h"
+#include "meshmap_events.h"
 
 #include <float.h>
 #include <math.h>
@@ -19,6 +20,13 @@
 #include <string.h>
 
 #define MESHMAP_PI 3.14159265358979323846264338327950288
+
+static uint64_t meshmap_next_generation(s_meshmap_store *store)
+{
+    uint64_t result = store->next_generation++;
+    if(!store->next_generation) store->next_generation = 1;
+    return result;
+}
 
 typedef struct s_meshmap_local
 {
@@ -179,6 +187,7 @@ static void meshmap_free_map(s_meshmap *map)
     {
         return;
     }
+    meshmap_events_remove_map(map);
     if(map->owner)
     {
         map->owner->map_count--;
@@ -222,10 +231,14 @@ static void meshmap_clear_bank(s_meshmap_bank *bank)
             free(child);
         }
         bank->children[slot] = NULL;
+        bank->present_mask &= ~(UINT64_C(1) << slot);
+        bank->active_mask &= ~(UINT64_C(1) << slot);
+        bank->event_children &= ~(UINT64_C(1) << slot);
     }
     bank->owner->body_gate_count -= meshmap_body_gate(&bank->gate);
+    meshmap_events_remove_bank(bank);
     memset(&bank->gate, 0, sizeof(bank->gate));
-    bank->present_mask = bank->active_mask = 0;
+    bank->present_mask = bank->active_mask = bank->event_children = 0;
     bank->owner->minimum_y_dirty = 1;
 }
 
@@ -236,6 +249,7 @@ s_meshmap_store *meshmap_store_create(void)
     {
         store->root.owner = store;
         store->next_generation = 1;
+        store->root.generation = meshmap_next_generation(store);
         store->bank_count = 1;
         store->minimum_y_dirty = 1;
     }
@@ -246,6 +260,7 @@ void meshmap_store_free(s_meshmap_store *store)
 {
     if(store)
     {
+        meshmap_events_destroy(store);
         meshmap_clear_bank(&store->root);
         free(store);
     }
@@ -299,6 +314,8 @@ s_meshmap_bank *meshmap_bank_get(s_meshmap_store *store, unsigned depth, uint32_
             }
             child->owner = store;
             child->depth = current + 1;
+            child->prefix = prefix & (MESHMAP_ID_MAX << (6 * (3 - current)));
+            child->generation = meshmap_next_generation(store);
             bank->children[slot] = child;
             bank->present_mask |= bit;
             bank->active_mask |= bit;
@@ -323,6 +340,7 @@ int meshmap_bank_remove(s_meshmap_store *store, unsigned depth, uint32_t prefix)
     {
         /* Keep both the level's store handle and its monotonic generations. */
         meshmap_clear_bank(&store->root);
+        store->root.generation = meshmap_next_generation(store);
         return 1;
     }
     parent = meshmap_bank_get(store, depth - 1, prefix, 0);
@@ -339,6 +357,7 @@ int meshmap_bank_remove(s_meshmap_store *store, unsigned depth, uint32_t prefix)
     parent->children[slot] = NULL;
     parent->present_mask &= ~bit;
     parent->active_mask &= ~bit;
+    meshmap_events_refresh_path(store, prefix);
     return 1;
 }
 
@@ -441,11 +460,7 @@ s_meshmap *meshmap_create(s_meshmap_store *store, uint32_t id)
     }
     map->owner = store;
     map->id = id;
-    map->generation = store->next_generation++;
-    if(!store->next_generation)
-    {
-        store->next_generation = 1;
-    }
+    map->generation = meshmap_next_generation(store);
     map->revision = 1;
     meshmap_config_default(&map->config);
     slot = id & 63u;
@@ -470,6 +485,7 @@ int meshmap_remove(s_meshmap_store *store, uint32_t id)
     room->children[slot] = NULL;
     room->present_mask &= ~bit;
     room->active_mask &= ~bit;
+    meshmap_events_refresh_path(store, id);
     return 1;
 }
 

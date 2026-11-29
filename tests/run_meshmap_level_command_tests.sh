@@ -95,7 +95,7 @@ PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_meshmap_level_commands.c \
     engine/source/openborscript/meshmap.c engine/source/openborscript/commands.c \
-    engine/source/gamelib/meshmap.c engine/source/gamelib/depthmap.c engine/source/scriptlib/List.c engine/source/utils.c \
+    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_events.c engine/source/gamelib/depthmap.c engine/source/scriptlib/List.c engine/source/utils.c \
     -Wl,--gc-sections -Wl,--wrap=checkAlloc "${test_link_flags[@]}" \
     -o "$test_build_dir/test_meshmap_level_commands"
 "$test_build_dir/test_meshmap_level_commands"

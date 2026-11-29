@@ -81,6 +81,8 @@ typedef struct s_meshmap_config
 
 typedef void (*meshmap_art_release_fn)(void *artwork);
 struct s_meshmap_store;
+struct s_meshmap_event_watch;
+struct s_meshmap_events;
 
 typedef struct s_meshmap
 {
@@ -89,6 +91,7 @@ typedef struct s_meshmap
     uint64_t generation, revision;
     s_meshmap_config config;
     s_meshmap_gate gate;
+    struct s_meshmap_event_watch *event_watch;
     uint32_t width, height;
     uint16_t *samples; /* Row-major, owned; zero is absent. */
     uint8_t *cells; /* One presence byte per cell; all four corners must exist. */
@@ -108,9 +111,16 @@ typedef struct s_meshmap_bank
 {
     struct s_meshmap_store *owner;
     unsigned depth; /* Root=0, area=1, sector=2, room=3; room children are maps. */
+    uint32_t prefix; /* Normalized address; unused descendant slots are zero. */
+    uint64_t generation;
     uint64_t present_mask, active_mask;
+    uint64_t event_children; /* Children containing observers, independent of active_mask. */
     s_meshmap_gate gate;
+    struct s_meshmap_event_watch *event_watch;
     void *children[MESHMAP_BANK_SLOTS];
+    /* Private range history for pruning watched descendants when this bank
+     * has no script of its own. Entries remain membership bits only. */
+    struct s_meshmap_event_watch *event_observation;
 } s_meshmap_bank;
 
 typedef struct s_meshmap_store
@@ -121,6 +131,7 @@ typedef struct s_meshmap_store
     size_t body_gate_count; /* Enabled BODY gates, including inactive banks. */
     double minimum_y;
     int minimum_y_valid, minimum_y_dirty;
+    struct s_meshmap_events *events;
 } s_meshmap_store;
 
 typedef struct s_meshmap_vertex

@@ -12,6 +12,7 @@
 #include "commands.h"
 #include "../engine/source/gamelib/meshmap_render.h"
 #include "../engine/source/gamelib/depthmap.h"
+#include "meshmap_event_authoring_fixture.h"
 
 #undef malloc
 #undef calloc
@@ -187,11 +188,15 @@ static void bank_arguments(unsigned depth, uint32_t prefix, int property)
     integer(3, property);
 }
 
-static void expect(int success, HRESULT actual)
+static void expect_at(int success, HRESULT actual, int line)
 {
+    if(!(success ? SUCCEEDED(actual) : FAILED(actual)))
+        fprintf(stderr, "script check at line %d expected %s, HRESULT=%d\n", line,
+                success ? "success" : "failure", (int)actual);
     assert(success ? SUCCEEDED(actual) : FAILED(actual));
     ++checks;
 }
+#define expect(success, actual) expect_at((success), (actual), __LINE__)
 
 static void check_constant(const char *name, uint64_t value)
 {
@@ -1108,9 +1113,31 @@ static void test_entity_and_draw(void)
     entity actor = {0};
     s_screen target = {0};
     actor.object_type = OBJECT_TYPE_ENTITY;
+    actor.pool_id = 149;
     actor.meshmap.support_id = 0;
     actor.meshmap.support_group = UINT32_MAX;
     actor.meshmap.drop_id = -1;
+    prepare(); pointer(0, &actor); integer(1, ENTITY_PROPERTY_POOL_ID);
+    expect(1, openbor_get_entity_property((const ScriptVariant *const *)argument_pointers, &result, 2));
+    assert(returned.vt == VT_UINTEGER64 && returned.ullVal == 149);
+    integer(2, 0);
+    /* Generic entity setters report S_OK for read-only properties and leave
+     * the member untouched, matching UNIQUE_ID and the other identity fields. */
+    expect(1, openbor_set_entity_property(argument_pointers, &result, 3));
+    assert(actor.pool_id == 149);
+    actor.pool_id = ENTITY_POOL_ID_NONE;
+    prepare(); pointer(0, &actor); integer(1, ENTITY_PROPERTY_POOL_ID);
+    expect(1, openbor_get_entity_property((const ScriptVariant *const *)argument_pointers, &result, 2));
+    assert(returned.vt == VT_UINTEGER64 && returned.ullVal == ENTITY_POOL_ID_NONE);
+    check_constant("ENTITY_PROPERTY_POOL_ID", ENTITY_PROPERTY_POOL_ID);
+    check_constant("ENTITY_POOL_ID_NONE", ENTITY_POOL_ID_NONE);
+    actor.exists = 1;
+    prepare(); pointer(0, &actor); integer(1, ENTITY_PROPERTY_EXISTS); integer(2, 0);
+    expect(1, openbor_set_entity_property(argument_pointers, &result, 3));
+    assert(!actor.exists && event_entity_removals == 1);
+    integer(2, 1);
+    expect(1, openbor_set_entity_property(argument_pointers, &result, 3));
+    assert(actor.exists && event_entity_refreshes == 1);
     prepare(); pointer(0, &actor); integer(1, ENTITY_PROPERTY_MESHMAP_MAX_SLOPE); decimal(2, 30.0);
     expect(1, openbor_set_entity_property(argument_pointers, &result, 3));
     assert(actor.meshmap.max_slope_degrees == 30.0f);
@@ -1291,6 +1318,79 @@ static void test_world_surface_properties(void)
     check_constant("MESHMAP_PROPERTY_SURFACE_NORMAL_X", MESHMAP_PROPERTY_SURFACE_NORMAL_X);
 }
 
+static void test_mesh_events(void)
+{
+    uint32_t id;
+    s_meshmap *map;
+    s_meshmap_bank *room;
+    s_meshmap_event_entity actor = {.pool_id = 151, .unique_id = 900};
+    unsigned before;
+    assert(meshmap_pack_id(40, 41, 42, 43, &id));
+    map = meshmap_create(level->meshmaps, id);
+    room = meshmap_bank_get(level->meshmaps, 3, id, 0);
+    assert(map && room);
+    map_arguments(id, MESHMAP_PROPERTY_SCRIPT_ENTER);
+    string(3, "data/scripts/entered.c");
+    expect(1, openbor_set_meshmap_property(argument_pointers, &result, 4));
+    assert(event_script_depth == 4 && event_script_id == id && event_script_kind == MESHMAP_EVENT_ENTER);
+    assert(!strcmp(event_script_path, "data/scripts/entered.c"));
+    before = event_script_calls;
+    integer(3, 1);
+    expect(0, openbor_set_meshmap_property(argument_pointers, &result, 4));
+    assert(event_script_calls == before);
+    map_arguments(id, MESHMAP_PROPERTY_SCRIPT_EXIT);
+    pointer(3, NULL);
+    expect(1, openbor_set_meshmap_property(argument_pointers, &result, 4));
+    assert(event_script_kind == MESHMAP_EVENT_EXIT && !event_script_path[0]);
+    map_arguments(id, MESHMAP_PROPERTY_SCRIPT_BLOCK);
+    string(3, "invalid-event.c");
+    expect(0, openbor_set_meshmap_property(argument_pointers, &result, 4));
+    expect(1, openbor_get_meshmap_property(argument_pointers, &result, 3));
+    assert(event_script_kind == MESHMAP_EVENT_BLOCK && returned.vt == VT_STR);
+    assert(!strcmp(StrCache_Get(returned.strVal), "fixture-event.c"));
+    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_SCRIPT_ENTER);
+    string(4, "data/scripts/room.c");
+    expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
+    assert(event_script_depth == 3 && event_script_id == id && event_script_kind == MESHMAP_EVENT_ENTER);
+    expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
+    assert(returned.vt == VT_STR);
+    assert(meshmap_events_set_map_watch(map, MESHMAP_EVENTS_RANGE, NULL, NULL));
+    assert(meshmap_events_set_bank_watch(room, MESHMAP_EVENTS_RANGE, NULL, NULL));
+    assert(meshmap_events_update_entity(level->meshmaps, &actor, NULL, MESHMAP_EVENT_REASON_SPAWN));
+    map_arguments(id, MESHMAP_PROPERTY_OCCUPANT_COUNT);
+    expect(1, openbor_get_meshmap_property(argument_pointers, &result, 3));
+    assert(returned.vt == VT_UINTEGER64 && returned.ullVal == 1);
+    integer(3, 0);
+    expect(0, openbor_set_meshmap_property(argument_pointers, &result, 4));
+    map_arguments(id, MESHMAP_PROPERTY_OCCUPANT);
+    integer(3, 151);
+    expect(1, openbor_get_meshmap_property(argument_pointers, &result, 4));
+    assert(returned.lVal == 1);
+    integer(3, 152);
+    expect(1, openbor_get_meshmap_property(argument_pointers, &result, 4));
+    assert(returned.lVal == 0);
+    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_OCCUPANT);
+    integer(4, 151);
+    expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 5));
+    assert(returned.lVal == 1);
+    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT);
+    expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
+    assert(returned.ullVal == 1);
+    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_GENERATION);
+    expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
+    assert(returned.ullVal == room->generation);
+    meshmap_events_remove_entity(level->meshmaps, &actor, MESHMAP_EVENT_REASON_REMOVE);
+    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT);
+    expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
+    assert(returned.ullVal == 0);
+    check_constant("MESHMAP_PROPERTY_SCRIPT_ENTER", MESHMAP_PROPERTY_SCRIPT_ENTER);
+    check_constant("MESHMAP_PROPERTY_SCRIPT_BLOCK", MESHMAP_PROPERTY_SCRIPT_BLOCK);
+    check_constant("MESHMAP_BANK_PROPERTY_SCRIPT_EXIT", MESHMAP_BANK_PROPERTY_SCRIPT_EXIT);
+    check_constant("MESHMAP_EVENT_SCOPE_MESH", MESHMAP_EVENT_SCOPE_MESH);
+    check_constant("MESHMAP_EVENT_REASON_REMOVE", MESHMAP_EVENT_REASON_REMOVE);
+    check_constant("MESHMAP_CONTACT_LANDING", MESHMAP_CONTACT_LANDING);
+}
+
 int main(int argc, char **argv)
 {
     s_level stage = {0};
@@ -1308,6 +1408,7 @@ int main(int argc, char **argv)
     test_entity_and_draw();
     test_depth_authoring(argv[1]);
     test_world_surface_properties();
+    test_mesh_events();
     bank_arguments(0, 0, MESHMAP_BANK_PROPERTY_EXISTS);
     integer(4, 0);
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));

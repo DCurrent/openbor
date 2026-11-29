@@ -75,7 +75,7 @@ PY
     engine/source/openborscript/meshmap.c engine/source/openborscript/level.c \
     engine/source/openborscript/entity.c engine/source/openborscript/constants.c \
     engine/source/openborscript/common_property.c engine/source/utils.c \
-    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_image.c engine/source/gamelib/depthmap.c \
+    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_events.c engine/source/gamelib/meshmap_image.c engine/source/gamelib/depthmap.c \
     engine/source/gamelib/pixelformat.c \
     engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c \
     engine/source/scriptlib/List.c -Wl,--gc-sections -Wl,--wrap=checkAlloc \

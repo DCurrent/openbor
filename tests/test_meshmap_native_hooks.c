@@ -4,6 +4,7 @@
  * unrelated legacy platform/event services below are replaced by fixtures.
  */
 #include "openbor.h"
+#include "meshmap_events_runtime.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,6 +80,24 @@ void execute_onmovea_script(entity *e)
     ++move_y_events;
     event_x = e->position.x;
     event_y = e->position.y;
+}
+
+/* This fixture checks the production gravity/movement call sites and solver.
+ * The script-runtime suite separately exercises event collection and callback
+ * lifetime; its boundary is transparent to the physical outcomes tested here. */
+void meshmap_events_runtime_move(entity *e, float *x, float *z)
+{
+    meshmap_entity_move(e, x, z);
+}
+
+float meshmap_events_runtime_vertical(entity *e, float destination_y)
+{
+    return meshmap_entity_vertical(e, destination_y);
+}
+
+void meshmap_events_runtime_land(entity *e)
+{
+    meshmap_entity_land(e);
 }
 
 #include "meshmap_native_hooks.inc"

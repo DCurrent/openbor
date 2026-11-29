@@ -10,6 +10,7 @@
 #include "../gamelib/meshmap.h"
 #include "../gamelib/meshmap_image.h"
 #include "../gamelib/meshmap_render.h"
+#include "../gamelib/meshmap_events_runtime.h"
 #include "../gamelib/depthmap.h"
 #include "../gamelib/gpu.h"
 #include "commands.h"
@@ -133,6 +134,14 @@ static int meshmap_script_number(ScriptVariant *argument, double *value)
 static int meshmap_script_bool(ScriptVariant *argument, int *value)
 {
     return meshmap_script_int(argument, value) && (*value == 0 || *value == 1);
+}
+
+static int meshmap_script_handler_path(ScriptVariant *argument, const char **path)
+{
+    if(argument->vt == VT_STR) { *path = StrCache_Get(argument->strVal); return 1; }
+    if(argument->vt == VT_EMPTY || (argument->vt == VT_PTR && !argument->ptrVal))
+    { *path = NULL; return 1; }
+    return 0;
 }
 
 static int meshmap_depth_adjustments(double adjust0, double adjust65535)
@@ -314,6 +323,20 @@ HRESULT openbor_get_meshmap_property(ScriptVariant **varlist, ScriptVariant **pr
     }
     switch(property)
     {
+    case MESHMAP_PROPERTY_SCRIPT_ENTER:
+    case MESHMAP_PROPERTY_SCRIPT_EXIT:
+    case MESHMAP_PROPERTY_SCRIPT_BLOCK:
+        meshmap_return_string(*pretvar, meshmap_events_script_get(store, MESHMAP_EVENT_SCOPE_MESH,
+            map->id, 1u << (property - MESHMAP_PROPERTY_SCRIPT_ENTER)));
+        break;
+    case MESHMAP_PROPERTY_OCCUPANT_COUNT:
+        meshmap_return_uint64(*pretvar, map->event_watch ? map->event_watch->occupant_count : 0);
+        break;
+    case MESHMAP_PROPERTY_OCCUPANT:
+        if(paramCount != 4 || !meshmap_script_uint(varlist[3], UINT64_MAX - 1, &column))
+            return meshmap_script_error(function, "OCCUPANT requires an entity pool ID");
+        meshmap_return_int(*pretvar, meshmap_event_watch_contains(map->event_watch, column));
+        break;
     case MESHMAP_PROPERTY_ID: meshmap_return_int(*pretvar, (int)map->id); break;
     case MESHMAP_PROPERTY_AREA: meshmap_return_int(*pretvar, meshmap_id_slot(map->id, 0)); break;
     case MESHMAP_PROPERTY_SECTOR: meshmap_return_int(*pretvar, meshmap_id_slot(map->id, 1)); break;
@@ -413,6 +436,17 @@ HRESULT openbor_set_meshmap_property(ScriptVariant **varlist, ScriptVariant **pr
         }
         else switch(property)
         {
+        case MESHMAP_PROPERTY_SCRIPT_ENTER:
+        case MESHMAP_PROPERTY_SCRIPT_EXIT:
+        case MESHMAP_PROPERTY_SCRIPT_BLOCK:
+        {
+            const char *path;
+            if(paramCount != 4 || !meshmap_script_handler_path(varlist[3], &path))
+                return meshmap_script_error(function, "script properties require a path or NULL()");
+            ok = meshmap_events_script_set(store, MESHMAP_EVENT_SCOPE_MESH, map->id,
+                1u << (property - MESHMAP_PROPERTY_SCRIPT_ENTER), path, error, sizeof(error));
+            break;
+        }
         case MESHMAP_PROPERTY_ENABLED:
             ok = meshmap_script_bool(varlist[3], &enabled) && meshmap_set_active(store, map->id, enabled);
             break;
@@ -476,7 +510,7 @@ static void meshmap_dump_slots(const char *label, uint64_t mask)
 
 HRESULT openbor_get_meshmap_bank_property(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
-    const char *function = "get_meshmap_bank_property(collection, depth, prefix, property [, slot])";
+    const char *function = "get_meshmap_bank_property(collection, depth, prefix, property [, index])";
     s_meshmap_store *store;
     s_meshmap_bank *bank;
     uint64_t depth, prefix, slot = 0;
@@ -488,14 +522,16 @@ HRESULT openbor_get_meshmap_bank_property(ScriptVariant **varlist, ScriptVariant
        || !meshmap_script_int(varlist[3], &property))
         return meshmap_script_error(function, "expected collection, depth 0..3, packed prefix and property");
     indexed = property == MESHMAP_BANK_PROPERTY_CHILD_PRESENT
-        || property == MESHMAP_BANK_PROPERTY_CHILD_ACTIVE;
+        || property == MESHMAP_BANK_PROPERTY_CHILD_ACTIVE
+        || property == MESHMAP_BANK_PROPERTY_OCCUPANT;
     if(indexed)
     {
-        if(paramCount != 5 || !meshmap_script_uint(varlist[4], MESHMAP_BANK_SLOTS - 1, &slot))
-            return meshmap_script_error(function, "child properties require an integer slot from 0 through 63");
+        if(paramCount != 5 || !meshmap_script_uint(varlist[4],
+            property == MESHMAP_BANK_PROPERTY_OCCUPANT ? UINT64_MAX - 1 : MESHMAP_BANK_SLOTS - 1, &slot))
+            return meshmap_script_error(function, "indexed property requires a valid child slot or entity pool ID");
     }
     else if(paramCount != 4)
-        return meshmap_script_error(function, "only child properties accept a slot argument");
+        return meshmap_script_error(function, "only indexed properties accept an extra argument");
     bank = meshmap_bank_get(store, (unsigned)depth, (uint32_t)prefix, 0);
     if(property == MESHMAP_BANK_PROPERTY_EXISTS)
     {
@@ -510,6 +546,20 @@ HRESULT openbor_get_meshmap_bank_property(ScriptVariant **varlist, ScriptVariant
     }
     switch(property)
     {
+    case MESHMAP_BANK_PROPERTY_SCRIPT_ENTER:
+    case MESHMAP_BANK_PROPERTY_SCRIPT_EXIT:
+        meshmap_return_string(*pretvar, meshmap_events_script_get(store, (unsigned)depth, (uint32_t)prefix,
+            1u << (property - MESHMAP_BANK_PROPERTY_SCRIPT_ENTER)));
+        break;
+    case MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT:
+        meshmap_return_uint64(*pretvar, bank->event_watch ? bank->event_watch->occupant_count : 0);
+        break;
+    case MESHMAP_BANK_PROPERTY_OCCUPANT:
+        meshmap_return_int(*pretvar, meshmap_event_watch_contains(bank->event_watch, slot));
+        break;
+    case MESHMAP_BANK_PROPERTY_GENERATION:
+        meshmap_return_uint64(*pretvar, bank->generation);
+        break;
     case MESHMAP_BANK_PROPERTY_DEPTH: meshmap_return_int(*pretvar, bank->depth); break;
     case MESHMAP_BANK_PROPERTY_PRESENT_MASK: meshmap_return_uint64(*pretvar, bank->present_mask); break;
     case MESHMAP_BANK_PROPERTY_ACTIVE_MASK: meshmap_return_uint64(*pretvar, bank->active_mask); break;
@@ -568,7 +618,17 @@ HRESULT openbor_set_meshmap_bank_property(ScriptVariant **varlist, ScriptVariant
     else
     {
         if(!bank) return meshmap_script_error(function, "create the bank before assigning its properties");
-        if(property == MESHMAP_BANK_PROPERTY_ACTIVE_MASK)
+        if(property == MESHMAP_BANK_PROPERTY_SCRIPT_ENTER || property == MESHMAP_BANK_PROPERTY_SCRIPT_EXIT)
+        {
+            const char *path;
+            char error[512] = {0};
+            if(!meshmap_script_handler_path(varlist[4], &path))
+                return meshmap_script_error(function, "script properties require a path or NULL()");
+            ok = meshmap_events_script_set(store, (unsigned)depth, (uint32_t)prefix,
+                1u << (property - MESHMAP_BANK_PROPERTY_SCRIPT_ENTER), path, error, sizeof(error));
+            if(!ok && error[0]) return meshmap_script_error(function, error);
+        }
+        else if(property == MESHMAP_BANK_PROPERTY_ACTIVE_MASK)
             ok = meshmap_script_uint(varlist[4], UINT64_MAX, &mask) && meshmap_bank_set_mask(bank, mask);
         else if(property == MESHMAP_BANK_PROPERTY_CHILD_ACTIVE)
             ok = meshmap_bank_set_slot(bank, (unsigned)slot, enabled);
@@ -905,6 +965,27 @@ int meshmap_level_command(s_meshmap_authoring_context *context, int command,
 
     switch(command)
     {
+    case CMD_LEVEL_MESHMAP_SCRIPT_ENTER:
+    case CMD_LEVEL_MESHMAP_SCRIPT_EXIT:
+    case CMD_LEVEL_MESHMAP_SCRIPT_BLOCK:
+    {
+        unsigned kind = command == CMD_LEVEL_MESHMAP_SCRIPT_ENTER ? MESHMAP_EVENT_ENTER :
+            command == CMD_LEVEL_MESHMAP_SCRIPT_EXIT ? MESHMAP_EVENT_EXIT : MESHMAP_EVENT_BLOCK;
+        if(count != 2)
+            return meshmap_text_error(error, error_capacity, "meshmap script command expects a path or none");
+        map = meshmap_text_upsert_selected(id, error, error_capacity);
+        return map && meshmap_events_script_set(level->meshmaps, MESHMAP_EVENT_SCOPE_MESH, id,
+            kind, stricmp(arguments[1], "none") ? arguments[1] : NULL, error, error_capacity);
+    }
+    case CMD_LEVEL_MESHMAP_BANK_SCRIPT_ENTER:
+    case CMD_LEVEL_MESHMAP_BANK_SCRIPT_EXIT:
+        if(count != 3 || !meshmap_text_uint(arguments[1], 3, &depth))
+            return meshmap_text_error(error, error_capacity, "meshmap bank script expects depth 0..3 and a path or none");
+        store = meshmap_text_require_store(error, error_capacity);
+        bank = store ? meshmap_bank_get(store, (unsigned)depth, id, 1) : NULL;
+        return bank && meshmap_events_script_set(store, (unsigned)depth, id,
+            command == CMD_LEVEL_MESHMAP_BANK_SCRIPT_ENTER ? MESHMAP_EVENT_ENTER : MESHMAP_EVENT_EXIT,
+            stricmp(arguments[2], "none") ? arguments[2] : NULL, error, error_capacity);
     case CMD_LEVEL_MESHMAP_GEOMETRY:
         if(count != 5)
             return meshmap_text_error(error, error_capacity,

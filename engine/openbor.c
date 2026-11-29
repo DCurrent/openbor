@@ -19,6 +19,7 @@
 #include "soundmix.h"
 #include "gpu.h"
 #include "source/gamelib/meshmap_render.h"
+#include "source/gamelib/meshmap_events_runtime.h"
 #include "source/gamelib/drawmethod_depth.h"
 #include "source/gamelib/depthmap.h"
 #include "engine_profile.h"
@@ -23844,6 +23845,7 @@ void free_level(s_level *lv)
     if(lv->meshmaps)
     {
         spriteq_clear();
+        meshmap_events_runtime_discard(lv->meshmaps);
         meshmap_store_free(lv->meshmaps);
         lv->meshmaps = NULL;
         meshmap_render_shutdown();
@@ -24956,6 +24958,11 @@ void load_level(char *filename)
             addwall(GET_FLOAT_ARG(1), GET_FLOAT_ARG(2), GET_FLOAT_ARG(3), GET_FLOAT_ARG(4), GET_FLOAT_ARG(5), GET_FLOAT_ARG(6), GET_FLOAT_ARG(7), GET_FLOAT_ARG(8), GET_FLOAT_ARG(9));
             break;
         case CMD_LEVEL_MESHMAP_GEOMETRY:
+        case CMD_LEVEL_MESHMAP_SCRIPT_ENTER:
+        case CMD_LEVEL_MESHMAP_SCRIPT_EXIT:
+        case CMD_LEVEL_MESHMAP_SCRIPT_BLOCK:
+        case CMD_LEVEL_MESHMAP_BANK_SCRIPT_ENTER:
+        case CMD_LEVEL_MESHMAP_BANK_SCRIPT_EXIT:
         case CMD_LEVEL_MESHMAP_TEXTURE:
         case CMD_LEVEL_MESHMAP_DEPTH:
         case CMD_LEVEL_MESHMAP_ACTIVE:
@@ -27374,6 +27381,12 @@ void free_ent(entity *e)
         return;
     }
 
+    if(entity_pool_get(e->pool_id) == e)
+    {
+        meshmap_events_runtime_remove(e);
+        entity_pool_set(e->pool_id, NULL);
+    }
+
     recursive_effect_free_collection(e);
 
     clear_all_scripts(e->scripts, 2);
@@ -27419,6 +27432,7 @@ void free_ents()
     int i;
     if(!ent_list)
     {
+        entity_pool_reset();
         return;
     }
     for(i = 0; i < ent_list_size; i++)
@@ -27429,12 +27443,15 @@ void free_ents()
     free(ent_stack);
     ent_list = ent_stack = NULL;
     ent_list_size = ent_max = ent_count = ent_stack_size = 0;
+    entity_pool_reset();
 }
 
 entity *alloc_ent()
 {
     entity *ent = malloc(sizeof(*ent));
+    if(!ent) return NULL;
     memset(ent, 0, sizeof(*ent));
+    ent->pool_id = ENTITY_POOL_ID_NONE;
     meshmap_entity_initialize(ent);
     
     ent->object_type = OBJECT_TYPE_ENTITY;
@@ -27452,26 +27469,56 @@ entity *alloc_ent()
 
 int alloc_ents()
 {
-    int i;
+    int i, new_size;
+    entity **new_list, **new_stack;
 
-    if(ent_list_size >= maxentities)
+    if(ent_list_size >= maxentities || ent_list_size > INT_MAX - MAX_ENTS)
     {
         return 0;
     }
 
-    ent_list_size += MAX_ENTS;
-
-    ent_list = realloc(ent_list, sizeof(*ent_list) * ent_list_size);
-    ent_stack = realloc(ent_stack, sizeof(*ent_list) * ent_list_size);
-
-    for(i = ent_list_size - MAX_ENTS; i < ent_list_size; i++)
+    /* Publish all three directories only after the new batch exists. Failed
+     * growth leaves the active list, stable slots and prior entities intact. */
+    new_size = ent_list_size + MAX_ENTS;
+    if((size_t)new_size > SIZE_MAX / sizeof(*new_list)) return 0;
+    new_list = calloc((size_t)new_size, sizeof(*new_list));
+    new_stack = calloc((size_t)new_size, sizeof(*new_stack));
+    if(!new_list || !new_stack)
     {
-        ent_list[i] = alloc_ent();
-        ent_list[i]->sortid = i * 100;
-        ent_stack[i] = NULL;
+        free(new_list);
+        free(new_stack);
+        return 0;
     }
-    //ent_count = ent_max = 0;
+    if(ent_list_size)
+    {
+        memcpy(new_list, ent_list, (size_t)ent_list_size * sizeof(*new_list));
+        memcpy(new_stack, ent_stack, (size_t)ent_list_size * sizeof(*new_stack));
+    }
+    for(i = ent_list_size; i < new_size; ++i)
+    {
+        new_list[i] = alloc_ent();
+        if(!new_list[i]) goto allocation_failed;
+        new_list[i]->pool_id = (uint64_t)i;
+        new_list[i]->sortid = (int64_t)i * 100;
+    }
+    if(!entity_pool_reserve((size_t)new_size)) goto allocation_failed;
+    for(i = ent_list_size; i < new_size; ++i)
+    {
+        if(!entity_pool_set((uint64_t)i, new_list[i])) goto allocation_failed;
+    }
+    free(ent_list);
+    free(ent_stack);
+    ent_list = new_list;
+    ent_stack = new_stack;
+    ent_list_size = new_size;
     return 1;
+
+allocation_failed:
+    for(i = ent_list_size; i < new_size; ++i)
+        if(new_list[i]) free_ent(new_list[i]);
+    free(new_list);
+    free(new_stack);
+    return 0;
 }
 
 int is_walking(int iAni)
@@ -28864,6 +28911,7 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
 {
     entity *acting_entity = NULL;
     int i, id;
+    uint64_t pool_id;
     s_defense *dfs;
     s_offense *ofs;
     e_object_type object_type;
@@ -28908,12 +28956,16 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
         if(!ent_list[i]->exists || (ent_count >= spawnoverride && ent_list[i]->modeldata.priority < 0 && ent_list[i]->modeldata.priority <= spawn_model->priority))
         {
             acting_entity = ent_list[i];
+            /* EXISTS can also be cleared through property access. Retire any
+             * old observation before this allocation gets another lifetime. */
+            meshmap_events_runtime_remove(acting_entity);
             if(acting_entity->exists)
             {
                 kill_entity(acting_entity, KILL_ENTITY_TRIGGER_SPAWN_OVERRIDE);
             }
             // save these values, or they will loss when memset called
             object_type = acting_entity->object_type;
+            pool_id = acting_entity->pool_id;
             id      = acting_entity->sortid;
             dfs     = acting_entity->defense;
 
@@ -28937,6 +28989,7 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
             scripts = acting_entity->scripts;
             memset(acting_entity, 0, sizeof(*acting_entity));
             meshmap_entity_initialize(acting_entity);
+            acting_entity->pool_id = pool_id;
             acting_entity->unique_id = entity_unique_id_next();
             
 			// e->drawmethod = plainmethod;
@@ -29002,6 +29055,7 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
             acting_entity->varlist = vars;
 
             ent_default_init(acting_entity);
+            meshmap_events_runtime_refresh(acting_entity, MESHMAP_EVENT_REASON_SPAWN);
             return acting_entity;
         }
     }
@@ -29045,6 +29099,8 @@ void kill_entity(entity *victim, e_kill_entity_trigger trigger)
     if(victim == NULL || !victim->exists) {
         return;
     }
+
+    meshmap_events_runtime_remove(victim);
 
     execute_onkill_script(victim, trigger);
 
@@ -29169,6 +29225,8 @@ void kill_all(){
     for(i = 0; i < ent_max; i++) {
         e = ent_list[i];
         if (e && e->exists) {
+            meshmap_events_runtime_remove(e);
+
             execute_onkill_script(e, KILL_ENTITY_TRIGGER_ALL);
 
             recursive_effect_free_collection(e);
@@ -32565,7 +32623,7 @@ void check_gravity(entity *e)
             // gravity, antigravity factors
             {
                 const float rising_velocity = self->velocity.y;
-                self->position.y = meshmap_entity_vertical(self,
+                self->position.y = meshmap_events_runtime_vertical(self,
                     self->position.y + self->velocity.y * 100.0 / global_config.game_speed);
                 /* Mesh ceilings have no platform entity. Preserve the native
                  * vertical-block event and explicitly pass a null obstacle,
@@ -32633,7 +32691,7 @@ void check_gravity(entity *e)
                     if(!check_bind_override(self, BIND_CONFIG_OVERRIDE_FALL_LAND))
                     {
                         self->position.y = self->base;
-                        meshmap_entity_land(self);
+                        meshmap_events_runtime_land(self);
                         self->falling = 0;
 
                         if ( self->hitwall ) self->hitwall = 0;
@@ -34121,7 +34179,7 @@ void check_move(entity *e)
                  * callback still honor their native mesh-terrain switch. */
                 float move_x = plat->movex, move_z = plat->movez;
                 const float original_y = self->position.y;
-                meshmap_entity_move(self, &move_x, &move_z);
+                meshmap_events_runtime_move(self, &move_x, &move_z);
                 self->position.x += move_x;
                 self->position.z += move_z;
                 if(self->position.y != original_y) execute_onmovea_script(self);
@@ -34156,7 +34214,7 @@ void check_move(entity *e)
             {
                 float move_x = self->movex, move_z = self->movez;
                 const float original_y = self->position.y;
-                meshmap_entity_move(self, &move_x, &move_z);
+                meshmap_events_runtime_move(self, &move_x, &move_z);
                 self->position.x += move_x;
                 self->position.z += move_z;
                 if(self->position.y != original_y) execute_onmovea_script(self);
@@ -34356,6 +34414,7 @@ void update_ents()
         }
     }//end of for
     arrange_ents();
+    meshmap_events_runtime_update();
     /*
     if(time>=nextplan){
     	plan();
@@ -40873,7 +40932,7 @@ int common_trymove(float xdir, float zdir)
      * The legacy tests above retain their established event and platform
      * policy. Query the mesh only once on this actual movement path. */
     const float original_mesh_y = self->position.y;
-    meshmap_entity_move(self, &xdir, &zdir);
+    meshmap_events_runtime_move(self, &xdir, &zdir);
     if(!xdir && !zdir) return 0;
 
     // do move and return

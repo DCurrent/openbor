@@ -7,6 +7,7 @@
  */
 
  #include "scriptcommon.h"
+#include "../gamelib/meshmap_events_runtime.h"
 #include "../gamelib/meshmap_entity.h"
 #include <float.h>
 #include <math.h>
@@ -964,6 +965,12 @@ static const entity_property_info entity_properties[] = {
 	.offset = PROPERTY_MEMBER_OFFSET(entity, meshmap.drop_y),
 	.type = VT_DECIMAL },
 
+	{.property = ENTITY_PROPERTY_POOL_ID,
+	.id_string = "ENTITY_PROPERTY_POOL_ID",
+	.config_flags = PROPERTY_ACCESS_CONFIG_READ,
+	.offset = PROPERTY_MEMBER_OFFSET(entity, pool_id),
+	.type = VT_UINTEGER64 },
+
 	{.property = ENTITY_PROPERTY_END,
 	.id_string = "Entity",
 	.config_flags = PROPERTY_ACCESS_CONFIG_NONE,
@@ -1213,6 +1220,18 @@ HRESULT openbor_set_entity_property(ScriptVariant** varlist, ScriptVariant** con
 	* acting object and return OK/FAIL.
 	*/
 
+    if(property_id == ENTITY_PROPERTY_EXISTS)
+    {
+        LONG exists;
+        const int previous = acting_object->exists != 0;
+        HRESULT result;
+        if(FAILED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &exists))) return E_FAIL;
+        if(previous && !exists) meshmap_events_runtime_remove((entity *)acting_object);
+        result = property_access_set_member(acting_object, &property_map, varlist[ARG_VALUE]);
+        if(SUCCEEDED(result) && !previous && acting_object->exists)
+            meshmap_events_runtime_refresh((entity *)acting_object, MESHMAP_EVENT_REASON_UPDATE);
+        return result;
+    }
 	return property_access_set_member(acting_object, &property_map, varlist[ARG_VALUE]);
 
 	return S_OK;

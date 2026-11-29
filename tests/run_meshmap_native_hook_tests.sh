@@ -65,6 +65,6 @@ pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_meshmap_native_hooks.c \
-    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_entity.c \
+    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_events.c engine/source/gamelib/meshmap_entity.c \
     -lm -o "$test_build_dir/test_meshmap_native_hooks"
 "$test_build_dir/test_meshmap_native_hooks"

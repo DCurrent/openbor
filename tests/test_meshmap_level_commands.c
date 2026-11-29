@@ -10,6 +10,7 @@
 #include "scriptcommon.h"
 #include "commands.h"
 #include "../engine/source/gamelib/meshmap_image.h"
+#include "meshmap_event_authoring_fixture.h"
 
 #undef malloc
 #undef calloc
@@ -263,6 +264,31 @@ int main(void)
     strcpy(line, "meshmap_depth 0 1e100 depth.png");
     assert(!load_command(&context, commands, line, error, sizeof(error)));
     strcpy(line, "meshmap_depth depth.png");
+    assert(!load_command(&context, commands, line, error, sizeof(error)));
+
+    strcpy(line, "meshmap_index 12 13 14 15");
+    assert(load_command(&context, commands, line, error, sizeof(error)));
+    strcpy(line, "meshmap_bank_script_enter 3 \"data/scripts/room enter.c\"");
+    assert(load_command(&context, commands, line, error, sizeof(error)));
+    assert(event_script_depth == 3 && event_script_id == context.id);
+    assert(event_script_kind == MESHMAP_EVENT_ENTER && !strcmp(event_script_path, "data/scripts/room enter.c"));
+    assert(!meshmap_get(level->meshmaps, context.id));
+    strcpy(line, "meshmap_bank_script_exit 0 none");
+    assert(load_command(&context, commands, line, error, sizeof(error)));
+    assert(event_script_depth == 0 && event_script_kind == MESHMAP_EVENT_EXIT && !event_script_path[0]);
+    strcpy(line, "meshmap_script_block data/scripts/block.c");
+    assert(load_command(&context, commands, line, error, sizeof(error)));
+    assert(event_script_depth == 4 && event_script_kind == MESHMAP_EVENT_BLOCK);
+    assert(meshmap_get(level->meshmaps, context.id));
+    strcpy(line, "meshmap_script_enter none");
+    assert(load_command(&context, commands, line, error, sizeof(error)));
+    assert(event_script_kind == MESHMAP_EVENT_ENTER && !event_script_path[0]);
+    strcpy(line, "meshmap_script_exit data/scripts/exit.c");
+    assert(load_command(&context, commands, line, error, sizeof(error)));
+    assert(event_script_kind == MESHMAP_EVENT_EXIT);
+    strcpy(line, "meshmap_bank_script_enter 4 data/scripts/room.c");
+    assert(!load_command(&context, commands, line, error, sizeof(error)));
+    strcpy(line, "meshmap_script_enter");
     assert(!load_command(&context, commands, line, error, sizeof(error)));
 
     meshmap_store_free(level->meshmaps);

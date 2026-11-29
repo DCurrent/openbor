@@ -72,6 +72,12 @@ typedef enum e_meshmap_properties
     MESHMAP_PROPERTY_DEPTH,
     MESHMAP_PROPERTY_DEPTH_ADJUST0,
     MESHMAP_PROPERTY_DEPTH_ADJUST65535,
+    MESHMAP_PROPERTY_SCRIPT_ENTER,
+    MESHMAP_PROPERTY_SCRIPT_EXIT,
+    MESHMAP_PROPERTY_SCRIPT_BLOCK,
+    MESHMAP_PROPERTY_OCCUPANT_COUNT,
+    /* Appends an entity pool ID; read-only Boolean membership. */
+    MESHMAP_PROPERTY_OCCUPANT,
     MESHMAP_PROPERTY_END
 } e_meshmap_properties;
 
@@ -94,6 +100,12 @@ typedef enum e_meshmap_bank_properties
      * These append a slot argument; CHILD_PRESENT is read-only. */
     MESHMAP_BANK_PROPERTY_CHILD_PRESENT,
     MESHMAP_BANK_PROPERTY_CHILD_ACTIVE,
+    MESHMAP_BANK_PROPERTY_SCRIPT_ENTER,
+    MESHMAP_BANK_PROPERTY_SCRIPT_EXIT,
+    MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT,
+    /* Appends an entity pool ID; read-only Boolean membership. */
+    MESHMAP_BANK_PROPERTY_OCCUPANT,
+    MESHMAP_BANK_PROPERTY_GENERATION,
     MESHMAP_BANK_PROPERTY_END
 } e_meshmap_bank_properties;
 

@@ -23,7 +23,7 @@ else
     read -r -a test_sdl_libs <<< "$(pkg-config --libs sdl2)"
 fi
 "$test_compiler" "${test_flags[@]}" "${test_sdl_flags[@]}" tests/test_meshmap_render.c \
-    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_render.c engine/source/gamelib/depthmap.c \
+    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_events.c engine/source/gamelib/meshmap_render.c engine/source/gamelib/depthmap.c \
     engine/source/gamelib/gpu.c engine/source/gamelib/gpu_shader.c \
     engine/source/gamelib/gpu_transform.c engine/source/gamelib/gpu_curve.c \
     engine/sdl/gpu_renderer.c engine/sdl/loadgl.c engine/source/gamelib/engine_profile.c \

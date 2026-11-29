@@ -548,6 +548,210 @@ static void test_disconnected_support(void)
     REQUIRE(e.base == MESHMAP_ENTITY_VOID_BASE);
 }
 
+static void test_block_reports_and_committed_paths(void)
+{
+    s_meshmap_entity_result result = {0};
+    entity e;
+    s_meshmap *wall;
+    s_meshmap_config config;
+    float dx, dz;
+    uint64_t generation;
+    scene();
+    wall = flat(11, MESHMAP_AXIS_X, 0, 20, -10, 20, 20, 5);
+    config = wall->config;
+    config.side = MESHMAP_SIDE_POSITIVE;
+    REQUIRE(meshmap_configure(wall, &config));
+    generation = wall->generation;
+    e = actor(0, 5, 0, 4);
+    dx = 10; dz = 2;
+    meshmap_entity_move_result(&e, &dx, &dz, &result);
+    REQUIRE(result.contact_count == 1);
+    REQUIRE(result.contacts[0].hit.id == 11);
+    REQUIRE(result.contacts[0].hit.generation == generation);
+    REQUIRE(result.contacts[0].hit.map == NULL);
+    REQUIRE(result.contacts[0].axis == MESHMAP_AXIS_X);
+    REQUIRE(result.contacts[0].map_axis == MESHMAP_AXIS_X);
+    REQUIRE(result.contacts[0].kind == MESHMAP_CONTACT_SIDE);
+    NEAR(result.contacts[0].hit.position.x, 5);
+    REQUIRE(result.contacts[0].hit.normal.x < -0.99);
+    REQUIRE(dx > 4.9 && dx < 5);
+    NEAR(result.requested.x, 10);
+    NEAR(result.accepted.x, dx);
+    NEAR(result.accepted.z, 2);
+    REQUIRE(result.segment_count == 2);
+    NEAR(result.segments[0].start.x, 0);
+    NEAR(result.segments[0].end.x, dx);
+    NEAR(result.segments[1].start.x, dx);
+    NEAR(result.segments[1].end.z, 2);
+    NEAR(e.position.x, 0); /* Caller commits the accepted lateral coordinates. */
+    NEAR(e.position.z, 0);
+
+    /* A read-only pathfinding probe cannot alter a real report or actor. */
+    REQUIRE(!meshmap_entity_test_move(&e, 0, 0, 10, 0));
+    REQUIRE(result.contact_count == 1 && result.segment_count == 2);
+    NEAR(e.position.x, 0);
+
+    /* Values remain safe to inspect after the source geometry is removed. */
+    REQUIRE(meshmap_remove(level->meshmaps, 11));
+    REQUIRE(result.contacts[0].hit.id == 11);
+    REQUIRE(result.contacts[0].hit.generation == generation);
+    NEAR(result.contacts[0].hit.position.x, 5);
+
+    /* Distinct faces at a corner keep both blocking axes and their sources. */
+    scene();
+    wall = flat(11, MESHMAP_AXIS_X, 0, 20, -10, 20, 20, 5);
+    config = wall->config;
+    config.side = MESHMAP_SIDE_POSITIVE;
+    REQUIRE(meshmap_configure(wall, &config));
+    wall = flat(12, MESHMAP_AXIS_Z, -10, 20, 0, 20, 20, 5);
+    config = wall->config;
+    config.side = MESHMAP_SIDE_POSITIVE;
+    REQUIRE(meshmap_configure(wall, &config));
+    e = actor(0, 5, 0, 4);
+    dx = dz = 10;
+    meshmap_entity_move_result(&e, &dx, &dz, &result);
+    REQUIRE(result.contact_count == 2);
+    REQUIRE(result.contacts[0].axis == MESHMAP_AXIS_X);
+    REQUIRE(result.contacts[0].hit.id == 11);
+    REQUIRE(result.contacts[1].axis == MESHMAP_AXIS_Z);
+    REQUIRE(result.contacts[1].hit.id == 12);
+    REQUIRE(dx > 4.9 && dx < 5 && dz > 4.9 && dz < 5);
+
+    /* Successful steps may hit a speculative direct route, but report only
+     * their accepted up/across/down path, with no final blocking contact. */
+    scene();
+    flat(0, MESHMAP_AXIS_Y, 0, 0, -10, 30, 20, 0);
+    flat(1, MESHMAP_AXIS_Z, 10, 5, 0, 10, 10, 1);
+    e = actor(8, 0, 0, 3);
+    e.meshmap.max_step_height = 6;
+    meshmap_entity_adjust_base(&e, MESHMAP_ENTITY_VOID_BASE);
+    dx = 4; dz = 0;
+    meshmap_entity_move_result(&e, &dx, &dz, &result);
+    NEAR(dx, 4);
+    NEAR(e.position.y, 5);
+    REQUIRE(result.contact_count == 0);
+    REQUIRE(result.segment_count == 3);
+    NEAR(result.segments[0].start.x, 8);
+    NEAR(result.segments[0].end.x, 8);
+    NEAR(result.segments[0].end.y, 6);
+    NEAR(result.segments[1].end.x, 12);
+    NEAR(result.segments[1].end.y, 6);
+    NEAR(result.segments[2].end.y, 5);
+
+    /* Plane locks restrict movement without inventing a mesh obstruction. */
+    e = actor(0, 10, 0, 3);
+    e.meshmap.movement_plane = MESHMAP_AXIS_X;
+    dx = 4; dz = 0;
+    meshmap_entity_move_result(&e, &dx, &dz, &result);
+    NEAR(dx, 0);
+    REQUIRE(result.contact_count == 0 && result.segment_count == 0);
+
+    /* Range observers still need the path while terrain collision is off. */
+    e.meshmap.enabled = 0;
+    dx = 4; dz = 2;
+    meshmap_entity_move_result(&e, &dx, &dz, &result);
+    REQUIRE(result.contact_count == 0 && result.segment_count == 1);
+    NEAR(result.segments[0].end.x, 4);
+    NEAR(result.segments[0].end.z, 2);
+    REQUIRE(!result.path_failed);
+    meshmap_entity_result_clear(&result);
+    REQUIRE(result.segments == NULL && result.segment_capacity == 0);
+}
+
+static void test_curved_path_report(void)
+{
+    const uint16_t hill[6] = {1, 65535, 1, 1, 65535, 1};
+    s_meshmap_entity_result result = {0};
+    s_meshmap *map;
+    s_meshmap_config config;
+    entity e;
+    float dx = 10, dz = 0;
+    double peak = 0;
+    size_t segment;
+    scene();
+    map = flat(0, MESHMAP_AXIS_Y, 0, 0, 0, 5, 10, 0);
+    config = map->config;
+    config.max_height = 2;
+    REQUIRE(meshmap_configure(map, &config));
+    REQUIRE(meshmap_set_geometry(map, 3, 2, hill, "reported hill"));
+    e = actor(0, 0, 5, 3);
+    e.meshmap.max_step_height = 0;
+    meshmap_entity_adjust_base(&e, MESHMAP_ENTITY_VOID_BASE);
+    meshmap_entity_move_result(&e, &dx, &dz, &result);
+    NEAR(dx, 10);
+    REQUIRE(result.contact_count == 0);
+    REQUIRE(result.segment_count > 1);
+    for(segment = 0; segment < result.segment_count; ++segment)
+    {
+        peak = fmax(peak, result.segments[segment].end.y);
+        if(segment)
+        {
+            NEAR(result.segments[segment].start.x, result.segments[segment - 1].end.x);
+            NEAR(result.segments[segment].start.y, result.segments[segment - 1].end.y);
+            NEAR(result.segments[segment].start.z, result.segments[segment - 1].end.z);
+        }
+    }
+    NEAR(peak, 2);
+    NEAR(result.segments[result.segment_count - 1].end.x, 10);
+    NEAR(result.segments[result.segment_count - 1].end.y, 0);
+    meshmap_entity_result_clear(&result);
+}
+
+static void test_vertical_reports_and_range_snapshots(void)
+{
+    s_meshmap_entity_result result = {0};
+    s_meshmap_vec3 position;
+    s_meshmap_bounds body;
+    entity e;
+    scene();
+    flat(5, MESHMAP_AXIS_Z, 0, 20, 0, 10, 10, 1);
+    e = actor(5, 0, 0, 8);
+    e.velocity.y = 5;
+    NEAR(meshmap_entity_vertical_result(&e, 5, &result), 2);
+    REQUIRE(result.contact_count == 1);
+    REQUIRE(result.contacts[0].hit.id == 5);
+    REQUIRE(result.contacts[0].axis == MESHMAP_AXIS_Y);
+    REQUIRE(result.contacts[0].kind == MESHMAP_CONTACT_CEILING);
+    REQUIRE(result.contacts[0].hit.map == NULL);
+    NEAR(result.requested.y, 5);
+    NEAR(result.accepted.y, 2);
+    REQUIRE(result.segment_count == 1);
+    NEAR(result.segments[0].end.y, 2);
+
+    e = actor(5, 25, 0, 8);
+    e.velocity.y = -30;
+    e.position.y = meshmap_entity_vertical_result(&e, 0, &result);
+    NEAR(e.position.y, 20);
+    REQUIRE(result.contact_count == 1);
+    REQUIRE(result.contacts[0].kind == MESHMAP_CONTACT_LANDING);
+    REQUIRE(result.contacts[0].hit.walkable);
+    NEAR(result.accepted.y, -5);
+    meshmap_entity_land_result(&e, &result);
+    REQUIRE(result.contact_count == 1);
+    REQUIRE(result.contacts[0].kind == MESHMAP_CONTACT_LANDING);
+    REQUIRE(result.segment_count == 0);
+
+    /* Selecting a prospective base does not claim a landing contact. */
+    e = actor(5, 20.05f, 0, 8);
+    e.base = 20;
+    meshmap_entity_land_result(&e, &result);
+    REQUIRE(result.contact_count == 0);
+    e.position.y = e.base;
+    meshmap_entity_land_result(&e, &result);
+    REQUIRE(result.contact_count == 1);
+
+    e.meshmap.enabled = 0;
+    e.modeldata.size.x = 6;
+    meshmap_entity_range_snapshot(&e, &position, &body);
+    NEAR(position.x, 5);
+    NEAR(position.y, 20);
+    NEAR(body.min.x, 2);
+    NEAR(body.max.x, 8);
+    NEAR(body.min.y, 20);
+    NEAR(body.max.y, 28);
+    meshmap_entity_result_clear(&result);
+}
+
 int main(void)
 {
     test_ground_and_holes();
@@ -564,6 +768,9 @@ int main(void)
     test_movement_planes_and_one_way_ramps();
     test_disconnected_support();
     test_hypothetical_move_origin();
+    test_block_reports_and_committed_paths();
+    test_curved_path_report();
+    test_vertical_reports_and_range_snapshots();
     meshmap_store_free(level->meshmaps);
     level = NULL;
     printf("meshmap entity: %u outcome checks passed\n", assertions);

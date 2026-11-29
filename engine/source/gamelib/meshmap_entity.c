@@ -8,13 +8,90 @@
  */
 #include "openbor.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* Optional path recording reports allocation failure without changing the
+ * terrain solver's accepted movement. Use the nullable allocation function. */
+#undef realloc
 
 extern s_level *level;
 extern s_global_config global_config;
 
 #define TERRAIN_SKIN 0.01
 #define TERRAIN_REST_DISTANCE 0.1
+
+void meshmap_entity_result_initialize(s_meshmap_entity_result *result)
+{
+    if(result) memset(result, 0, sizeof(*result));
+}
+
+void meshmap_entity_result_reset(s_meshmap_entity_result *result)
+{
+    if(!result) return;
+    result->requested = result->accepted = (s_meshmap_vec3){0.0, 0.0, 0.0};
+    result->contact_count = 0;
+    result->segment_count = 0;
+    result->path_failed = 0;
+}
+
+void meshmap_entity_result_clear(s_meshmap_entity_result *result)
+{
+    if(!result) return;
+    free(result->segments);
+    memset(result, 0, sizeof(*result));
+}
+
+static void terrain_report_segment(s_meshmap_entity_result *result,
+                                   s_meshmap_vec3 start, s_meshmap_vec3 end)
+{
+    s_meshmap_entity_segment *segments;
+    size_t capacity;
+    if(!result || result->path_failed ||
+       (start.x == end.x && start.y == end.y && start.z == end.z)) return;
+    if(result->segment_count == result->segment_capacity)
+    {
+        capacity = result->segment_capacity ? result->segment_capacity * 2 : 8;
+        if(capacity < result->segment_capacity || capacity > SIZE_MAX / sizeof(*segments))
+        {
+            result->path_failed = 1;
+            return;
+        }
+        segments = realloc(result->segments, capacity * sizeof(*segments));
+        if(!segments)
+        {
+            result->path_failed = 1;
+            return;
+        }
+        result->segments = segments;
+        result->segment_capacity = capacity;
+    }
+    result->segments[result->segment_count++] = (s_meshmap_entity_segment){start, end};
+}
+
+static void terrain_report_contact(s_meshmap_entity_result *result,
+                                   const s_meshmap_hit *hit, e_meshmap_axis axis,
+                                   e_meshmap_contact_kind kind)
+{
+    s_meshmap_entity_contact *contact;
+    unsigned index;
+    if(!result || !hit || !hit->map) return;
+    /* Recursive subdivisions resolve the same requested axis. Keep the final
+     * limiting contact, while X and Z contacts at a corner remain distinct. */
+    for(index = 0; index < result->contact_count; ++index)
+        if(result->contacts[index].axis == axis) break;
+    if(index == result->contact_count)
+    {
+        if(index >= 3) return;
+        ++result->contact_count;
+    }
+    contact = &result->contacts[index];
+    contact->hit = *hit;
+    contact->hit.map = NULL;
+    contact->axis = axis;
+    contact->map_axis = hit->map->config.axis;
+    contact->kind = kind;
+}
 
 static int terrain_enabled(const entity *e)
 {
@@ -97,6 +174,19 @@ static s_meshmap_bounds terrain_body(const entity *e)
         found = 1;
     }
     return result;
+}
+
+void meshmap_entity_range_snapshot(const entity *e, s_meshmap_vec3 *position,
+                                  s_meshmap_bounds *body)
+{
+    if(!e)
+    {
+        if(position) *position = (s_meshmap_vec3){0.0, 0.0, 0.0};
+        if(body) memset(body, 0, sizeof(*body));
+        return;
+    }
+    if(position) *position = terrain_position(e);
+    if(body) *body = terrain_body(e);
 }
 
 static s_meshmap_query terrain_query(const entity *e)
@@ -312,8 +402,14 @@ void meshmap_entity_adjust_base(entity *e, float legacy_base)
  */
 void meshmap_entity_land(entity *e)
 {
+    meshmap_entity_land_result(e, NULL);
+}
+
+void meshmap_entity_land_result(entity *e, s_meshmap_entity_result *result)
+{
     s_meshmap_query query;
     s_meshmap_hit hit;
+    meshmap_entity_result_reset(result);
     if(!e) return;
     terrain_clear_support(e);
     if(!terrain_enabled(e) || e->meshmap.movement_plane == MESHMAP_AXIS_Y) return;
@@ -323,7 +419,11 @@ void meshmap_entity_land(entity *e)
                        e->position.y + TERRAIN_SKIN,
                        e->position.y - TERRAIN_REST_DISTANCE, &hit) > 0 &&
        hit.walkable && (float)hit.position.y == e->base)
+    {
         terrain_set_support(e, &hit);
+        if(e->position.y == e->base)
+            terrain_report_contact(result, &hit, MESHMAP_AXIS_Y, MESHMAP_CONTACT_LANDING);
+    }
 }
 
 float meshmap_entity_check_base(entity *e, float x, float z,
@@ -348,17 +448,32 @@ float meshmap_entity_check_base(entity *e, float x, float z,
  */
 float meshmap_entity_vertical(entity *e, float destination_y)
 {
+    return meshmap_entity_vertical_result(e, destination_y, NULL);
+}
+
+float meshmap_entity_vertical_result(entity *e, float destination_y,
+                                     s_meshmap_entity_result *report)
+{
     s_meshmap_query query;
-    s_meshmap_vec3 start;
+    s_meshmap_vec3 start, feet_start, feet_end;
     s_meshmap_hit hit;
-    const double height = terrain_height(e);
-    const int descending = destination_y < e->position.y;
-    int result;
-    if(!terrain_enabled(e) || destination_y == e->position.y) return destination_y;
+    double height;
+    int result, descending;
+    float accepted_y = destination_y;
+    meshmap_entity_result_reset(report);
+    if(!e) return destination_y;
+    feet_start = terrain_position(e);
+    feet_end = feet_start;
+    feet_end.y = destination_y;
+    height = terrain_height(e);
+    descending = destination_y < e->position.y;
+    if(report) report->requested.y = destination_y - feet_start.y;
+    if(!terrain_enabled(e) || destination_y == e->position.y) goto finished;
     if(e->meshmap.movement_plane == MESHMAP_AXIS_Y)
     {
         e->velocity.y = 0.0f;
-        return e->position.y;
+        accepted_y = e->position.y;
+        goto finished;
     }
     query = terrain_query(e);
     query.flags |= MESHMAP_QUERY_ENTER_ONLY;
@@ -371,8 +486,12 @@ float meshmap_entity_vertical(entity *e, float destination_y)
     else start.y += height - TERRAIN_SKIN;
     result = meshmap_trace_axis(level->meshmaps, &query, start, MESHMAP_AXIS_Y,
                                   destination_y + (descending ? 0.0 : height), &hit);
-    if(result < 0) return e->position.y;
-    if(!result || !hit.entering) return destination_y;
+    if(result < 0)
+    {
+        accepted_y = e->position.y;
+        goto finished;
+    }
+    if(!result || !hit.entering) goto finished;
     terrain_canonical_contact_height(&hit);
     if(descending)
     {
@@ -382,10 +501,20 @@ float meshmap_entity_vertical(entity *e, float destination_y)
             terrain_set_support(e, &hit);
         }
         else e->velocity.y = 0.0f;
-        return (float)hit.position.y;
+        accepted_y = (float)hit.position.y;
+        terrain_report_contact(report, &hit, MESHMAP_AXIS_Y, MESHMAP_CONTACT_LANDING);
     }
-    e->velocity.y = 0.0f;
-    return (float)(hit.position.y - height);
+    else
+    {
+        e->velocity.y = 0.0f;
+        accepted_y = (float)(hit.position.y - height);
+        terrain_report_contact(report, &hit, MESHMAP_AXIS_Y, MESHMAP_CONTACT_CEILING);
+    }
+finished:
+    feet_end.y = accepted_y;
+    if(report) report->accepted.y = feet_end.y - feet_start.y;
+    terrain_report_segment(report, feet_start, feet_end);
+    return accepted_y;
 }
 
 /*
@@ -441,7 +570,8 @@ static double terrain_accept_support(entity *e, e_meshmap_axis axis,
  * The original point/body bank snapshot is retained through every subdivision.
  */
 static double terrain_move_axis_part(entity *e, const s_meshmap_query *snapshot,
-                                     e_meshmap_axis axis, double delta, unsigned depth)
+                                     e_meshmap_axis axis, double delta, unsigned depth,
+                                     s_meshmap_entity_result *report)
 {
     s_meshmap_vec3 start = terrain_position(e), end = start;
     s_meshmap_hit obstruction, support, route_hit;
@@ -507,7 +637,11 @@ static double terrain_move_axis_part(entity *e, const s_meshmap_query *snapshot,
                 route_blocked = terrain_body_sweep(snapshot, start, candidate, height, &route_hit);
                 if(route_blocked < 0) return 0.0;
                 if(!route_blocked)
-                    return terrain_accept_support(e, axis, candidate, delta, &support);
+                {
+                    const double accepted = terrain_accept_support(e, axis, candidate, delta, &support);
+                    terrain_report_segment(report, start, terrain_position(e));
+                    return accepted;
+                }
                 subdivide = route_hit.walkable;
 
                 if(step > 0.0 && lift <= step + TERRAIN_SKIN)
@@ -519,7 +653,13 @@ static double terrain_move_axis_part(entity *e, const s_meshmap_query *snapshot,
                     if(terrain_body_sweep(snapshot, start, raised_start, height, &route_hit) == 0 &&
                        terrain_body_sweep(snapshot, raised_start, raised_end, height, &route_hit) == 0 &&
                        terrain_body_sweep(snapshot, raised_end, candidate, height, &route_hit) == 0)
-                        return terrain_accept_support(e, axis, candidate, delta, &support);
+                    {
+                        const double accepted = terrain_accept_support(e, axis, candidate, delta, &support);
+                        terrain_report_segment(report, start, raised_start);
+                        terrain_report_segment(report, raised_start, raised_end);
+                        terrain_report_segment(report, raised_end, terrain_position(e));
+                        return accepted;
+                    }
                 }
             }
             if(lift > step + TERRAIN_SKIN || inspect_descent) subdivide = 1;
@@ -529,15 +669,17 @@ static double terrain_move_axis_part(entity *e, const s_meshmap_query *snapshot,
 
     if(subdivide && depth < 8 && fabs(delta) > 0.25)
     {
-        const double first = terrain_move_axis_part(e, snapshot, axis, delta * 0.5, depth + 1);
+        const double first = terrain_move_axis_part(e, snapshot, axis, delta * 0.5, depth + 1, report);
         if(fabs(first - delta * 0.5) > TERRAIN_SKIN) return first;
-        return first + terrain_move_axis_part(e, snapshot, axis, delta - first, depth + 1);
+        return first + terrain_move_axis_part(e, snapshot, axis, delta - first, depth + 1, report);
     }
 
     if(blocked) fraction = fmax(0.0, obstruction.fraction - TERRAIN_SKIN / fabs(delta));
     delta *= fraction;
     if(axis == MESHMAP_AXIS_X) e->position.x += (float)delta;
     else e->position.z += (float)delta;
+    if(blocked && fraction < 1.0)
+        terrain_report_contact(report, &obstruction, axis, MESHMAP_CONTACT_SIDE);
     if(grounded && had_support)
     {
         /* Walking beyond a mesh edge must release that support immediately.
@@ -557,28 +699,49 @@ static double terrain_move_axis_part(entity *e, const s_meshmap_query *snapshot,
             e->base = MESHMAP_ENTITY_VOID_BASE;
         }
     }
+    terrain_report_segment(report, start, terrain_position(e));
     return delta;
 }
 
 static double terrain_move_axis(entity *e, const s_meshmap_query *snapshot,
-                                e_meshmap_axis axis, double delta)
+                                e_meshmap_axis axis, double delta,
+                                s_meshmap_entity_result *report)
 {
-    return terrain_move_axis_part(e, snapshot, axis, delta, 0);
+    return terrain_move_axis_part(e, snapshot, axis, delta, 0, report);
 }
 
 void meshmap_entity_move(entity *e, float *move_x, float *move_z)
 {
+    meshmap_entity_move_result(e, move_x, move_z, NULL);
+}
+
+void meshmap_entity_move_result(entity *e, float *move_x, float *move_z,
+                               s_meshmap_entity_result *report)
+{
     s_meshmap_query snapshot;
+    s_meshmap_vec3 start, end;
     float original_x, original_z, requested_x, requested_z;
-    if(!move_x || !move_z || !terrain_enabled(e)) return;
+    meshmap_entity_result_reset(report);
+    if(!e || !move_x || !move_z) return;
+    start = terrain_position(e);
+    if(report) report->requested = (s_meshmap_vec3){*move_x, 0.0, *move_z};
+    if(!terrain_enabled(e))
+    {
+        end = start;
+        end.x = (float)(end.x + *move_x);
+        end.z = (float)(end.z + *move_z);
+        if(report) report->accepted = (s_meshmap_vec3){end.x - start.x, 0.0, end.z - start.z};
+        terrain_report_segment(report, start, end);
+        return;
+    }
     terrain_refresh_drop(e);
     snapshot = terrain_query(e);
     original_x = e->position.x;
     original_z = e->position.z;
     requested_x = *move_x;
     requested_z = *move_z;
-    *move_x = (float)terrain_move_axis(e, &snapshot, MESHMAP_AXIS_X, *move_x);
-    *move_z = (float)terrain_move_axis(e, &snapshot, MESHMAP_AXIS_Z, *move_z);
+    *move_x = (float)terrain_move_axis(e, &snapshot, MESHMAP_AXIS_X, *move_x, report);
+    *move_z = (float)terrain_move_axis(e, &snapshot, MESHMAP_AXIS_Z, *move_z, report);
     /* Legacy trymove compares the accepted delta to its exact request when
      * reporting blocked movement. Float coordinate rounding is not a wall:
      * retain that request when it reaches the same stored endpoint. Partial
@@ -587,6 +750,22 @@ void meshmap_entity_move(entity *e, float *move_x, float *move_z)
         ? requested_x : e->position.x - original_x;
     *move_z = e->position.z == (float)(original_z + requested_z)
         ? requested_z : e->position.z - original_z;
+    if(report)
+    {
+        unsigned from, to = 0;
+        report->accepted = (s_meshmap_vec3){e->position.x - start.x,
+            e->position.y - start.y, e->position.z - start.z};
+        /* Intermediate substeps can touch a face before the complete request
+         * succeeds. Only the axes that remain obstructed produce contacts. */
+        for(from = 0; from < report->contact_count; ++from)
+        {
+            const e_meshmap_axis axis = report->contacts[from].axis;
+            if((axis == MESHMAP_AXIS_X && *move_x == requested_x) ||
+               (axis == MESHMAP_AXIS_Z && *move_z == requested_z)) continue;
+            report->contacts[to++] = report->contacts[from];
+        }
+        report->contact_count = to;
+    }
     /* Existing engine movement applies the accepted X/Z deltas and emits its
      * normal movement events. Any permitted step/ramp Y adjustment stays. */
     e->position.x = original_x;

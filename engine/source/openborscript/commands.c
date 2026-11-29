@@ -728,6 +728,8 @@ List *createLevelCommandList(void)
     LIST_ADD(CMD_LEVEL_MESHMAP_ACTIVE, "meshmap_active");
     LIST_ADD(CMD_LEVEL_MESHMAP_AREA, "meshmap_area");
     LIST_ADD(CMD_LEVEL_MESHMAP_BANK, "meshmap_bank");
+    LIST_ADD(CMD_LEVEL_MESHMAP_BANK_SCRIPT_ENTER, "meshmap_bank_script_enter");
+    LIST_ADD(CMD_LEVEL_MESHMAP_BANK_SCRIPT_EXIT, "meshmap_bank_script_exit");
     LIST_ADD(CMD_LEVEL_MESHMAP_BOUNDS, "meshmap_bounds");
     LIST_ADD(CMD_LEVEL_MESHMAP_CONFIG, "meshmap_config");
     LIST_ADD(CMD_LEVEL_MESHMAP_DEPTH, "meshmap_depth");
@@ -737,6 +739,9 @@ List *createLevelCommandList(void)
     LIST_ADD(CMD_LEVEL_MESHMAP_MASK, "meshmap_mask");
     LIST_ADD(CMD_LEVEL_MESHMAP_POSITION, "meshmap_position");
     LIST_ADD(CMD_LEVEL_MESHMAP_ROOM, "meshmap_room");
+    LIST_ADD(CMD_LEVEL_MESHMAP_SCRIPT_BLOCK, "meshmap_script_block");
+    LIST_ADD(CMD_LEVEL_MESHMAP_SCRIPT_ENTER, "meshmap_script_enter");
+    LIST_ADD(CMD_LEVEL_MESHMAP_SCRIPT_EXIT, "meshmap_script_exit");
     LIST_ADD(CMD_LEVEL_MESHMAP_SECTOR, "meshmap_sector");
     LIST_ADD(CMD_LEVEL_MESHMAP_SIDE, "meshmap_side");
     LIST_ADD(CMD_LEVEL_MESHMAP_SLOPE_LIMIT, "meshmap_slope_limit");

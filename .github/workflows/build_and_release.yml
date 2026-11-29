@@ -72,6 +72,9 @@ jobs:
         LIBGL_ALWAYS_SOFTWARE: '1'
         OPENBOR_REQUIRE_GPU_TESTS: '1'
       run: |
+        bash tests/run_entity_pool_tests.sh
+        bash tests/run_meshmap_event_tests.sh
+        bash tests/run_meshmap_event_runtime_tests.sh
         bash tests/run_meshmap_tests.sh
         bash tests/run_meshmap_image_tests.sh
         bash tests/run_meshmap_entity_tests.sh

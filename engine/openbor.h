@@ -19,6 +19,7 @@
 /////////////////////////////////////////////////////////////////////////////
 
 #include    <stdint.h>
+#include    "source/gamelib/entity_pool.h"
 #include    "source/gamelib/meshmap.h"
 #include    "source/gamelib/meshmap_entity.h"
 
@@ -3976,6 +3977,7 @@ typedef struct entity
 	uint64_t			    per2;								// Used to store at what health value the entity flashes more rapidly ~~
 	uint64_t			    numwaypoints;						// Count of waypoints in use. ~~
     uint64_t                unique_id;                          // Process-lifetime identifier assigned on spawn. ~~
+    uint64_t                pool_id;                            // Stable allocation slot, independent of ent_list order. ~~
     uint64_t			    walkmode;							// Force a specfic alternate walk. ~~
 
 	// Signed integers

@@ -35,6 +35,7 @@ VERSION_HEADER
     test_flags+=("-I$test_build_dir/include")
 fi
 "$test_compiler" "${test_flags[@]}" tests/test_meshmap_entity.c \
-    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_entity.c \
+    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_events.c \
+    engine/source/gamelib/meshmap_entity.c \
     -lm -o "$test_build_dir/test_meshmap_entity"
 "$test_build_dir/test_meshmap_entity"

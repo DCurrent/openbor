@@ -15,5 +15,5 @@ if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     test_flags+=("${test_extra_flags[@]}")
 fi
 "$test_compiler" "${test_flags[@]}" tests/test_meshmap.c \
-    engine/source/gamelib/meshmap.c -lm -o "$test_build_dir/test_meshmap"
+    engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_events.c -lm -o "$test_build_dir/test_meshmap"
 "$test_build_dir/test_meshmap"
