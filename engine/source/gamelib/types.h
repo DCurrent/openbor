@@ -54,6 +54,21 @@ static inline int pixel_format_supported(int format)
     return pixel_format_indexed(format) || format == PIXEL_32;
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Classify native sprite opacity while decoding its source image. This is
+ * asset metadata, not another scene format: RGB32 screens and opaque artwork
+ * continue to ignore their high pixel byte. Binary/partial artwork stores
+ * straight RGB with an 8-bit opacity sample in that byte.
+ */
+typedef enum
+{
+    SPRITE_ALPHA_OPAQUE = 0,
+    SPRITE_ALPHA_BINARY = 1,
+    SPRITE_ALPHA_PARTIAL = 2
+} e_sprite_alpha;
+
 
 #define BLEND_SCREEN     0
 #define BLEND_MULTIPLY   1
@@ -184,6 +199,7 @@ typedef struct
     int clipped_y_offset;
     int clipped_width;
     int clipped_height;
+    e_sprite_alpha source_alpha;
     unsigned char *palette;
     unsigned char data[ANYNUMBER];
 } s_bitmap;
@@ -205,12 +221,14 @@ typedef struct spritestruct
     int	width;
     int	height;
     int pixelformat;
+    e_sprite_alpha source_alpha;
     struct spritestruct *mask;
     int mask_owned;
     s_depthmap *depth;
     unsigned char *palette;
     /* Damon V. Caskey, 2026-11-29: indexed sources use row-offset byte RLE;
-     * PIXEL_32 sources store width * height packed RGB words, without alpha. */
+     * PIXEL_32 sources store width * height packed RGB words. source_alpha
+     * explicitly marks whether the high byte supplies native PNG opacity. */
     int data[ANYNUMBER];
 } s_sprite;
 

@@ -2,7 +2,7 @@
 
 Author: Damon V. Caskey
 
-Date: 2026-11-20
+Date: 2026-11-29
 
 ## One filter per draw
 
@@ -115,6 +115,12 @@ Filtering does not expand the image's geometric coverage into an antialiased
 silhouette; source transparency inside the covered image can still produce
 fractional coverage.
 
+RGB sprites with native PNG transparency retain their original canvas for
+geometry and sampling after transparent borders are trimmed. Filter taps in
+the removed area contribute zero coverage. The visible edge therefore samples
+the same transparent neighbors as the untrimmed image, including during
+rotation, affine drawing, curves and texture scrolling.
+
 [Curve draws](curve-transforms.md) interpolate continuous source coordinates
 with perspective correction. Their pixel-space texture scroll is applied
 independently of the shape. `DC_CURVE_WRAP_CLIP` discards mapped positions
@@ -128,10 +134,12 @@ this master resample selection, including its fixed-support reduction limits.
 Each contributing texel is resolved before colors are combined:
 
 1. Fetch the exact source texel or palette index.
-2. Apply requested zero-key transparency. Sprite index zero remains a hole.
+2. Resolve native PNG alpha and requested zero-key transparency. Indexed sprite
+   index zero remains a hole.
 3. Resolve indexed color through its current palette/remap.
 4. Test Chroma against that exact resolved color.
-5. Include mask opacity, when present, in the contributing coverage.
+5. Include mask opacity, when present, alongside native alpha in the contributing
+   coverage.
 6. Accumulate coverage-weighted color and coverage with the selected kernel.
 7. Reconstruct RGB, clamp and round it to byte operands, then apply the
    existing fill, tint, blend and channel-opacity rules.
@@ -145,6 +153,15 @@ supersedes tint/blend/channel-opacity choices. Its existing 255-complement,
 256-divisor equation remains in effect. Fully transparent filtered samples
 leave the destination untouched, including fully zero masks; nearest retains
 its existing arithmetic exactly.
+
+Native PNG alpha is applied once to the completed material result. When an
+indexed opacity mask is also present, filtering retains its legacy opacity
+calculation separately from the file's alpha coverage. Fully hidden source
+texels contribute neither color nor mask coverage. Opaque PNG pixels preserve
+the ordinary material result; partially covered pixels compose with the
+destination after that result is calculated. These same coverage values
+determine whether a depth draw writes depth, tests depth without writing, or
+leaves the destination untouched.
 
 RGB32 screen storage still has no persistent alpha channel. Filtered partial
 coverage is composed into the current destination. Reusing that finished
@@ -169,10 +186,10 @@ screen/fullscreen contracts, capture, and platform availability.
 ## Availability and limits
 
 The shared desktop OpenGL and Android GLES3 scene renderer implements these
-formulas for RGB32 destinations, indexed sprites, indexed source screens and
-RGB32 source screens. GPU-produced screens are sampled directly without CPU
-readback. Reconstruction, including nearest sampling, executes on the GPU;
-production code contains no CPU scene renderer or scene resampler.
+formulas for RGB32 destinations, indexed and RGB/RGBA sprites, indexed source
+screens and RGB32 source screens. GPU-produced screens are sampled directly
+without CPU readback. Reconstruction, including nearest sampling, executes on
+the GPU; production code contains no CPU scene renderer or scene resampler.
 
 Image draws that cannot execute natively are logged and skipped for every
 selector. Filtered draws do not silently become nearest or retry on the CPU.

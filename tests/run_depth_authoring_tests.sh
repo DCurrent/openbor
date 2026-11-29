@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Damon V. Caskey - 2026-11-28
-# 2026-11-29 - Include RGB sprite loading and mixed-frame palette ownership.
+# 2026-11-29 - Decode native PNG alpha through actual frame/cache/script loaders.
 # Compile production creator APIs without starting the game or opening GL.
 set -euo pipefail
 test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -94,12 +94,14 @@ pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_depth_authoring.c \
-    engine/openborscript.c engine/source/gamelib/bitmap.c \
-    engine/source/gamelib/sprite.c engine/source/gamelib/screen.c \
+    engine/openborscript.c engine/source/gamelib/bitmap.c engine/source/gamelib/loadimg.c \
+    engine/source/gamelib/sprite.c engine/source/gamelib/screen.c engine/source/gamelib/font.c \
     engine/source/gamelib/depthmap.c engine/source/scriptlib/ScriptVariant.c \
     engine/source/scriptlib/ScriptVariantInteger.c engine/source/scriptlib/List.c \
     engine/source/utils.c -Wl,--gc-sections -Wl,--wrap=checkAlloc \
-    -Wl,--wrap=freebitmap \
+    -Wl,--wrap=allocbitmap -Wl,--wrap=freebitmap \
+    -Wl,--wrap=loadbitmap -Wl,--wrap=loadspritebitmap \
+    -Wl,--wrap=loadscreen -Wl,--wrap=loadimagepalette \
     "${test_png_libs[@]}" "${test_link_flags[@]}" \
     -o "$test_build_dir/test_depth_authoring"
 test_log="$test_build_dir/test_depth_authoring.log"

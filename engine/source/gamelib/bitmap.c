@@ -59,6 +59,7 @@ s_bitmap *allocbitmap(int width, int height, int format)
         b->width = width;
         b->height = height;
         b->pixelformat = format;
+        b->source_alpha = SPRITE_ALPHA_OPAQUE;
         b->magic = bitmap_magic;
         b->clipped_x_offset = 0;
         b->clipped_y_offset = 0;
@@ -161,8 +162,8 @@ void flipbitmap(s_bitmap *bitmap)
     /*
      * Damon V. Caskey
      * 2026-11-29
-     * Packed RGB artwork reverses whole pixel words. Indexed artwork keeps
-     * its original byte representation and palette identities.
+     * Packed RGB artwork reverses whole pixel words, including native PNG
+     * opacity. Indexed artwork keeps its byte representation and palette.
      */
     if(bitmap->pixelformat == PIXEL_32)
     {
@@ -215,10 +216,11 @@ void clipbitmap(s_bitmap *bitmap, int *clip_left, int *clip_right, int *clip_top
     /*
      * Damon V. Caskey
      * 2026-11-29
-     * RGB artwork has no implicit transparent color. Preserve its complete
-     * source rectangle, including black borders, so origins, masks and depth
-     * companions remain in the authored canvas. Drawmethod chroma is applied
-     * later by the renderer and must not remove asset pixels during loading.
+     * Native PNG opacity alone decides truecolor trim: every nonzero alpha
+     * sample remains, regardless of RGB, including soft edges and black.
+     * Opaque RGB retains its full rectangle. Keep the original canvas and
+     * record only the cropped view so origins, masks and depth stay aligned.
+     * Drawmethod chroma is applied later and never removes asset pixels here.
      */
     if(bitmap->pixelformat == PIXEL_32)
     {
@@ -229,6 +231,39 @@ void clipbitmap(s_bitmap *bitmap, int *clip_left, int *clip_right, int *clip_top
         if(clip_right) *clip_right = 0;
         if(clip_top) *clip_top = 0;
         if(clip_bottom) *clip_bottom = 0;
+        if(bitmap->source_alpha != SPRITE_ALPHA_OPAQUE)
+        {
+            const uint32_t *pixels = (const uint32_t *)((const unsigned char *)bitmap +
+                                                       offsetof(s_bitmap, data));
+            int left = xsize, top = ysize, right = -1, bottom = -1;
+            for(y = 0; y < ysize; ++y)
+            {
+                size_t row = (size_t)y * (size_t)xsize;
+                for(x = 0; x < xsize; ++x)
+                {
+                    if(pixels[row + x] >> 24)
+                    {
+                        if(x < left) left = x;
+                        if(x > right) right = x;
+                        if(y < top) top = y;
+                        if(y > bottom) bottom = y;
+                    }
+                }
+            }
+            if(right < 0)
+            {
+                bitmap->clipped_width = bitmap->clipped_height = 0;
+                return;
+            }
+            bitmap->clipped_x_offset = left;
+            bitmap->clipped_y_offset = top;
+            bitmap->clipped_width = right - left + 1;
+            bitmap->clipped_height = bottom - top + 1;
+            if(clip_left) *clip_left = left;
+            if(clip_right) *clip_right = xsize - right - 1;
+            if(clip_top) *clip_top = top;
+            if(clip_bottom) *clip_bottom = ysize - bottom - 1;
+        }
         return;
     }
 

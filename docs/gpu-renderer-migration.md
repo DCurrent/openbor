@@ -43,10 +43,10 @@ layout or each platform's default appearance. See [Video controls](video-control
 
 `PIXEL_32` is the scene target format. Indexed artwork remains supported as
 `PIXEL_8` or `PIXEL_x8` image storage; indexed sprites use GPU index textures
-and a separate palette texture. RGB24 PNG sprites retain their source colors
-in `PIXEL_32` storage and use direct color textures. Indexed asset processing
-is distinct from a scene color mode. Main scenes, launcher screens, and
-script-created screens use RGB32.
+and a separate palette texture. RGB and RGBA PNG sprites retain their source
+colors and authored transparency in `PIXEL_32` storage and use direct color
+textures. Indexed asset processing is distinct from a scene color mode.
+Main scenes, launcher screens, and script-created screens use RGB32.
 
 Desktop and Android video initialization reject non-RGB32 scene requests
 before changing live video state. Shared engine headers also enforce 64-bit
@@ -67,10 +67,10 @@ formats.
 | --- | --- |
 | RGB32 screens and scene composition | GPU textures and framebuffer objects |
 | Indexed sprites, source palettes and remaps | Cached index textures, bounded resident palette atlas, and draw-time palette lookup |
-| RGB24 PNG sprites | Exact source RGB in cached direct color textures; shared transforms, materials, masks and depth companions |
+| RGB/RGBA PNG sprites | Exact source RGB and native file transparency in cached direct color textures; automatic transparent-border trimming, shared transforms, materials, masks and depth companions |
 | Alpha-mask sprites | Separate indexed opacity texture, existing precedence and opacity equation |
 | Existing scale, flip and rotation transforms | GPU pixel sampling with existing transform parameters |
-| Drawmethod resampling | Nearest default; opt-in bilinear/movie, three named cubics and Lanczos 2/3 on the GPU, with per-texel palette/key/mask coverage |
+| Drawmethod resampling | Nearest default; opt-in bilinear/movie, three named cubics and Lanczos 2/3 on the GPU, with per-texel palette/key/mask/PNG-alpha coverage |
 | Legacy shear | One bounded quad and exact shader row sampling; existing native row geometry retained when shader setup is unavailable |
 | Sine-water displacement | One bounded quad with shader phase/displacement for supported parameters; at most one horizontal pixel of accepted approximation |
 | Plane effects | One quad sampling a compact cached row map; exact CPU scale/source-row recurrence prepared once per map |
@@ -552,42 +552,64 @@ the shader rejects those pixels before texture sampling. Hardware frame-time
 measurements determine the resulting balance between less CPU work and more
 fragment coverage.
 
-## RGB24 sprite assets
+## RGB and RGBA sprite assets
 
-Sprite artwork accepts RGB PNG files with eight bits per color channel, as well
-as existing indexed images. Use the ordinary sprite filename in animation
+Sprite artwork accepts RGB and RGBA PNG files with eight bits per channel, as
+well as existing indexed images. Use the ordinary sprite filename in animation
 frames, icons, player arrows, hole sprites, sprite layers, or script
 `loadsprite()` calls. The loader selects the source representation automatically.
 Fonts continue to use indexed artwork.
 
-RGB PNG images retain their full source color values in `PIXEL_32` storage.
+RGB/RGBA PNG images retain their full source color values in `PIXEL_32` storage.
 Indexed sprites retain their indices and palette behavior. Models can mix both
 types of frame: model palettes and palette remaps apply to indexed frames,
 while RGB frames use their stored colors. Fill, tint, blending, chroma,
 Substitute, transforms and resampling use the shared native drawing path.
-Replica shadows retain the source's chroma and requested zero-key coverage
-while using their own shadow color and blending.
 
-Every RGB source pixel is initially opaque, including black. Explicitly
-requested background/zero-key transparency still keys RGB black in sprite
-layers. Use drawmethod chroma keys to remove selected source colors, or an
-indexed opacity-mask companion for partial transparency. Embedded PNG
-transparency is not imported: RGB `tRNS` metadata is ignored, and RGBA PNG files
-are not accepted as sprites.
-The high byte of `PIXEL_32` remains unused. Existing indexed mask arithmetic
-and precedence are preserved.
+File transparency works automatically, without drawmethod setup:
 
-Opacity and depth companions use the original image canvas. Sprite origins,
-offsets and depth-map alignment retain their ordinary authoring behavior.
-Depth companions remain grayscale16 PNG files. Font images, opacity masks and
-palette-remap images continue through their indexed loading paths.
+| Source artwork | Transparency |
+| --- | --- |
+| RGB PNG without transparency metadata | Every source pixel is opaque, including black. |
+| RGB PNG with `tRNS` | The file's designated RGB color is transparent; other colors are opaque. |
+| RGBA PNG | Each pixel's alpha controls its opacity. Zero is transparent, 255 is opaque, and values between them preserve partial coverage. |
+| Indexed PNG | Existing index-zero transparency and indexed opacity-mask behavior remain unchanged. |
+
+The loader trims fully transparent outer rows and columns from truecolor sprites
+with native file transparency. Any nonzero alpha, including 1, keeps its pixel
+inside the retained rectangle. Fully transparent artwork becomes a valid empty
+sprite. RGB artwork without transparency retains its full canvas.
+
+Trimming retains the original canvas dimensions, crop offsets and authored
+pivot. Opacity and depth companions must match that original canvas, even when
+the visible sprite is smaller. The opacity mask follows the artwork's crop;
+depth remains aligned to the original coordinates. Filtered and transformed
+draws treat trimmed-away pixels as transparent, so the crop does not stretch
+edge colors or change the sprite's shape. Depth companions remain grayscale16
+PNG files.
+
+Native alpha controls coverage of the existing fill, tint and blend results.
+Zero alpha leaves the destination untouched; full alpha preserves the material
+result exactly. Optional indexed opacity masks retain their existing precedence
+and arithmetic, with native alpha applied once to their result. Chroma and
+explicitly requested background/zero-key transparency can remove additional
+source colors. Replica shadows and reflections retain file transparency while
+using their own color and blending.
+
+Sprite metadata identifies whether the packed high byte carries native alpha.
+Ordinary RGB artwork and RGB32 screens continue to ignore that byte. Script
+pixel queries still return packed RGB colors. Drawing transparent artwork onto
+a screen composites it into that screen's RGB; it does not give the screen a
+persistent alpha channel. Font images, opacity masks and palette-remap images
+continue through their indexed loading paths.
 
 ## Sprite residency
 
 Indexed sprites retain their compact RLE-encoded CPU source. On the first
 supported native draw, the renderer decodes that source into a temporary index
 buffer, uploads an indexed GPU texture, and frees the temporary buffer. RGB
-sprites retain packed RGB32 pixels and upload a direct color texture. Later
+sprites retain packed RGB32 pixels, including native alpha when present, and
+upload a direct color texture containing the retained rectangle. Later
 draws reuse the resident texture across frames. Separate resident palettes
 preserve indexed color swaps, and opacity masks use their own cached index
 textures.

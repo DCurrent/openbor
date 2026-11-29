@@ -6222,10 +6222,12 @@ s_sprite *loadsprite2(char *filename, int *width, int *height)
 /*
  * Damon V. Caskey
  * 2026-11-29
- * Load indexed or RGB artwork and both optional companions as one atomic
- * resource. RGB pixels retain their original color, including opaque black.
- * Opacity remains an indexed companion; embedded PNG alpha is not imported.
- * Opacity follows the artwork crop; numerical depth keeps the original canvas.
+ * Load indexed or truecolor artwork and both optional companions as one
+ * resource. The PNG loader retains native RGB transparency and RGBA opacity;
+ * clipping removes only fully transparent artwork borders and records the
+ * original canvas. The frame origin compensates for that crop so authored
+ * positions stay fixed. An optional indexed opacity companion receives the
+ * same crop, while numerical depth keeps its original canvas coordinates.
  */
 s_sprite *loadsprite_with_companions(const char *filename, const char *alpha_filename,
                                      const char *depth_filename, int bitmap_format,
@@ -6241,7 +6243,7 @@ s_sprite *loadsprite_with_companions(const char *filename, const char *alpha_fil
     artwork = loadspritebitmap((char *)filename, packfile, bitmap_format);
     if(!artwork || !pixel_format_supported(artwork->pixelformat))
     {
-        if(error && error_capacity) { snprintf(error, error_capacity, "Unable to load sprite artwork '%s': expected an indexed or 24-bit RGB PNG.", filename); }
+        if(error && error_capacity) { snprintf(error, error_capacity, "Unable to load sprite artwork '%s': expected an indexed PNG or an RGB/RGBA PNG with 8-bit channels.", filename); }
         goto failed;
     }
     if(alpha_filename)

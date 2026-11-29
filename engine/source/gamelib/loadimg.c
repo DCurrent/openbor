@@ -1025,10 +1025,11 @@ static void sprite_bitmap_png_release(sprite_bitmap_png_reader *reader)
  * 2026-11-29
  * Select a sprite's storage from its PNG color type. Indexed/grayscale
  * sources retain the established loader and requested palette ownership.
- * RGB24 sources become exact engine RGB32 words with their full authored
- * width. No palette quantization, gamma correction, alpha expansion or
- * transparent-color substitution is performed here. PNG tRNS metadata is
- * therefore ignored; drawmethod chroma and companion masks control coverage.
+ * RGB/RGBA sources retain exact RGB colors and their full authored canvas.
+ * RGB tRNS expands to binary opacity; RGBA supplies its own alpha samples.
+ * Store straight RGB with that opacity in the high byte and classify the
+ * full source before trimming. Opaque RGB keeps its unused zero high byte.
+ * Neither palette quantization nor gamma correction changes authored values.
  * Fonts, palette reads and opacity-mask callers keep using loadbitmap().
  */
 s_bitmap *loadspritebitmap(char *filename, char *packfile, int indexed_format)
@@ -1076,17 +1077,17 @@ s_bitmap *loadspritebitmap(char *filename, char *packfile, int indexed_format)
     png_read_info(reader->png, reader->info);
     {
         png_uint_32 width, height;
-        int depth, color, interlace;
+        int depth, color, interlace, has_alpha;
         size_t row, count, index;
         unsigned char *pixels;
 
         png_get_IHDR(reader->png, reader->info, &width, &height, &depth,
                      &color, &interlace, NULL, NULL);
-        if(depth != 8 || (color != PNG_COLOR_TYPE_RGB &&
+        if(depth != 8 || (color != PNG_COLOR_TYPE_RGB && color != PNG_COLOR_TYPE_RGBA &&
                          color != PNG_COLOR_TYPE_PALETTE && color != PNG_COLOR_TYPE_GRAY))
-            png_error(reader->png, "Use indexed or RGB24 PNG artwork; embedded alpha is unsupported");
+            png_error(reader->png, "Use indexed, RGB24 or RGBA32 PNG artwork with 8-bit channels");
 
-        if(color != PNG_COLOR_TYPE_RGB)
+        if(color != PNG_COLOR_TYPE_RGB && color != PNG_COLOR_TYPE_RGBA)
         {
             /* Closing the probe before the legacy loader opens the image
              * keeps one owner per pack handle and leaves its byte RLE input
@@ -1101,10 +1102,14 @@ s_bitmap *loadspritebitmap(char *filename, char *packfile, int indexed_format)
         if((size_t)height > SIZE_MAX / sizeof(*reader->rows))
             png_error(reader->png, "PNG row directory is too large");
 
-        /* Request four explicit bytes per source pixel, then pack with
-         * colour32() after decoding so endian/channel layout follows the
-         * engine on every target. The added byte carries no source alpha. */
-        png_set_filler(reader->png, 0, PNG_FILLER_AFTER);
+        /* Normalize truecolor transparency to RGBA before allocating rows.
+         * Keep indexed tRNS on the established index-zero path above. Plain
+         * RGB gets padding only, so its unused byte never implies opacity. */
+        has_alpha = color == PNG_COLOR_TYPE_RGBA ||
+                    png_get_valid(reader->png, reader->info, PNG_INFO_tRNS);
+        if(png_get_valid(reader->png, reader->info, PNG_INFO_tRNS))
+            png_set_tRNS_to_alpha(reader->png);
+        if(!has_alpha) png_set_filler(reader->png, 0, PNG_FILLER_AFTER);
         png_set_interlace_handling(reader->png);
         png_read_update_info(reader->png, reader->info);
         if(png_get_rowbytes(reader->png, reader->info) != (size_t)width * sizeof(uint32_t))
@@ -1124,6 +1129,15 @@ s_bitmap *loadspritebitmap(char *filename, char *packfile, int indexed_format)
         {
             unsigned char *pixel = pixels + index * sizeof(uint32_t);
             uint32_t packed = colour32(pixel[0], pixel[1], pixel[2]);
+            if(has_alpha)
+            {
+                unsigned opacity = pixel[3];
+                packed |= (uint32_t)opacity << 24;
+                if(opacity > 0 && opacity < 255)
+                    reader->bitmap->source_alpha = SPRITE_ALPHA_PARTIAL;
+                else if(!opacity && reader->bitmap->source_alpha == SPRITE_ALPHA_OPAQUE)
+                    reader->bitmap->source_alpha = SPRITE_ALPHA_BINARY;
+            }
             memcpy(pixel, &packed, sizeof(packed));
         }
     }

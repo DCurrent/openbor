@@ -1,9 +1,10 @@
 /*
  * Damon V. Caskey
  * 2026-11-29
- * Verify packed RGB sprites through production encoding, public drawing and
- * real desktop/GLES shaders. Exact pixel oracles cover source color/coverage;
- * equivalent RGB screens check that existing filtered materials are shared.
+ * Verify native RGB/RGBA sprites through production trimming, encoding,
+ * public drawing and desktop/GLES shaders. Independent integer oracles cover
+ * opacity and material arithmetic. Full-canvas/cropped pairs check that stored
+ * transparent margins never change geometry, filtering or depth alignment.
  */
 #include <assert.h>
 #include <stddef.h>
@@ -16,6 +17,7 @@
 #include "gpu_renderer.h"
 #include "gpu_test_context.h"
 #include "sprite.h"
+#include "bitmap.h"
 #include "depthmap.h"
 #include "drawmethod_color.h"
 
@@ -62,6 +64,34 @@ static s_sprite *rgb_sprite(int width, int height, int format, const void *pixel
     sprite = calloc(1, size);
     assert(sprite && encodesprite(centerx, centery, bitmap, sprite) == size);
     free(bitmap);
+    return sprite;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Supply an authored pivot to both representations of one source canvas.
+ * Production clipping decides the retained rectangle; production encoding
+ * receives the corresponding local pivot. The untrimmed twin preserves every
+ * invisible texel and serves as the independent geometric reference.
+ */
+static s_sprite *rgba_sprite(int width, int height, const unsigned *pixels,
+                             e_sprite_alpha alpha, int trim, int centerx, int centery)
+{
+    s_bitmap *bitmap = allocbitmap(width, height, PIXEL_32);
+    s_sprite *sprite;
+    unsigned size;
+    int left = 0, top = 0;
+    assert(bitmap);
+    bitmap->source_alpha = alpha;
+    memcpy(bitmap->data, pixels, (size_t)width * height * sizeof(*pixels));
+    if(trim) clipbitmap(bitmap, &left, NULL, &top, NULL);
+    size = fakey_encodesprite(bitmap);
+    assert(size);
+    sprite = calloc(1, size);
+    assert(sprite && encodesprite(centerx - left, centery - top, bitmap, sprite) == size);
+    assert(sprite->source_alpha == alpha);
+    freebitmap(bitmap);
     return sprite;
 }
 
@@ -200,6 +230,35 @@ static unsigned rgb_average(unsigned left, unsigned right)
     unsigned result = 0, shift;
     for(shift = 0; shift < 24; shift += 8)
         result |= (((left >> shift & 255) + (right >> shift & 255)) / 2) << shift;
+    return result;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * File alpha is ordinary source-over coverage with exact endpoints. Round the
+ * complete rational channel result to its nearest output byte. Legacy masks
+ * retain their separate 255-complement/256-divisor equation, even when PNG
+ * alpha subsequently covers that material result. No renderer helper is used
+ * to derive these expectations.
+ */
+static unsigned rgba_over(unsigned source, unsigned destination, unsigned alpha)
+{
+    unsigned result = 0, shift;
+    for(shift = 0; shift < 24; shift += 8)
+        result |= ((((source >> shift & 255) * alpha +
+                      (destination >> shift & 255) * (255 - alpha) + 127) / 255) << shift);
+    return result;
+}
+
+static unsigned rgba_mask_material(unsigned source, unsigned destination,
+                                    unsigned numerator, unsigned denominator)
+{
+    unsigned result = 0, shift;
+    for(shift = 0; shift < 24; shift += 8)
+        result |= ((((source >> shift & 255) * numerator +
+                      (destination >> shift & 255) * (255 * denominator - numerator)) /
+                     (256 * denominator)) << shift);
     return result;
 }
 
@@ -408,6 +467,386 @@ static void rgb_test_depth(void)
     rgb_release_screen(target);
 }
 
+static const unsigned rgba_samples[] = {
+    0x00ff00ff, 0x010000ff, 0x7f00ff00, 0x80123456, 0xfea0c0e0, 0xff000000
+};
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Native opacity gates the completed material operation. Alpha one must
+ * survive; alpha zero must neither draw nor activate Substitute. Full opacity
+ * retains existing fill/tint/blend/channel results exactly, while intermediate
+ * values composite once against the original destination.
+ */
+static void rgba_test_materials(void)
+{
+    s_sprite *sprite = rgba_sprite(6, 1, rgba_samples, SPRITE_ALPHA_PARTIAL, 0, 0, 0);
+    unsigned expected[6];
+    int test, i;
+    for(test = 0; test < 8; ++test)
+    {
+        s_drawmethod method = plainmethod;
+        s_screen *target = rgb_screen(6, 1, RGB_BACKGROUND);
+        if(test == 1) method.fillcolor = 0x90b0d0;
+        if(test == 2 || test == 4) { method.tintmode = 6; method.tintcolor = 0x406080; }
+        if(test == 3 || test == 4 || test == 5) method.alpha = 6;
+        if(test == 5) method.channelr = method.channelg = method.channelb = 128;
+        if(test == 6) assert(drawmethod_set_chroma(&method, 0, rgba_samples[3] & 0xffffff));
+        for(i = 0; i < 6; ++i)
+        {
+            unsigned material = rgba_samples[i] & 0xffffff, alpha = rgba_samples[i] >> 24;
+            if(test == 1) material = method.fillcolor;
+            if(test == 2 || test == 4) material = rgb_average(material, method.tintcolor);
+            if(test == 3 || test == 4) material = rgb_average(material, RGB_BACKGROUND);
+            if(test == 5) material = rgba_mask_material(material, RGB_BACKGROUND, 128, 1);
+            expected[i] = test == 6 && i == 3 ? RGB_BACKGROUND
+                                             : rgba_over(material, RGB_BACKGROUND, alpha);
+        }
+        if(test == 7)
+        {
+            assert(drawmethod_set_substitute(&method, 0, RGB_BACKGROUND, 0xff00ff));
+            assert(drawmethod_set_substitute(&method, 1, expected[3], 0x89abcd));
+            expected[3] = 0x89abcd;
+        }
+        assert(gpu_draw_sprite(target, sprite, 0, 0, &method));
+        rgb_verify(target, expected, "native alpha endpoints and completed material coverage");
+        rgb_release_screen(target);
+    }
+    {
+        s_drawmethod source = plainmethod, shadow = plainmethod;
+        s_screen *target = rgb_screen(6, 1, RGB_BACKGROUND);
+        assert(drawmethod_set_chroma(&source, 0, rgba_samples[2] & 0xffffff));
+        drawmethod_copy_coverage(&shadow, &source);
+        shadow.fillcolor = 0x204060;
+        shadow.alpha = 6;
+        for(i = 0; i < 6; ++i)
+            expected[i] = i == 2 ? RGB_BACKGROUND
+                         : rgba_over(rgb_average(shadow.fillcolor, RGB_BACKGROUND),
+                                      RGB_BACKGROUND, rgba_samples[i] >> 24);
+        assert(gpu_draw_sprite(target, sprite, 0, 0, &shadow));
+        rgb_verify(target, expected, "replica shadow preserves intrinsic and material coverage");
+        rgb_release_screen(target);
+    }
+    freesprite(sprite);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Separate binary source transparency requires no destination snapshot. Its
+ * opaque black is still visible, and its fully hidden texels remain holes.
+ * Unmarked RGB/screens keep ignoring their high byte, regardless of a previous
+ * draw's alpha uniforms. Empty trimmed artwork performs no native draw.
+ */
+static void rgba_test_metadata_isolation(void)
+{
+    const unsigned pixels[] = {0x00abcdef, 0xff000000, 0xff123456, 0x00ff00ff};
+    const unsigned expected[] = {RGB_BACKGROUND, 0, 0x123456, RGB_BACKGROUND};
+    const unsigned invisible[] = {0x00ff00ff, 0x00112233};
+    s_sprite *binary = rgba_sprite(4, 1, pixels, SPRITE_ALPHA_BINARY, 1, 0, 0);
+    s_sprite *ordinary = rgba_sprite(4, 1, pixels, SPRITE_ALPHA_OPAQUE, 0, 0, 0);
+    s_sprite *empty = rgba_sprite(2, 1, invisible, SPRITE_ALPHA_BINARY, 1, 0, 0);
+    s_screen *source = rgb_screen(4, 1, 0);
+    s_screen *target = rgb_screen(4, 1, RGB_BACKGROUND);
+    unsigned long copies = gpu_gl_get_stats()->destination_copies, draws;
+    memcpy(source->data, pixels, sizeof(pixels));
+    assert(binary->width == 2 && binary->offsetx == 1 && !empty->width && !empty->height);
+    assert(gpu_draw_sprite(target, binary, 0, 0, NULL));
+    assert(gpu_gl_get_stats()->destination_copies == copies);
+    rgb_verify(target, expected, "binary alpha and opaque black");
+    assert(gpu_draw_sprite(target, ordinary, 0, 0, NULL));
+    rgb_verify(target, pixels, "ordinary RGB ignores prior native alpha state");
+    assert(gpu_draw_sprite(target, binary, 0, 0, NULL));
+    assert(gpu_draw_screen(target, source, 0, 0, NULL));
+    rgb_verify(target, pixels, "RGB screen high byte stays unused after alpha sprite");
+    draws = gpu_gl_get_stats()->draws;
+    assert(gpu_draw_sprite(target, empty, 0, 0, NULL));
+    assert(gpu_gl_get_stats()->draws == draws);
+    rgb_verify(target, pixels, "fully transparent trimmed sprite leaves destination intact");
+    freesprite(binary); freesprite(ordinary); freesprite(empty);
+    rgb_release_screen(source); rgb_release_screen(target);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Cross the complete source-alpha endpoint set with zero, half and full legacy
+ * mask values. Mask material precedence and arithmetic remain unchanged; PNG
+ * alpha covers that material result once. The bilinear oracle uses exact
+ * quarter weights and hidden blue RGB to expose color leakage or double alpha.
+ */
+static void rgba_test_masks(void)
+{
+    unsigned pixels[18], expected[18];
+    unsigned char opacity[18];
+    s_sprite *sprite, *mask;
+    s_screen *target;
+    s_drawmethod method = plainmethod;
+    int i;
+    for(i = 0; i < 18; ++i)
+    {
+        unsigned mask_value = i / 6 == 0 ? 0 : i / 6 == 1 ? 128 : 255;
+        pixels[i] = rgba_samples[i % 6];
+        opacity[i] = (unsigned char)mask_value;
+        expected[i] = rgba_over(rgba_mask_material(pixels[i] & 0xffffff, RGB_BACKGROUND,
+                                                   mask_value, 1),
+                                 RGB_BACKGROUND, pixels[i] >> 24);
+    }
+    sprite = rgba_sprite(18, 1, pixels, SPRITE_ALPHA_PARTIAL, 0, 0, 0);
+    mask = rgb_sprite(18, 1, PIXEL_8, opacity, 0, 0);
+    sprite->mask = mask;
+    method.tintmode = 6; method.tintcolor = 0x406080; method.alpha = 3;
+    target = rgb_screen(18, 1, RGB_BACKGROUND);
+    assert(gpu_draw_sprite(target, sprite, 0, 0, &method));
+    rgb_verify(target, expected, "native alpha covers legacy mask material exactly once");
+    sprite->mask = NULL;
+    freesprite(mask); freesprite(sprite); rgb_release_screen(target);
+    {
+        const unsigned filtered_pixels[] = {0x800000ff, 0x00ff0000, 0xff00ff00};
+        const unsigned char filtered_mask[] = {255, 255, 128};
+        unsigned actual, golden;
+        sprite = rgba_sprite(3, 1, filtered_pixels, SPRITE_ALPHA_PARTIAL, 0, 0, 0);
+        mask = rgb_sprite(3, 1, PIXEL_8, filtered_mask, 0, 0);
+        sprite->mask = mask;
+        target = rgb_screen(6, 1, RGB_BACKGROUND);
+        method = plainmethod;
+        method.scalex = 512;
+        method.resample = DC_RESAMPLE_BILINEAR;
+        assert(gpu_draw_sprite(target, sprite, 0, 0, &method));
+        gpu_sync_cpu(target);
+        actual = ((unsigned *)target->data)[1] & 0xffffff;
+        golden = rgba_over(rgba_mask_material(0x0000ff, RGB_BACKGROUND, 255 * 3, 4),
+                            RGB_BACKGROUND, 128);
+        if(actual != golden)
+        {
+            fprintf(stderr, "filtered alpha/mask interior: %06x != %06x\n", actual, golden);
+            abort();
+        }
+        actual = ((unsigned *)target->data)[3] & 0xffffff;
+        golden = rgba_mask_material(0x00ff00, RGB_BACKGROUND, 128, 4);
+        if(actual != golden)
+        {
+            fprintf(stderr, "filtered opaque-alpha/partial-mask edge: %06x != %06x\n", actual, golden);
+            abort();
+        }
+        ++rgb_images_checked;
+        sprite->mask = NULL;
+        freesprite(mask); freesprite(sprite); rgb_release_screen(target);
+    }
+}
+
+/* Opaque texels write depth; fractional and absent coverage do not. */
+static void rgba_test_depth(void)
+{
+    const unsigned pixels[] = {0x00ff00ff, 0x010000ff, 0x80123456, 0xff000000};
+    const unsigned rear = 0x90a0b0;
+    s_sprite *sprite = rgba_sprite(4, 1, pixels, SPRITE_ALPHA_PARTIAL, 0, 0, 0);
+    int order, i;
+    for(order = 0; order < 2; ++order)
+    {
+        unsigned expected[4];
+        s_screen *target = rgb_screen(4, 1, RGB_BACKGROUND);
+        assert(gpu_depth_begin(target, 0, 20));
+        if(!order)
+        {
+            gpu_depth_set_layer(0);
+            assert(gpu_draw_box(target, 0, 0, 4, 1, rear, NULL));
+        }
+        gpu_depth_set_layer(10);
+        assert(gpu_draw_sprite(target, sprite, 0, 0, NULL));
+        if(order)
+        {
+            gpu_depth_set_layer(0);
+            assert(gpu_draw_box(target, 0, 0, 4, 1, rear, NULL));
+        }
+        gpu_depth_end(target);
+        for(i = 0; i < 4; ++i)
+            expected[i] = order && i != 3 ? rear : rgba_over(pixels[i], rear, pixels[i] >> 24);
+        rgb_verify(target, expected, "native alpha opaque/partial/transparent depth ownership");
+        rgb_release_screen(target);
+    }
+    freesprite(sprite);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Reuse one sprite address while changing native-alpha classification and
+ * storage format. Each encode must retire the previous texture; later draws
+ * of the replacement must reuse it. Indexed draws following alpha artwork
+ * must restore index-zero coverage and palette lookup without stale alpha.
+ */
+static void rgba_test_reencoding(void)
+{
+    unsigned pixels[] = {0x00ff00ff, 0x80123456, 0xff000000};
+    const unsigned char indices[] = {0, 1, 2};
+    unsigned palette[256] = {0xffffff, 0x123456, 0};
+    s_bitmap *bitmap = allocbitmap(3, 1, PIXEL_32);
+    s_sprite *sprite = calloc(1, sizeof(*sprite) + 64);
+    s_drawmethod method = plainmethod;
+    int pass, i;
+    assert(bitmap && sprite);
+    method.table = (unsigned char *)palette;
+    for(pass = 0; pass < 5; ++pass)
+    {
+        s_screen *target = rgb_screen(3, 1, RGB_BACKGROUND);
+        unsigned expected[3], size;
+        unsigned long uploads, copies;
+        bitmap->pixelformat = pass == 3 ? PIXEL_8 : PIXEL_32;
+        bitmap->source_alpha = pass == 0 || pass == 4 ? SPRITE_ALPHA_PARTIAL
+                             : pass == 2 ? SPRITE_ALPHA_BINARY : SPRITE_ALPHA_OPAQUE;
+        pixels[1] = (pass == 2 ? 0xff000000 : 0x80000000) | 0x123456;
+        memcpy(bitmap->data, pass == 3 ? (const void *)indices : (const void *)pixels,
+                pass == 3 ? sizeof(indices) : sizeof(pixels));
+        size = fakey_encodesprite(bitmap);
+        assert(size && size <= sizeof(*sprite) + 64);
+        assert(encodesprite(0, 0, bitmap, sprite) == size);
+        for(i = 0; i < 3; ++i)
+            expected[i] = pass == 3 ? (indices[i] ? palette[indices[i]] : RGB_BACKGROUND)
+                        : bitmap->source_alpha == SPRITE_ALPHA_OPAQUE ? pixels[i] & 0xffffff
+                        : rgba_over(pixels[i], RGB_BACKGROUND, pixels[i] >> 24);
+        assert(gpu_draw_box(target, 0, 0, 3, 1, RGB_BACKGROUND, NULL));
+        uploads = gpu_gl_get_stats()->uploads;
+        copies = gpu_gl_get_stats()->destination_copies;
+        assert(gpu_draw_sprite(target, sprite, 0, 0, &method));
+        assert(gpu_gl_get_stats()->uploads >= uploads + 1);
+        assert(gpu_gl_get_stats()->destination_copies == copies +
+                 (bitmap->source_alpha == SPRITE_ALPHA_PARTIAL));
+        uploads = gpu_gl_get_stats()->uploads;
+        assert(gpu_draw_box(target, 0, 0, 3, 1, RGB_BACKGROUND, NULL));
+        assert(gpu_draw_sprite(target, sprite, 0, 0, &method));
+        assert(gpu_gl_get_stats()->uploads == uploads);
+        rgb_verify(target, expected, "same-owner partial/opaque/binary/indexed re-encoding");
+        rgb_release_screen(target);
+    }
+    freesprite(sprite);
+    freebitmap(bitmap);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Crop equivalence is observable authoring behavior, independent of shader
+ * implementation: discarding fully invisible storage cannot move the sprite,
+ * extend its edge colors, change filtering, or shift the depth companion.
+ * Keep hidden RGB/mask noise in the full reference so equality also checks
+ * virtual transparent taps outside the smaller uploaded rectangle.
+ */
+static void rgba_test_crop_equivalence(void)
+{
+    enum { WIDTH = 7, HEIGHT = 6, TARGET = 40 };
+    unsigned pixels[WIDTH * HEIGHT];
+    unsigned char opacity[WIDTH * HEIGHT], cropped_opacity[3 * 4];
+    s_sprite *full, *cropped, *full_mask, *cropped_mask;
+    s_depthmap depth = {0};
+    int x, y, filter, pose, masked, mapped;
+    for(y = 0; y < HEIGHT; ++y)
+        for(x = 0; x < WIDTH; ++x)
+        {
+            unsigned alpha = 0;
+            if(x >= 2 && x <= 4 && y >= 1 && y <= 4)
+                alpha = (x == 2 && y == 1) ? 1 : (x + y) % 3 == 0 ? 128 : 255;
+            if(x == 3 && y == 2) alpha = 0;
+            pixels[y * WIDTH + x] = (alpha << 24) | (alpha ? (unsigned)(x * 53) |
+                                       ((unsigned)(y * 47) << 8) | 0x00330000 : 0x00ff00ff);
+            opacity[y * WIDTH + x] = (unsigned char)((x + y) % 2 ? 255 : 128);
+            if(x >= 2 && x <= 4 && y >= 1 && y <= 4)
+                cropped_opacity[(y - 1) * 3 + x - 2] = opacity[y * WIDTH + x];
+        }
+    full = rgba_sprite(WIDTH, HEIGHT, pixels, SPRITE_ALPHA_PARTIAL, 0, 3, 3);
+    cropped = rgba_sprite(WIDTH, HEIGHT, pixels, SPRITE_ALPHA_PARTIAL, 1, 3, 3);
+    assert(cropped->width == 3 && cropped->height == 4 &&
+           cropped->offsetx == 2 && cropped->offsety == 1);
+    full_mask = rgb_sprite(WIDTH, HEIGHT, PIXEL_8, opacity, 0, 0);
+    cropped_mask = rgb_sprite(3, 4, PIXEL_8, cropped_opacity, 0, 0);
+    depth.image = rgb_screen(WIDTH, HEIGHT, 0);
+    depth.adjust0 = DEPTHMAP_ADJUST0_DEFAULT;
+    depth.adjust65535 = DEPTHMAP_ADJUST65535_DEFAULT;
+    for(y = 0; y < HEIGHT; ++y)
+        for(x = 0; x < WIDTH; ++x)
+        {
+            unsigned value = 32768 + x - y;
+            ((unsigned *)depth.image->data)[y * WIDTH + x] = colour32((unsigned char)(value >> 8),
+                                                                     (unsigned char)value, 0);
+        }
+    for(masked = 0; masked < 2; ++masked)
+        for(mapped = 0; mapped < 2; ++mapped)
+            for(filter = DC_RESAMPLE_NEAREST; filter < DC_RESAMPLE_END; ++filter)
+                for(pose = 0; pose < 8; ++pose)
+                {
+                    s_drawmethod method = plainmethod;
+                    s_screen *expected = rgb_screen(TARGET, TARGET, RGB_BACKGROUND);
+                    s_screen *actual = rgb_screen(TARGET, TARGET, RGB_BACKGROUND);
+                    s_screen *targets[] = {expected, actual};
+                    s_sprite *sprites[] = {full, cropped};
+                    int which;
+                    char label[100];
+                    if(mapped && pose != 0 && pose != 4 && pose != 5 && pose != 7)
+                    {
+                        rgb_release_screen(expected); rgb_release_screen(actual);
+                        continue;
+                    }
+                    method.resample = filter;
+                    if(pose) { method.scalex = 448; method.scaley = 384; }
+                    if(pose == 2 || pose == 3) method.config |= DRAWMETHOD_CONFIG_FLIP_X;
+                    if(pose == 3) method.config |= DRAWMETHOD_CONFIG_FLIP_Y;
+                    if(pose == 4) method.rotate = 29;
+                    if(pose == 5)
+                    {
+                        method.config |= DRAWMETHOD_CONFIG_AFFINE | DRAWMETHOD_CONFIG_FLIP_Y;
+                        method.affine = (affine_transform){1.5f, -0.375f, 0.25f, 1.25f, 0.3125f, -0.1875f};
+                    }
+                    if(pose == 6) method.shiftx = 96;
+                    if(pose == 7)
+                    {
+                        method.config |= DRAWMETHOD_CONFIG_CURVE;
+                        method.curve = (s_drawmethod_curve)DRAWMETHOD_CURVE_INITIALIZER;
+                        method.curve.angle = 60;
+                        method.curve.axis = 25;
+                        method.curve.perspective = 2;
+                        method.curve.scrollx = -1.125f;
+                        method.curve.scrolly = 0.75f;
+                        method.curve.wrap = DC_CURVE_WRAP_REPEAT;
+                    }
+                    full->mask = masked ? full_mask : NULL;
+                    cropped->mask = masked ? cropped_mask : NULL;
+                    full->depth = cropped->depth = mapped ? &depth : NULL;
+                    for(which = 0; which < 2; ++which)
+                    {
+                        if(mapped)
+                        {
+                            assert(gpu_depth_begin(targets[which], 90, 110));
+                            gpu_depth_set_layer(100);
+                        }
+                        assert(gpu_draw_sprite(targets[which], sprites[which], 20, 20, &method));
+                        if(mapped)
+                        {
+                            gpu_depth_set_layer(101);
+                            assert(gpu_draw_box(targets[which], 0, 0, TARGET, TARGET, 0x223344, NULL));
+                            gpu_depth_end(targets[which]);
+                        }
+                    }
+                    gpu_sync_cpu(expected);
+                    if(mapped && filter == DC_RESAMPLE_NEAREST && pose == 0)
+                    {
+                        unsigned surviving = 0;
+                        for(which = 0; which < TARGET * TARGET; ++which)
+                            surviving += (((unsigned *)expected->data)[which] & 0xffffff) != 0x223344;
+                        assert(surviving > 0 && surviving < 3 * 4);
+                    }
+                    snprintf(label, sizeof(label), "alpha crop parity filter=%d pose=%d mask=%d depth=%d",
+                              filter, pose, masked, mapped);
+                    rgb_verify(actual, (const unsigned *)expected->data, label);
+                    rgb_release_screen(expected); rgb_release_screen(actual);
+                }
+    full->mask = cropped->mask = NULL;
+    full->depth = cropped->depth = NULL;
+    freesprite(full_mask); freesprite(cropped_mask);
+    freesprite(full); freesprite(cropped);
+    rgb_release_screen(depth.image);
+}
+
 /*
  * Damon V. Caskey - 2026-11-29
  * Preserve CPU sprite payload across an actual context replacement and require
@@ -418,8 +857,10 @@ int main(void)
     SDL_Window *window;
     SDL_GLContext context;
     const unsigned pixels[] = {0x00000000, 0xff000000, 0x00123456, 0xffabcdef};
-    s_sprite *retained;
-    s_screen *target;
+    s_sprite *retained, *alpha_retained;
+    s_screen *target, *alpha_target;
+    unsigned alpha_expected[6];
+    int i;
     unsigned long uploads;
     if(SDL_Init(SDL_INIT_VIDEO) != 0) return 77;
     gpu_test_context_attributes();
@@ -440,11 +881,23 @@ int main(void)
     rgb_test_mask();
     rgb_test_filtered_materials();
     rgb_test_depth();
+    rgba_test_materials();
+    rgba_test_metadata_isolation();
+    rgba_test_masks();
+    rgba_test_depth();
+    rgba_test_reencoding();
+    rgba_test_crop_equivalence();
     assert(gpu_gl_get_stats()->fallback_draws == 0);
     retained = rgb_sprite(4, 1, PIXEL_32, pixels, 0, 0);
     target = rgb_screen(4, 1, RGB_BACKGROUND);
     assert(gpu_draw_sprite(target, retained, 0, 0, NULL));
     rgb_verify(target, pixels, "RGB source high byte ignored");
+    alpha_retained = rgba_sprite(6, 1, rgba_samples, SPRITE_ALPHA_PARTIAL, 1, 0, 0);
+    alpha_target = rgb_screen(6, 1, RGB_BACKGROUND);
+    for(i = 0; i < 6; ++i)
+        alpha_expected[i] = rgba_over(rgba_samples[i], RGB_BACKGROUND, rgba_samples[i] >> 24);
+    assert(gpu_draw_sprite(alpha_target, alpha_retained, 0, 0, NULL));
+    rgb_verify(alpha_target, alpha_expected, "native alpha before context replacement");
     gpu_gl_shutdown();
     SDL_GL_DeleteContext(context);
     context = SDL_GL_CreateContext(window);
@@ -457,13 +910,24 @@ int main(void)
     assert(gpu_draw_sprite(target, retained, 0, 0, NULL));
     assert(gpu_gl_get_stats()->uploads == uploads);
     rgb_verify(target, pixels, "RGB sprite context reconstruction");
+    assert(gpu_draw_box(alpha_target, 0, 0, 6, 1, RGB_BACKGROUND, NULL));
+    uploads = gpu_gl_get_stats()->uploads;
+    assert(gpu_draw_sprite(alpha_target, alpha_retained, 0, 0, NULL));
+    assert(gpu_gl_get_stats()->uploads == uploads + 1);
+    uploads = gpu_gl_get_stats()->uploads;
+    assert(gpu_draw_box(alpha_target, 0, 0, 6, 1, RGB_BACKGROUND, NULL));
+    assert(gpu_draw_sprite(alpha_target, alpha_retained, 0, 0, NULL));
+    assert(gpu_gl_get_stats()->uploads == uploads);
+    rgb_verify(alpha_target, alpha_expected, "trimmed native alpha context reconstruction and reuse");
     freesprite(retained);
+    freesprite(alpha_retained);
     rgb_release_screen(target);
+    rgb_release_screen(alpha_target);
     gpu_gl_shutdown();
     SDL_GL_DeleteContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
-    printf("GPU RGB sprite tests passed: %u complete images, cached RGB upload and context replacement.\n",
+    printf("GPU RGB/alpha sprite tests passed: %u image checks, independent opacity/material oracles, trim/filter/depth parity and context replacement.\n",
            rgb_images_checked);
     return 0;
 }

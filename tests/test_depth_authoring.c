@@ -1,8 +1,8 @@
 /*
  * Damon V. Caskey - 2026-11-28
- * 2026-11-29 - Cover RGB artwork, mixed model palettes and script pixel access.
+ * 2026-11-29 - Cover native PNG transparency, trimming and mixed source formats.
  * Exercise actual sprite/frame/script authoring with deterministic indexed
- * and RGB artwork and real grayscale16 PNG companions. GPU stubs isolate resource
+ * and RGB artwork plus real RGBA, RGB+tRNS and grayscale16 PNG files. GPU stubs isolate resource
  * ownership from rendering, which has its own image comparison suite.
  */
 #include <assert.h>
@@ -20,6 +20,7 @@
 #include "depthmap.h"
 #include "drawmethod_depth.h"
 #include "gpu.h"
+#include "font.h"
 
 #undef malloc
 #undef calloc
@@ -133,6 +134,8 @@ int openpackfile(const char *filename, const char *archive)
 { (void)archive; return open(filename, O_RDONLY); }
 int readpackfile(int handle, void *buffer, int length)
 { return (int)read(handle, buffer, (size_t)length); }
+int seekpackfile(int handle, int offset, int whence)
+{ return (int)lseek(handle, offset, whence); }
 int closepackfile(int handle) { return close(handle); }
 
 unsigned colour32(unsigned char red, unsigned char green, unsigned char blue)
@@ -144,12 +147,35 @@ unsigned colour32(unsigned char red, unsigned char green, unsigned char blue)
 #endif
 }
 
+s_bitmap *__real_allocbitmap(int width, int height, int format);
+s_bitmap *__real_loadbitmap(char *filename, char *archive, int format);
+s_bitmap *__real_loadspritebitmap(char *filename, char *archive, int indexed_format);
+int __real_loadscreen(char *filename, char *archive, unsigned char *palette,
+                       int format, s_screen **screen);
+int __real_loadimagepalette(char *filename, char *archive, unsigned char *palette);
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Count actual decoder allocations as well as deterministic authoring fixtures.
+ * Paths name real PNG files; short fixture tokens keep earlier failure cases
+ * independent of a particular decoder. Link wrapping preserves production
+ * loader calls and makes their failure cleanup part of the ownership checks.
+ */
+s_bitmap *__wrap_allocbitmap(int width, int height, int format)
+{
+    s_bitmap *bitmap = __real_allocbitmap(width, height, format);
+    if(bitmap) ++bitmap_live;
+    return bitmap;
+}
+
 /* Artwork has transparent borders; alpha intentionally has different borders. */
-s_bitmap *loadbitmap(char *filename, char *archive, int format)
+s_bitmap *__wrap_loadbitmap(char *filename, char *archive, int format)
 {
     s_bitmap *bitmap;
     int x, y, width = strcmp(filename, "wrong-alpha") == 0 ? 5 : 6;
     (void)archive;
+    if(strchr(filename, '/')) return __real_loadbitmap(filename, archive, format);
     if(strcmp(filename, "missing") == 0 || strncmp(filename, "rgb", 3) == 0)
     {
         return NULL;
@@ -168,7 +194,6 @@ s_bitmap *loadbitmap(char *filename, char *archive, int format)
                (size_t)width * 4);
         bitmap->data[width + 2] = 0;
     }
-    ++bitmap_live;
     return bitmap;
 }
 
@@ -186,27 +211,28 @@ static unsigned rgb_fixture_color(unsigned x, unsigned y)
                     (unsigned char)(0xc0 + x + y));
 }
 
-s_bitmap *loadspritebitmap(char *filename, char *archive, int indexed_format)
+s_bitmap *__wrap_loadspritebitmap(char *filename, char *archive, int indexed_format)
 {
     s_bitmap *bitmap;
     unsigned x, y;
     assert(pixel_format_indexed(indexed_format));
+    if(strchr(filename, '/')) return __real_loadspritebitmap(filename, archive, indexed_format);
     if(strncmp(filename, "rgb", 3) != 0)
     {
-        return loadbitmap(filename, archive, indexed_format);
+        return __wrap_loadbitmap(filename, archive, indexed_format);
     }
     bitmap = allocbitmap(6, 4, PIXEL_32);
     assert(bitmap && !bitmap->palette);
     for(y = 0; y < 4; ++y)
         for(x = 0; x < 6; ++x)
             ((unsigned *)bitmap->data)[y * 6 + x] = rgb_fixture_color(x, y);
-    ++bitmap_live;
     return bitmap;
 }
 
-int loadscreen(char *filename, char *archive, unsigned char *palette,
+int __wrap_loadscreen(char *filename, char *archive, unsigned char *palette,
                 int format, s_screen **screen)
 {
+    if(strchr(filename, '/')) return __real_loadscreen(filename, archive, palette, format, screen);
     (void)filename; (void)archive; (void)palette; (void)format; (void)screen;
     assert(!"sprite layer unexpectedly used the screen loader");
     return 0;
@@ -218,11 +244,12 @@ int loadscreen(char *filename, char *archive, unsigned char *palette,
  * Count automatic model palette reads independently from sprite decoding.
  * RGB frames must never request a palette; failures must not publish one.
  */
-int loadimagepalette(char *filename, char *archive, unsigned char *palette)
+int __wrap_loadimagepalette(char *filename, char *archive, unsigned char *palette)
 {
     unsigned index;
     (void)archive;
     ++palette_loads;
+    if(strchr(filename, '/')) return __real_loadimagepalette(filename, archive, palette);
     if(strncmp(filename, "rgb", 3) == 0 || strcmp(filename, "bad-palette") == 0)
     {
         return 0;
@@ -269,6 +296,82 @@ static void write_depth(const char *path, unsigned width, unsigned height, unsig
     fclose(file);
     free(rows);
     free(pixels);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * These files cross the actual PNG decoder and authoring boundary. Transparent
+ * borders contain visible RGB noise, while the retained rectangle includes
+ * opaque black, alpha one, fractional opacity and an interior transparent
+ * texel. The companion mask deliberately covers the complete original canvas.
+ */
+static const unsigned char native_colors[6][3] = {
+    {0, 0, 0}, {25, 125, 225}, {255, 255, 255},
+    {255, 0, 255}, {12, 34, 56}, {17, 221, 39}
+};
+static const unsigned char native_alpha[6] = {255, 128, 1, 0, 254, 127};
+
+static void write_native_sprite(const char *path, unsigned mode)
+{
+    FILE *file = fopen(path, "wb");
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info = png_create_info_struct(png);
+    unsigned char pixels[6 * 4 * 4];
+    png_bytep rows[4];
+    png_color_16 transparent = {0};
+    unsigned x, y, channels = mode == 3 ? 1 : mode == 1 ? 3 : 4;
+    int color = mode == 3 ? PNG_COLOR_TYPE_GRAY : mode == 1 ? PNG_COLOR_TYPE_RGB : PNG_COLOR_TYPE_RGBA;
+    assert(file && png && info && !setjmp(png_jmpbuf(png)));
+    for(y = 0; y < 4; ++y)
+    {
+        rows[y] = pixels + y * 6 * channels;
+        for(x = 0; x < 6; ++x)
+        {
+            unsigned char *pixel = rows[y] + x * channels;
+            int inside = x >= 1 && x <= 3 && y >= 1 && y <= 2;
+            unsigned index = inside ? (y - 1) * 3 + x - 1 : 0;
+            if(mode == 3) { pixel[0] = x == 2 && y == 1 ? 0 : 255; continue; }
+            pixel[0] = 255; pixel[1] = 0; pixel[2] = 255;
+            if(inside && native_alpha[index]) memcpy(pixel, native_colors[index], 3);
+            if(channels == 4) pixel[3] = inside && mode != 2 ? native_alpha[index] : 0;
+        }
+    }
+    png_init_io(png, file);
+    png_set_IHDR(png, info, 6, 4, 8, color, PNG_INTERLACE_NONE,
+                 PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    if(mode == 1)
+    {
+        transparent.red = transparent.blue = 255;
+        png_set_tRNS(png, info, NULL, 0, &transparent);
+    }
+    png_write_info(png, info);
+    png_write_image(png, rows);
+    png_write_end(png, info);
+    png_destroy_write_struct(&png, &info);
+    fclose(file);
+}
+
+static void check_native_sprite(const s_sprite *sprite, e_sprite_alpha alpha)
+{
+    assert(sprite && sprite->pixelformat == PIXEL_32 && sprite->source_alpha == alpha);
+    assert(sprite->width == 3 && sprite->height == 2 && !sprite->palette);
+    assert(sprite->srcwidth == 3 && sprite->srcheight == 2);
+    assert(sprite->offsetx == 1 && sprite->offsety == 1);
+    assert(sprite->canvas_width == 6 && sprite->canvas_height == 4);
+    assert(sprite_get_pixel((s_sprite *)sprite, 0, 0) == 0);
+    assert(sprite_get_pixel((s_sprite *)sprite, 1, 0) == colour32(25, 125, 225));
+    assert(sprite_get_pixel((s_sprite *)sprite, 2, 0) == colour32(255, 255, 255));
+    assert(((const uint32_t *)sprite->data)[0] >> 24 == 255);
+    assert(((const uint32_t *)sprite->data)[2] >> 24 == (alpha == SPRITE_ALPHA_PARTIAL ? 1u : 255u));
+    if(sprite->mask)
+    {
+        assert(sprite->mask_owned && pixel_format_indexed(sprite->mask->pixelformat));
+        assert(sprite->mask->width == 3 && sprite->mask->height == 2);
+        assert(sprite_get_pixel(sprite->mask, 0, 0) == 255);
+        assert(sprite_get_pixel(sprite->mask, 1, 0) == 0);
+    }
+    if(sprite->depth) assert(depthmap_matches_dimensions(sprite->depth, 6, 4));
 }
 
 static void check_companions(const s_sprite *sprite)
@@ -738,6 +841,120 @@ static void test_script_loads(const char *depth, const char *odd)
     args_clear(); ScriptVariant_Clear(&result);
 }
 
+static void expect_script_pixel(void *image, int x, int y, unsigned expected)
+{
+    ScriptVariant result = {0}, *result_pointer = &result;
+    args_clear(); arg_pointer(0, image); arg_string(1, "pixel");
+    arg_integer(2, x); arg_integer(3, y);
+    assert(openbor_getgfxproperty(argument_ptrs, &result_pointer, 4) == S_OK);
+    assert(result.vt == VT_INTEGER && result.lVal == (LONG)expected);
+    args_clear(); ScriptVariant_Clear(&result);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Follow genuine PNG files through production frame, cache, layer and script
+ * loading. Every consumer must retain the authored canvas while sampling the
+ * same trimmed pixels and companion region. Reloading must recover intrinsic
+ * opacity without relying on a drawmethod or a model palette. Font loading
+ * intentionally retains its indexed input contract.
+ */
+static void test_native_png_authoring(const char *directory, const char *depth, const char *odd)
+{
+    char rgba[512], trns[512], empty[512], mask[512], error[512], line[1800];
+    char pending_mask[512];
+    s_sprite *sprite;
+    s_bitmap *bitmap;
+    s_model model = {0};
+    s_level scene = {0};
+    s_layer layer = {0};
+    ScriptVariant result = {0}, *result_pointer = &result;
+    int saved_format = pixelformat, first, index, pending = -1, width, height;
+    unsigned before = palette_loads;
+    snprintf(rgba, sizeof(rgba), "%s/native-rgba.png", directory);
+    snprintf(trns, sizeof(trns), "%s/native-trns.png", directory);
+    snprintf(empty, sizeof(empty), "%s/native-empty.png", directory);
+    snprintf(mask, sizeof(mask), "%s/native-mask.png", directory);
+    write_native_sprite(rgba, 0);
+    write_native_sprite(trns, 1);
+    write_native_sprite(empty, 2);
+    write_native_sprite(mask, 3);
+    pixelformat = PIXEL_x8;
+
+    sprite = loadsprite_with_companions(rgba, mask, depth, PIXEL_8, error, sizeof(error));
+    check_native_sprite(sprite, SPRITE_ALPHA_PARTIAL);
+    assert(sprite->centerx == -1 && sprite->centery == -1);
+    freesprite(sprite);
+    assert(!loadsprite_with_companions(rgba, rgba, depth, PIXEL_8, error, sizeof(error)));
+    assert(!loadsprite_with_companions(rgba, mask, odd, PIXEL_8, error, sizeof(error)));
+    assert(!bitmap_live);
+
+    first = loadsprite_cached(rgba, 11, 7, PIXEL_8, mask, depth, error, sizeof(error));
+    assert(first >= 0 && sprite_map[first].centerx == 10 && sprite_map[first].centery == 6);
+    check_native_sprite(sprite_map[first].node->sprite, SPRITE_ALPHA_PARTIAL);
+    assert(loadframe_palette(&model, first, rgba, 0));
+    assert(!model.palette && palette_loads == before);
+    assert(loadsprite_cached(rgba, 11, 7, PIXEL_8, mask, depth, error, sizeof(error)) == first);
+    cachesprite(first, 0);
+    assert(!sprite_map[first].node->sprite);
+    check_native_sprite(loadsprite_node(sprite_map[first].node), SPRITE_ALPHA_PARTIAL);
+    snprintf(line, sizeof(line), "frame %s %s %s", rgba, mask, depth);
+    assert(loadframe_command(line, 11, 7, PIXEL_8, &pending, &index, error, sizeof(error)));
+    assert(index == first && pending == -1);
+
+    sprite = loadsprite2(trns, &width, &height);
+    check_native_sprite(sprite, SPRITE_ALPHA_BINARY);
+    assert(width == 6 && height == 4);
+    freesprite(sprite);
+
+    scene.layers = &layer;
+    level = &scene;
+    strcpy(pending_mask, mask);
+    load_layer(rgba, pending_mask, 0);
+    check_native_sprite(layer.gfx.sprite, SPRITE_ALPHA_PARTIAL);
+    assert(!pending_mask[0] && layer.size.x == 6 && layer.size.y == 4);
+    freesprite(layer.gfx.sprite);
+    level = NULL;
+
+    args_clear(); arg_string(0, rgba); arg_string(1, mask); arg_string(2, depth);
+    assert(openbor_loadsprite(argument_ptrs, &result_pointer, 3) == S_OK);
+    sprite = result.ptrVal;
+    check_native_sprite(sprite, SPRITE_ALPHA_PARTIAL);
+    expect_script_pixel(sprite, 1, 0, colour32(25, 125, 225));
+    expect_script_pixel(sprite, 2, 0, colour32(255, 255, 255));
+    expect_script_pixel(sprite, 3, 0, 0);
+    script_free(sprite);
+    ScriptVariant_Clear(&result);
+
+    sprite = loadsprite_with_companions(empty, mask, depth, PIXEL_x8, error, sizeof(error));
+    assert(sprite && !sprite->width && !sprite->height);
+    assert(sprite->canvas_width == 6 && sprite->canvas_height == 4);
+    assert(sprite->source_alpha == SPRITE_ALPHA_BINARY);
+    assert(sprite->mask && !sprite->mask->width && !sprite->mask->height);
+    assert(depthmap_matches_dimensions(sprite->depth, 6, 4));
+    freesprite(sprite);
+
+    bitmap = loadspritebitmap(rgba, packfile, PIXEL_x8);
+    assert(bitmap && bitmap->source_alpha == SPRITE_ALPHA_PARTIAL);
+    expect_script_pixel(bitmap, 2, 1, colour32(25, 125, 225));
+    expect_script_pixel(bitmap, 3, 1, colour32(255, 255, 255));
+    expect_script_pixel(bitmap, -1, 1, 0);
+    expect_script_pixel(bitmap, 6, 1, 0);
+    expect_script_pixel(bitmap, 2, 4, 0);
+    freebitmap(bitmap);
+    bitmap = loadbitmap(mask, packfile, PIXEL_8);
+    assert(bitmap && bitmap->source_alpha == SPRITE_ALPHA_OPAQUE);
+    expect_script_pixel(bitmap, 1, 1, 255);
+    expect_script_pixel(bitmap, 2, 1, 0);
+    expect_script_pixel(bitmap, 0, -1, 0);
+    freebitmap(bitmap);
+    assert(!font_load(0, rgba, packfile, 0));
+    assert(!font_load(0, trns, packfile, 0));
+    assert(!bitmap_live);
+    pixelformat = saved_format;
+}
+
 static void test_text_ranges(void)
 {
     s_drawmethod method = {0}, before;
@@ -762,7 +979,6 @@ static void test_sprite_encoding_layout(void)
     unsigned mode, i;
     size_t raw_size = offsetof(s_sprite, data) + 3 * sizeof(int) + sizeof(expected);
     assert(bitmap);
-    ++bitmap_live;
     memset(bitmap->data, 0, 520 * 3);
     for(i = 0; i < 520; ++i) bitmap->data[i] = (unsigned char)(i % 253 + 1);
     bitmap->data[1040 + 260] = 9;
@@ -877,6 +1093,7 @@ int main(int count, char **values)
     test_frames(depth_a);
     test_rgb_frames(depth_a);
     test_script_loads(depth_a, odd);
+    test_native_png_authoring(values[1], depth_a, odd);
     test_text_ranges();
     test_sprite_encoding_layout();
     test_explicit_depth_composition();
@@ -885,6 +1102,6 @@ int main(int count, char **values)
     assert(!sprite_list && !sprite_map && !sprites_loaded && !bitmap_live);
     assert(screen_releases >= 10);
     StrCache_Clear();
-    puts("Sprite/depth authoring checks passed: indexed/RGB frames, sprite layers and script loads, full-color pixel access, mixed model palettes, cache reload, source-canvas companions, atomic failure, ownership, paired ranges and explicit depth composition.");
+    puts("Sprite/depth authoring checks passed: real RGBA/tRNS loading, alpha trim and companions, font exclusion, indexed/RGB frames and layers, script pixel access, mixed palettes, cache reload, ownership and depth composition.");
     return 0;
 }

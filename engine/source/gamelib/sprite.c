@@ -58,7 +58,8 @@ void putsprite(int x, int y, s_sprite *sprite, s_screen *screen, s_drawmethod *d
  * 2026-11-20
  * 2026-11-29 - Return packed RGB colors and unsigned palette indices.
  * Read an authored pixel without drawing or changing GPU resource ownership.
- * Indexed sources decode one RLE row; RGB sources read one packed pixel word.
+ * Indexed sources decode one RLE row; RGB sources return the authored color,
+ * independent of the native PNG opacity stored in their high pixel byte.
  * Invalid coordinates retain the established zero result.
  */
 unsigned sprite_get_pixel(s_sprite *sprite, int x, int y)
@@ -75,7 +76,7 @@ unsigned sprite_get_pixel(s_sprite *sprite, int x, int y)
 
     if(sprite->pixelformat == PIXEL_32)
     {
-        return ((const uint32_t *)sprite->data)[(size_t)y * (size_t)sprite->width + x];
+        return ((const uint32_t *)sprite->data)[(size_t)y * (size_t)sprite->width + x] & 0x00FFFFFFu;
     }
 
     linetab = ((int *)sprite->data) + y;
@@ -132,10 +133,10 @@ static int sprite_bitmap_bounds_valid(const s_bitmap *bitmap)
 /*
  * Damon V. Caskey
  * 2026-11-29
- * RGB sprites retain exact packed colors in a dense pixel plane. The GPU
- * uploads this plane directly; palette lookup and indexed RLE remain separate
- * source formats. Size queries and writes share the same checked calculation,
- * including the unsigned size returned by the public encoding interface.
+ * RGB sprites retain exact packed colors and native PNG opacity in a dense
+ * pixel plane. The GPU uploads it directly; palette lookup and indexed RLE
+ * remain separate source formats. Size queries and writes share the same
+ * checked calculation, including the unsigned size of the public interface.
  */
 static unsigned encode_rgb_sprite(int centerx, int centery,
                                   const s_bitmap *bitmap, s_sprite *dest)
@@ -165,6 +166,7 @@ static unsigned encode_rgb_sprite(int centerx, int centery,
     dest->srcwidth = bitmap->clipped_width;
     dest->srcheight = bitmap->clipped_height;
     dest->pixelformat = PIXEL_32;
+    dest->source_alpha = bitmap->source_alpha;
     dest->palette = NULL;
     dest->mask = NULL;
     dest->mask_owned = 0;
@@ -213,6 +215,7 @@ unsigned encodesprite(
         /* Encoding can replace a previously uploaded sprite at this address. */
         gpu_release_sprite(dest);
         dest->magic = sprite_magic;
+        dest->source_alpha = SPRITE_ALPHA_OPAQUE;
         dest->depth = NULL;
         dest->mask_owned = 0;
         dest->canvas_width = bitmap->width;

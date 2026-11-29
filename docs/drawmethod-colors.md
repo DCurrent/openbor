@@ -25,15 +25,16 @@ drawmethod controls. Valid settings remain stored in the drawmethod for later
 supported native draws.
 
 These are reusable drawmethod controls. Games must opt into these rules
-explicitly. RGB24 sprites use the same color controls after sampling their
+explicitly. RGB/RGBA sprites use the same color controls after sampling their
 stored RGB values; palette selection and remapping apply to indexed artwork.
-See [RGB24 sprite assets](gpu-renderer-migration.md#rgb24-sprite-assets) for
-the supported source files and transparency behavior.
+Native PNG transparency works independently of these optional controls.
+See [RGB and RGBA sprite assets](gpu-renderer-migration.md#rgb-and-rgba-sprite-assets)
+for supported files, automatic transparency and border trimming.
 
 ## Processing order
 
-1. Resolve source coverage and the sampled texel. Existing sprite gaps and
-   requested zero-key transparency still apply.
+1. Resolve source coverage and the sampled texel, including native PNG alpha,
+   indexed sprite gaps and requested zero-key transparency.
 2. Resolve indexed color through the current source palette or drawmethod
    palette override, or read direct RGB source color.
 3. Compare the resolved RGB against enabled chroma keys. Matching samples leave
@@ -41,28 +42,32 @@ the supported source files and transparency behavior.
    primitive color.
 4. Apply the existing fill, tint, opacity, and blend operations that apply to
    the draw. Chroma therefore tests the source before fill or tint changes it.
-5. Clamp and quantize the completed output to RGB bytes, then apply at most one
+5. Composite native alpha and filtered coverage against the destination.
+   Fully transparent source pixels leave the destination untouched.
+6. Clamp and quantize the completed output to RGB bytes, then apply at most one
    matching Substitute pair before writing the pixel.
 
-Matching is exact, with no tolerance or nearest-color search. Rendering ignores
-the unused high byte of packed RGB32 colors. Script setters accept only integer
-values from `0` through `0xFFFFFF`; use `rgbcolor(r, g, b)` to obtain the engine's
-packed color convention. Numeric zero is valid black, not a disabled sentinel.
+Matching is exact, with no tolerance or nearest-color search. Color matching
+uses RGB only; native sprite alpha controls coverage separately. Script setters
+accept only integer values from `0` through `0xFFFFFF`; use `rgbcolor(r, g, b)`
+to obtain the engine's packed color convention. Numeric zero is valid black,
+not a disabled sentinel.
 
 Substitute never fills source gaps, revives a chroma-discarded sample, or scans
 untouched destination pixels. Zero-opacity masks and all-zero channel opacity,
 when that channel-opacity mode applies, do not trigger substitution. Existing
 opacity arithmetic, including its `/256` behavior, remains unchanged.
 
-With opt-in [drawmethod resampling](drawmethod-resampling.md), zero-key and
-Chroma decisions apply to each contributing source texel before reconstruction.
+With opt-in [drawmethod resampling](drawmethod-resampling.md), PNG alpha, zero-key
+and Chroma decisions apply to each contributing source texel before reconstruction.
 Filtered color and coverage then enter the material operations above, while
 Substitute still examines the final output bytes. Transparent contributing
 texels cannot introduce their RGB into a neighboring visible sample.
 
 Indexed sprite transparent index zero remains a hole regardless of its palette RGB.
-RGB sprites retain black as an ordinary opaque source color. Enabled chroma
-keys and indexed opacity masks determine their transparent regions.
+RGB sprites retain black as an ordinary color; it stays opaque unless the file's
+transparency or an explicit drawing rule removes or attenuates it. Enabled chroma
+keys and indexed opacity masks remain available alongside native PNG alpha.
 For screens and sprite layers, explicitly requested background/zero-key
 transparency also takes precedence: indexed zero or RGB black discarded by
 that setting cannot be restored by Substitute. Opaque black from a nonzero
@@ -289,10 +294,10 @@ Protect each relevant writing operation when a screen must maintain a color
 constraint. Substitute may deliberately change a visually meaningful exact
 color, so choose keys and replacements for the intended artwork and blend modes.
 
-RGB32's high byte remains unused; chroma does not create a persistent alpha
-channel. Existing mask/opacity behavior still controls partial transparency.
-Exact RGB rules provide no color range, alpha gradient, palette-index identity,
-or programmable shading language.
+RGB32 screens still have no persistent alpha channel; chroma does not create
+one. Native PNG alpha belongs to sprite artwork and composes with the existing
+mask/opacity behavior. Exact RGB rules provide no color range, alpha gradient,
+palette-index identity, or programmable shading language.
 
 Run the complete renderer suite with native coverage required:
 

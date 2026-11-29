@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Damon V. Caskey - 2026-11-29
-# Link production encoding and native materials for packed RGB sprite coverage.
+# Link production trimming, encoding and native materials for PNG alpha coverage.
 set -euo pipefail
 test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$test_root"
@@ -25,7 +25,7 @@ else
 fi
 "$test_compiler" "${test_flags[@]}" "${test_sdl_flags[@]}" tests/test_gpu_rgb_sprites.c \
     engine/source/gamelib/depthmap.c engine/source/gamelib/screen.c \
-    engine/source/gamelib/sprite.c engine/source/gamelib/pixelformat.c \
+    engine/source/gamelib/sprite.c engine/source/gamelib/bitmap.c engine/source/gamelib/pixelformat.c \
     engine/source/gamelib/gpu.c engine/source/gamelib/gpu_shader.c \
     engine/source/gamelib/gpu_transform.c engine/source/gamelib/gpu_curve.c \
     engine/sdl/gpu_renderer.c engine/sdl/loadgl.c engine/source/gamelib/engine_profile.c \

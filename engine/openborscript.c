@@ -17007,7 +17007,9 @@ int mapstrings_gfxproperty(ScriptVariant **varlist, int paramCount)
 /*
  * Damon V. Caskey
  * 2026-11-15
- * Read metadata and pixels from supported indexed assets and RGB32 screens.
+ * 2026-11-29 - Read bitmap pixels from their own layout and preserve packed
+ * RGB color queries independently of a sprite bitmap's embedded opacity.
+ * Read metadata and pixels from supported indexed/truecolor assets and screens.
  * Pixel queries synchronize screen storage before reading its CPU shadow.
  */
 // getgfxproperty(handle, propertyname, ...);
@@ -17189,7 +17191,32 @@ HRESULT openbor_getgfxproperty(ScriptVariant **varlist , ScriptVariant **pretvar
         y = value[1];
         switch(screen->magic)
         {
-        case bitmap_magic: //As long as the two structures are identical...
+        case bitmap_magic:
+            /*
+             * Damon V. Caskey
+             * 2026-11-29
+             * Bitmaps carry crop and source-opacity metadata before their
+             * payload, so only the leading identity fields match a screen.
+             * Read the bitmap's own pixels and keep this color query's RGB
+             * result independent of any PNG alpha stored in the high byte.
+             */
+            if((unsigned)x >= (unsigned)bitmap->width || (unsigned)y >= (unsigned)bitmap->height)
+            {
+                v = 0;
+            }
+            else if(pixel_format_indexed(bitmap->pixelformat))
+            {
+                v = (LONG)bitmap->data[(size_t)y * (size_t)bitmap->width + x];
+            }
+            else if(bitmap->pixelformat == PIXEL_32)
+            {
+                v = (LONG)(((const uint32_t *)bitmap->data)[(size_t)y * (size_t)bitmap->width + x] & 0x00FFFFFFu);
+            }
+            else
+            {
+                v = 0;
+            }
+            break;
         case screen_magic:
             if((unsigned)x >= (unsigned)screen->width || (unsigned)y >= (unsigned)screen->height) // includes checks for <0
             {

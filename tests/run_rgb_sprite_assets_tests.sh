@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Damon V. Caskey
 # 2026-11-29
-# Check real RGB/indexed PNG decoding and sprite storage without a GL context.
+# Check RGB/RGBA/indexed PNG decoding, alpha trim and storage without GL.
 set -euo pipefail
 test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$test_root"
@@ -27,8 +27,8 @@ if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_link <<< "$OPENBOR_TEST_LDFLAGS"
     test_link_flags+=("${test_extra_link[@]}")
 fi
-# Both channel layouts must preserve authored colors; neither may reinterpret
-# the unused high byte as embedded opacity.
+# Both channel layouts preserve authored RGB and explicit native PNG alpha;
+# plain RGB and indexed artwork retain their established opacity semantics.
 for test_reverse in 0 1; do
     "$test_compiler" "${test_flags[@]}" "${test_png_flags[@]}" -DREVERSE_COLOR="$test_reverse" \
         tests/test_rgb_sprite_assets.c engine/source/gamelib/loadimg.c \

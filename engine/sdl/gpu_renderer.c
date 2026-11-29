@@ -154,6 +154,13 @@ typedef struct gpu_image
     const void *owner;
     int sprite;
     int width, height, format;
+    /* Damon V. Caskey - 2026-11-29
+     * Physical textures retain only the stored crop. Intrinsic-alpha sprites
+     * keep their original canvas as the logical sampling/geometry domain so
+     * trimmed transparent texels remain available to every filter and warp.
+     * Zero-initialized screen/atlas entries never interpret packed RGBX alpha. */
+    e_sprite_alpha source_alpha;
+    int canvas_width, canvas_height, source_x, source_y;
     /* Exactly one side may hold newer pixels. Clearing both flags means
      * the CPU shadow and GPU texture describe the same screen version. */
     int cpu_dirty, gpu_dirty;
@@ -210,6 +217,7 @@ typedef struct gpu_output_filter_uniforms
 typedef struct gpu_uniforms
 {
     GLint target_size, source_size, curve_geometry;
+    GLint source_alpha, source_texture_size, source_texture_offset;
     GLint source, palette, mask, destination, tables;
     GLint palette_row;
     GLint indexed, masked, color_key, fill, has_destination, wrap, resample;
@@ -237,6 +245,7 @@ typedef struct gpu_uniform_value
 typedef struct gpu_material_state
 {
     gpu_uniform_value target_size, source_size, curve_geometry;
+    gpu_uniform_value source_alpha, source_texture_size, source_texture_offset;
     gpu_uniform_value source, palette, mask, destination, tables;
     gpu_uniform_value palette_row;
     gpu_uniform_value indexed, masked, color_key, fill, has_destination, wrap, resample;
@@ -1984,6 +1993,9 @@ static void gpu_resolve_material_uniforms(GLuint selected, gpu_uniforms *locatio
     GPU_UNIFORM(depth_coverage, "drawingDepthCoverage");
     GPU_UNIFORM(target_size, "targetSize");
     GPU_UNIFORM(source_size, "sourceSize");
+    GPU_UNIFORM(source_alpha, "sourceAlpha");
+    GPU_UNIFORM(source_texture_size, "sourceTextureSize");
+    GPU_UNIFORM(source_texture_offset, "sourceTextureOffset");
     GPU_UNIFORM(source, "sourceTexture");
     GPU_UNIFORM(palette, "paletteTexture");
     GPU_UNIFORM(palette_row, "paletteRow");
@@ -2188,7 +2200,8 @@ static int gpu_active_depth(const s_screen *screen)
  * Indexed sprites decode once into a one-byte texture, retaining separate
  * draw-time palette selection. RGB sprites already own tightly packed engine
  * color words and upload directly into RGBA8 storage using the platform's
- * established byte order. Their fourth byte remains unused, like RGB screens.
+ * established byte order. Only explicitly marked sprite assets use the fourth
+ * byte as intrinsic coverage; ordinary RGB screens retain their RGBX contract.
  * Both textures retain sprite identity until release or re-encoding; the CPU
  * sprite payload remains available to reconstruct a replacement GL context.
  */
@@ -2197,7 +2210,8 @@ static gpu_image *gpu_sprite_image(s_sprite *sprite)
     gpu_image *image;
     unsigned char *decoded = NULL;
     const void *pixels;
-    int x, y, format;
+    int x, y, format, canvas_width, canvas_height, source_x, source_y;
+    e_sprite_alpha source_alpha;
     size_t bucket, pixel_count;
     if(!sprite || !pixel_format_supported(sprite->pixelformat))
     {
@@ -2211,11 +2225,30 @@ static gpu_image *gpu_sprite_image(s_sprite *sprite)
         return NULL;
     }
     format = pixel_format_indexed(sprite->pixelformat) ? PIXEL_x8 : PIXEL_32;
+    source_alpha = format == PIXEL_32 ? sprite->source_alpha : SPRITE_ALPHA_OPAQUE;
+    if(source_alpha < SPRITE_ALPHA_OPAQUE || source_alpha > SPRITE_ALPHA_PARTIAL)
+    {
+        native_failure = EP_FALLBACK_SOURCE_FORMAT;
+        return NULL;
+    }
+    canvas_width = source_alpha ? sprite->canvas_width : sprite->width;
+    canvas_height = source_alpha ? sprite->canvas_height : sprite->height;
+    source_x = source_alpha ? sprite->offsetx : 0;
+    source_y = source_alpha ? sprite->offsety : 0;
+    if(canvas_width < sprite->width || canvas_height < sprite->height ||
+       source_x < 0 || source_y < 0 || source_x > canvas_width - sprite->width ||
+       source_y > canvas_height - sprite->height)
+    {
+        native_failure = EP_FALLBACK_IMAGE_SIZE;
+        return NULL;
+    }
     image = gpu_find_image(sprite, 1);
     if(image)
     {
         if(image->width != sprite->width || image->height != sprite->height ||
-           image->format != format)
+           image->format != format || image->source_alpha != source_alpha ||
+           image->canvas_width != canvas_width || image->canvas_height != canvas_height ||
+           image->source_x != source_x || image->source_y != source_y)
         {
             native_failure = EP_FALLBACK_RESOURCE;
             return NULL;
@@ -2280,6 +2313,11 @@ static gpu_image *gpu_sprite_image(s_sprite *sprite)
     image->width = sprite->width;
     image->height = sprite->height;
     image->format = format;
+    image->source_alpha = source_alpha;
+    image->canvas_width = canvas_width;
+    image->canvas_height = canvas_height;
+    image->source_x = source_x;
+    image->source_y = source_y;
     image->texture = gpu_new_texture(image->width, image->height,
                                      format == PIXEL_32 ? GL_RGBA8 : GPU_INDEX_INTERNAL_FORMAT,
                                      format == PIXEL_32 ? GPU_PACKED_FORMAT : GPU_INDEX_FORMAT,
@@ -2297,6 +2335,19 @@ static gpu_image *gpu_sprite_image(s_sprite *sprite)
     image_cache[bucket] = image;
     stats.uploads++;
     return image;
+}
+
+/* Damon V. Caskey - 2026-11-29
+ * Geometry and filters must see the same authored canvas after alpha trimming.
+ * The separate physical dimensions continue to size uploads and mask samples. */
+static int gpu_source_width(const gpu_image *source)
+{
+    return source->source_alpha ? source->canvas_width : source->width;
+}
+
+static int gpu_source_height(const gpu_image *source)
+{
+    return source->source_alpha ? source->canvas_height : source->height;
 }
 
 /*
@@ -3004,13 +3055,15 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
     int split_coverage, translucent;
     int indexed = source && source->format == PIXEL_x8;
     int masked = mask != NULL;
+    int source_alpha = source && source->source_alpha != SPRITE_ALPHA_OPAQUE;
+    int partial_alpha = source && source->source_alpha == SPRITE_ALPHA_PARTIAL;
     int blend_mode = method->alpha > 0 ? method->alpha : 0;
     int resample = primitive ? DC_RESAMPLE_NEAREST : method->resample;
     /* Damon V. Caskey - 2026-11-29
      * Indexed sprites reserve index zero for coverage. Packed RGB sprites
      * have no reserved color: black stays visible unless the caller requests
-     * background transparency or a matching chroma rule. Mask opacity remains
-     * independent of source RGB and the unused packed high byte. */
+     * background transparency or a matching chroma rule. Authored PNG alpha
+     * supplies independent coverage; unmarked packed high bytes stay unused. */
     int color_key = !primitive && ((source_is_sprite && indexed) ||
                     (method->config & DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY));
     int needs_destination;
@@ -3030,9 +3083,13 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
 
     /* Filtered key edges contain fractional coverage even without an explicit
      * blend mode. Opaque filtered copies retain the snapshot-free fast path;
-     * partial coverage always reads the completed destination on the GPU. */
-    needs_destination = masked || blend_mode != 0 ||
-                        (resample != DC_RESAMPLE_NEAREST && (color_key || chroma_enabled));
+     * partial coverage always reads the completed destination on the GPU.
+     * Damon V. Caskey - 2026-11-29: nearest binary PNG cutouts only discard,
+     * while partial PNG alpha and reconstructed cutout edges need that same
+     * destination snapshot even when no blend mode was explicitly selected. */
+    needs_destination = masked || blend_mode != 0 || partial_alpha ||
+                        (resample != DC_RESAMPLE_NEAREST &&
+                         (color_key || chroma_enabled || source_alpha));
 
     if(depth_enabled && source && source->owner && source->depth_owner)
     {
@@ -3044,8 +3101,10 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
             {
                 depth_scale_x = 1.0f / depth_map->image->width;
                 depth_scale_y = 1.0f / depth_map->image->height;
-                depth_offset_x = sprite->offsetx * depth_scale_x;
-                depth_offset_y = sprite->offsety * depth_scale_y;
+                /* Intrinsic-alpha coordinates already address the original
+                 * canvas. Legacy cropped sources still need their crop added. */
+                depth_offset_x = source_alpha ? 0.0f : sprite->offsetx * depth_scale_x;
+                depth_offset_y = source_alpha ? 0.0f : sprite->offsety * depth_scale_y;
             }
         }
         else
@@ -3063,10 +3122,15 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
         if(!isfinite(adjust0) || !isfinite(adjust65535)) return 0;
     }
     /* Masks override blend modes. Fully covered mask pixels remain opaque;
-     * filtered coverage gets a separate no-write draw for its soft edge. */
+     * filtered coverage gets a separate no-write draw for its soft edge.
+     * Damon V. Caskey - 2026-11-29: intrinsic PNG alpha joins this per-fragment
+     * split instead of making every texel translucent. Its opaque interiors
+     * retain depth writes while fractional coverage only tests existing depth. */
     translucent = !masked && blend_mode != 0;
     split_coverage = depth_enabled && !translucent &&
-                     (masked || (resample != DC_RESAMPLE_NEAREST && (color_key || chroma_enabled)));
+                     (masked || partial_alpha ||
+                      (resample != DC_RESAMPLE_NEAREST &&
+                       (color_key || chroma_enabled || source_alpha)));
 
     /* Finish resource preparation before touching destination pixels. Empty
      * or fully clipped geometry is already a successful, completed draw. */
@@ -3163,8 +3227,14 @@ static int gpu_render_quads(gpu_image *target, gpu_image *source, gpu_image *mas
     gpu_uniform_pair(draw_uniforms->target_size, &gl_state.material.target_size,
                       (float)target->width, (float)target->height);
     gpu_uniform_pair(draw_uniforms->source_size, &gl_state.material.source_size,
-                      source ? (float)source->width : 1.0f,
-                      source ? (float)source->height : 1.0f);
+                      source ? (float)gpu_source_width(source) : 1.0f,
+                      source ? (float)gpu_source_height(source) : 1.0f);
+    gpu_uniform_integer(draw_uniforms->source_alpha, &gl_state.material.source_alpha, source_alpha);
+    gpu_uniform_pair(draw_uniforms->source_texture_size, &gl_state.material.source_texture_size,
+                      source ? (float)source->width : 1.0f, source ? (float)source->height : 1.0f);
+    gpu_uniform_pair(draw_uniforms->source_texture_offset, &gl_state.material.source_texture_offset,
+                      source_alpha ? (float)source->source_x : 0.0f,
+                      source_alpha ? (float)source->source_y : 0.0f);
     gpu_uniform_integer(draw_uniforms->source, &gl_state.material.source, 0);
     gpu_uniform_integer(draw_uniforms->palette, &gl_state.material.palette, 1);
     /* Palette selection changes a row coordinate rather than replacing a
@@ -3578,7 +3648,8 @@ static int gpu_render_curve_image(gpu_image *target, gpu_image *source, gpu_imag
             parameters->x = (int)((long long)x + (long long)i * method->xspan);
             parameters->y = (int)((long long)y + (long long)j * method->yspan);
             entry = gpu_prepare_curve(parameters, method);
-            if(!entry || !gpu_collect_curve(&entry->mesh, method, source->width, source->height))
+            if(!entry || !gpu_collect_curve(&entry->mesh, method,
+                                             gpu_source_width(source), gpu_source_height(source)))
             {
                 engine_profile_span_end(scope, EP_SPAN_GPU_GEOMETRY);
                 if(submitted) gpu_fatal("repeated curve preparation");
@@ -3721,8 +3792,8 @@ static int gpu_render_image(gpu_image *target, gpu_image *source, gpu_image *mas
         native_failure = EP_FALLBACK_TRANSFORM;
         return 0;
     }
-    parameters.source_width = source->width;
-    parameters.source_height = source->height;
+    parameters.source_width = gpu_source_width(source);
+    parameters.source_height = gpu_source_height(source);
     parameters.target_width = target->width;
     parameters.target_height = target->height;
     parameters.centerx = centerx;
@@ -4072,6 +4143,7 @@ static int gpu_sprite_draw_body(s_screen *dest, s_sprite *sprite, int x, int y, 
 {
     gpu_image *target, *source, *mask = NULL;
     const unsigned char *palette;
+    long long centerx, centery;
     native_failure = EP_FALLBACK_OTHER;
     if(!dest || !sprite || dest->pixelformat != PIXEL_32)
     {
@@ -4108,7 +4180,19 @@ static int gpu_sprite_draw_body(s_screen *dest, s_sprite *sprite, int x, int y, 
     }
     palette = method && (method->config & DRAWMETHOD_CONFIG_ENABLED) && method->table
             ? method->table : sprite->palette;
-    if(gpu_render_image(target, source, mask, palette, x, y, sprite->centerx, sprite->centery, 1, method))
+    /* Damon V. Caskey - 2026-11-29
+     * Stored pivots remain relative to the tight crop for script/cache ABI.
+     * Recover the original pivot for virtual-canvas geometry, including rows,
+     * affine transforms and curves whose sampling depends on canvas extent.
+     * Transparent virtual taps avoid both clamped outlines and filter padding. */
+    centerx = (long long)sprite->centerx + (source->source_alpha ? source->source_x : 0);
+    centery = (long long)sprite->centery + (source->source_alpha ? source->source_y : 0);
+    if(centerx < INT_MIN || centerx > INT_MAX || centery < INT_MIN || centery > INT_MAX)
+    {
+        native_failure = EP_FALLBACK_TRANSFORM;
+        goto fallback;
+    }
+    if(gpu_render_image(target, source, mask, palette, x, y, (int)centerx, (int)centery, 1, method))
     {
         return 1;
     }

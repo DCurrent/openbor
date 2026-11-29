@@ -17,8 +17,9 @@ s_bitmap *loadbitmap(char *filename, char *packfile, int format);
 /*
  * Damon V. Caskey
  * 2026-11-29
- * Detect indexed/RGB24 sprite artwork. indexed_format selects PIXEL_8 or
- * PIXEL_x8 for indexed sources; RGB input always returns packed PIXEL_32.
+ * Detect indexed/RGB24/RGBA32 sprite artwork. indexed_format selects PIXEL_8
+ * or PIXEL_x8 for indexed sources; RGB/RGBA input uses packed PIXEL_32 with
+ * native PNG transparency classified in source_alpha (including RGB tRNS).
  * Font images, palette sources and opacity masks use loadbitmap instead.
  */
 s_bitmap *loadspritebitmap(char *filename, char *packfile, int indexed_format);
