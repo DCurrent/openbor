@@ -411,7 +411,7 @@ static void dispatch_event(s_meshmap_pending_event *pending)
     entity *e, *saved_self;
     uint64_t generation, saved_pool, saved_unique;
     static const char *const locals[] = {
-        "self", "collection", "event", "reason", "scope", "id", "generation",
+        "self", "collection", "event", "reason", "scope", "bank", "id", "generation",
         "area", "sector", "room", "index", "pool_id", "unique_id", "entity_type",
         "playerindex", "occupants_before", "occupants_after", "x", "y", "z",
         "axis", "contact_kind", "contact_x", "contact_y", "contact_z",
@@ -438,6 +438,7 @@ static void dispatch_event(s_meshmap_pending_event *pending)
     local_integer(script, "event", event->kind);
     local_integer(script, "reason", event->reason);
     local_integer(script, "scope", event->depth);
+    local_integer(script, "bank", meshmap_bank_type_from_depth(event->depth));
     local_unsigned(script, "id", event->id);
     local_unsigned(script, "generation", event->generation);
     local_integer(script, "area", event->depth >= 1 ? (int)meshmap_id_slot(event->id, 0) : -1);

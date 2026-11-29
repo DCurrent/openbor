@@ -46,6 +46,7 @@ typedef struct event_record
     char path[96];
     entity *subject;
     s_meshmap_event event;
+    e_meshmap_bank_type bank;
     uint64_t entity_type;
     int64_t playerindex;
 } event_record;
@@ -177,6 +178,7 @@ int Script_Execute(Script *script)
     record->event.kind = integer_local(fixture, "event");
     record->event.reason = integer_local(fixture, "reason");
     record->event.depth = (unsigned)integer_local(fixture, "scope");
+    record->bank = (e_meshmap_bank_type)integer_local(fixture, "bank");
     record->event.id = (uint32_t)unsigned_local(fixture, "id");
     record->event.generation = unsigned_local(fixture, "generation");
     record->event.entity.pool_id = unsigned_local(fixture, "pool_id");
@@ -297,6 +299,10 @@ static s_meshmap *wall(uint32_t id)
 
 static void test_hierarchy_and_identity(void)
 {
+    static const e_meshmap_bank_type expected_banks[] = {
+        MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR, MESHMAP_BANK_ROOM,
+        MESHMAP_BANK_MESH, MESHMAP_BANK_NONE
+    };
     unsigned depth;
     s_meshmap_gate gate = bounds();
     entity *e;
@@ -314,6 +320,15 @@ static void test_hierarchy_and_identity(void)
     for(depth = 0; depth < 5; ++depth)
     {
         CHECK(records[depth].event.depth == depth && records[depth].subject == e);
+        CHECK(records[depth].bank == expected_banks[depth]);
+        if(depth < 4)
+        {
+            unsigned native_depth = 99;
+            s_meshmap_bank *owner;
+            CHECK(meshmap_bank_depth_from_type(records[depth].bank, &native_depth));
+            owner = meshmap_bank_get(level->meshmaps, native_depth, records[depth].event.id, 0);
+            CHECK(native_depth == depth && owner && owner->generation == records[depth].event.generation);
+        }
         CHECK(records[depth].event.entity.pool_id == 149 && records[depth].event.entity.unique_id == e->unique_id);
         CHECK(records[depth].entity_type == TYPE_PLAYER && records[depth].playerindex == 2);
         CHECK(records[depth].event.occupants_before == 0 && records[depth].event.occupants_after == 1);
@@ -326,6 +341,7 @@ static void test_hierarchy_and_identity(void)
     for(depth = 0; depth < 5; ++depth)
     {
         CHECK(records[5 + depth].event.depth == 4 - depth);
+        CHECK(records[5 + depth].bank == expected_banks[4 - depth]);
         CHECK(records[5 + depth].event.reason == MESHMAP_EVENT_REASON_TELEPORT);
         CHECK(records[5 + depth].event.occupants_after == 0);
     }

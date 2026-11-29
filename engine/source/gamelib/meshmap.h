@@ -19,6 +19,19 @@
 #define MESHMAP_GROUP_NONE UINT32_MAX
 #define MESHMAP_EPSILON 0.000001
 
+/* Public bank kinds name the child slots a bank contains. Native hierarchy
+ * traversal keeps its ordinal depth: root owns areas, area owns sectors,
+ * sector owns rooms, and room owns meshes. Single-bank operations require
+ * exactly one kind; NONE and combinations do not select a bank. */
+typedef enum e_meshmap_bank_type
+{
+    MESHMAP_BANK_NONE = 0u,
+    MESHMAP_BANK_AREA = 1u << 0,
+    MESHMAP_BANK_SECTOR = 1u << 1,
+    MESHMAP_BANK_ROOM = 1u << 2,
+    MESHMAP_BANK_MESH = 1u << 3
+} e_meshmap_bank_type;
+
 typedef enum e_meshmap_axis
 {
     MESHMAP_AXIS_X = 0,
@@ -202,6 +215,11 @@ int meshmap_config_valid(const s_meshmap_config *config);
 int meshmap_gate_valid(const s_meshmap_gate *gate);
 int meshmap_pack_id(unsigned area, unsigned sector, unsigned room, unsigned map, uint32_t *id);
 unsigned meshmap_id_slot(uint32_t id, unsigned depth);
+/* Invalid kinds leave the caller's depth untouched. Invalid native depths
+ * map to NONE; invalid/composite kinds have no display name. */
+int meshmap_bank_depth_from_type(e_meshmap_bank_type type, unsigned *depth);
+e_meshmap_bank_type meshmap_bank_type_from_depth(unsigned depth);
+const char *meshmap_bank_type_name(e_meshmap_bank_type type);
 
 s_meshmap_store *meshmap_store_create(void);
 void meshmap_store_free(s_meshmap_store *store);

@@ -84,6 +84,7 @@ typedef enum e_meshmap_properties
 typedef enum e_meshmap_bank_properties
 {
     MESHMAP_BANK_PROPERTY_EXISTS,
+    /* Returns one MESHMAP_BANK_* selector accepted by bank property functions. */
     MESHMAP_BANK_PROPERTY_DEPTH,
     MESHMAP_BANK_PROPERTY_PRESENT_MASK,
     MESHMAP_BANK_PROPERTY_ACTIVE_MASK,

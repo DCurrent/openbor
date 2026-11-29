@@ -266,16 +266,26 @@ meshmap_slope_limit degrees
 meshmap_layer layer
 meshmap_active enabled
 meshmap_bounds min_x min_y min_z max_x max_y max_z [gate_mode]
+meshmap_script_enter path_or_none
+meshmap_script_exit path_or_none
+meshmap_script_block path_or_none
 
 meshmap_area min_x min_y min_z max_x max_y max_z [gate_mode]
 meshmap_sector min_x min_y min_z max_x max_y max_z [gate_mode]
 meshmap_room min_x min_y min_z max_x max_y max_z [gate_mode]
 
-meshmap_bank depth min_x min_y min_z max_x max_y max_z [gate_mode]
-meshmap_mask depth none
-meshmap_mask depth all
-meshmap_mask depth slots slot [slot ...]
+meshmap_bank bank_type min_x min_y min_z max_x max_y max_z [gate_mode]
+meshmap_mask bank_type none
+meshmap_mask bank_type all
+meshmap_mask bank_type slots slot [slot ...]
+meshmap_bank_script_enter bank_type path_or_none
+meshmap_bank_script_exit bank_type path_or_none
 ```
+
+`bank_type` is one case-insensitive name: `area`, `sector`, `room` or
+`mesh`. It identifies the kind of children held by the bank. Numeric bank
+selectors and combined names are rejected. Script paths use `none` to clear
+the corresponding handler.
 
 ### Select a map and configure it
 
@@ -326,11 +336,14 @@ selected map, so a failed load preserves its previous properties.
 
 Bank declarations can precede maps. `meshmap_area`, `meshmap_sector` and
 `meshmap_room` configure the area, sector and room along the selected path.
-`meshmap_bank` selects an ancestor by depth along that same path. These
-commands create banks when needed and leave the selected map address
-unchanged. Ancestors created implicitly by a map start with unrestricted
-gates. The default `gate_mode` is 0, current position; 1 selects the optional
-current body box. `meshmap_bounds` adds the same kind of gate to the map.
+`meshmap_bank` selects a bank by the kind of children it contains along that
+same path. For example, `meshmap_bank sector` configures the selected area,
+which holds sectors; `meshmap_bank area` configures the collection root,
+which holds areas. These commands create banks when needed and leave the
+selected map address unchanged. Ancestors created implicitly by a map start
+with unrestricted gates. The default `gate_mode` is 0, current position;
+1 selects the optional current body box. `meshmap_bounds` adds the same kind
+of gate to the map.
 
 `meshmap_config` replaces the map's complete flag selection with the named
 flags on that line. The names are combined internally. For example,
@@ -428,32 +441,46 @@ area 1, sector 2, room 3, map 4 has ID 270532 (`0x0420C4`).
 
 The collection stores nested 64-slot banks and allocates children only when
 needed. Declaring a map does not allocate all possible addresses. Each bank
-has a present mask and an active mask. Only existing, active children are
-visited; disabling a parent removes its descendants from collision and
-drawing without freeing their resources.
+has a present mask and an active mask. Collision and rendering visit only
+existing, active children; disabling a parent removes its descendants from
+collision and drawing without freeing their resources.
 
-| Bank depth | Bank addressed | Child slots refer to |
-| ---: | --- | --- |
-| 0 | Collection root | Areas |
-| 1 | Selected area | Sectors |
-| 2 | Selected area/sector | Rooms |
-| 3 | Selected area/sector/room | Maps |
+| Level-sheet bank type | Script constant | Bank addressed | Child slots refer to |
+| --- | --- | --- | --- |
+| `area` | `MESHMAP_BANK_AREA` | Collection root | Areas |
+| `sector` | `MESHMAP_BANK_SECTOR` | Selected area | Sectors |
+| `room` | `MESHMAP_BANK_ROOM` | Selected area/sector | Rooms |
+| `mesh` | `MESHMAP_BANK_MESH` | Selected area/sector/room | Mesh maps |
+
+Bank types name the **children**, while the bank's range and handlers belong
+to the container shown in the third column. Each script call selects exactly
+one named bank constant. These constants are individual flags, but combining
+them does not identify a bank. `MESHMAP_BANK_NONE` represents no bank and is
+not a valid bank selector.
 
 Native bank commands derive their path from the current `meshmap_index`.
-Depth 0 selects the collection root, regardless of that address. Depths 1,
-2 and 3 select its area, sector and room. The shortcut bounds commands
-`meshmap_area`, `meshmap_sector` and `meshmap_room` use those three depths.
-Neither bounds nor mask commands change the selected map.
+`area` selects the collection root regardless of that address; the other
+types select the appropriate container on its path. The shortcut bounds
+commands name the bounded container directly:
+
+| Shortcut bounds command | Equivalent bank bounds command |
+| --- | --- |
+| `meshmap_area ...` | `meshmap_bank sector ...` |
+| `meshmap_sector ...` | `meshmap_bank room ...` |
+| `meshmap_room ...` | `meshmap_bank mesh ...` |
+
+Bounds, mask and handler commands leave the selected map address unchanged.
 
 Script bank APIs still take an explicit packed prefix in full map-ID
-format. Components below the requested depth are ignored. Prefix 270532
-therefore addresses area 1 at depth 1, sector 1/2 at depth 2, or room 1/2/3
-at depth 3. The script root convention is depth 0, prefix 0.
+format. Components below the selected container are ignored. Prefix 270532
+therefore selects area 1 with `MESHMAP_BANK_SECTOR`, sector 1/2 with
+`MESHMAP_BANK_ROOM`, or room 1/2/3 with `MESHMAP_BANK_MESH`. Use
+`MESHMAP_BANK_AREA` with prefix 0 for the collection root.
 
 `meshmap_mask` replaces a bank's active selection. Use `slots` followed by
 ordinary child indices from 0 through 63, `none` to disable every child, or
 `all` to enable every child present when the command runs. `none` and `all`
-appear alone after the depth. Keywords are case-insensitive. The `slots`
+appear alone after the bank type. Keywords are case-insensitive. The `slots`
 keyword identifies a list of indices; the engine builds its internal mask.
 Each selected slot must already exist. Packed numeric masks are rejected.
 
@@ -461,13 +488,13 @@ For example, when areas 0 and 1 already exist:
 
 ```text
 # Keep these two areas active and disable the other areas.
-meshmap_mask 0 slots 0 1
+meshmap_mask area slots 0 1
 
 # Temporarily disable every area while retaining their resources.
-meshmap_mask 0 none
+meshmap_mask area none
 
 # Enable every area that currently exists.
-meshmap_mask 0 all
+meshmap_mask area all
 ```
 
 The active selection cannot include a nonexistent child. Creating children
@@ -478,9 +505,10 @@ disabled area, sector or room.
 ### Position gates and optional body gates
 
 Every bank and map can have a creator-authored XYZ minimum/maximum range.
-Each enabled range is checked before descending further. The point gate uses
-the entity's **current position**. The body gate uses overlap with its
-**current body box**. Bounds comparisons include the boundary.
+For terrain collision, each enabled range is checked before descending
+further. The point gate uses the entity's **current position**. The body gate
+uses overlap with its **current body box**. Bounds comparisons include the
+boundary.
 
 Neither test expands its range to include velocity, a future position or
 swept body bounds. Creators must overlap or enlarge applicability ranges
@@ -489,9 +517,9 @@ whose admission snapshot lies outside a bank can skip that bank even when
 its requested move would reach terrain inside it.
 
 The optional body snapshot comes from active frame body boxes, including
-facing, with a model-size fallback. It is only constructed when an enabled
-body gate exists in the collection. Selecting body admission does not
-change detailed terrain collision into a full moving-AABB solver.
+facing, with a model-size fallback. Collision queries construct it when an
+enabled body gate exists in the collection. Selecting body admission does
+not change detailed terrain collision into a full moving-AABB solver.
 
 After admission, the mesh collision code can trace the requested movement
 through the relevant cells. That detailed work does not change the simple
@@ -662,6 +690,7 @@ Function signatures:
 get_meshmap_property(collection, id, property [, column, row])
 set_meshmap_property(collection, id, property, value [, column, row])
 set_meshmap_property(collection, id, MESHMAP_PROPERTY_DEPTH, path [, adjust_0, adjust_65535])
+get_meshmap_property(collection, id, MESHMAP_PROPERTY_OCCUPANT, pool_id)
 ```
 
 `SAMPLE` uses column and row. `DEPTH` optionally accepts two adjustment
@@ -693,6 +722,9 @@ endpoints after its path. Prefix every suffix below with
 | `GATE_ENABLED` | Read/write | 0 makes this gate unrestricted |
 | `GATE_MODE` | Read/write | `MESHMAP_GATE_POSITION` or `MESHMAP_GATE_BODY` |
 | `MIN_X`, `MIN_Y`, `MIN_Z`, `MAX_X`, `MAX_Y`, `MAX_Z` | Read/write | Creator-authored world gate bounds |
+| `SCRIPT_ENTER`, `SCRIPT_EXIT`, `SCRIPT_BLOCK` | Read/write | Handler script path; set to `NULL()` or an empty string to remove |
+| `OCCUPANT_COUNT` | Read | Number of entities currently observed inside this map's range |
+| `OCCUPANT` | Read | Membership as 0/1; append the entity's pool ID |
 
 IDs, selectors, sample coordinates and booleans require integer arguments.
 Use named constants for flags. Geometric quantities accept finite numeric
@@ -746,19 +778,25 @@ allocation needs to be released.
 ### Bank properties
 
 ```text
-get_meshmap_bank_property(collection, depth, prefix, property)
-set_meshmap_bank_property(collection, depth, prefix, property, value)
+get_meshmap_bank_property(collection, bank_type, prefix, property)
+set_meshmap_bank_property(collection, bank_type, prefix, property, value)
 
-get_meshmap_bank_property(collection, depth, prefix, child_property, slot)
-set_meshmap_bank_property(collection, depth, prefix, child_property, value, slot)
+get_meshmap_bank_property(collection, bank_type, prefix, child_property, slot)
+set_meshmap_bank_property(collection, bank_type, prefix, child_property, value, slot)
+get_meshmap_bank_property(collection, bank_type, prefix, MESHMAP_BANK_PROPERTY_OCCUPANT, pool_id)
 ```
+
+Pass exactly one of `MESHMAP_BANK_AREA`, `MESHMAP_BANK_SECTOR`,
+`MESHMAP_BANK_ROOM` or `MESHMAP_BANK_MESH` as `bank_type`. The selector names
+the bank's immediate children. `MESHMAP_BANK_NONE`, combined flags and
+unrecognized values are rejected.
 
 Prefix the following names with `MESHMAP_BANK_PROPERTY_`:
 
 | Suffix | Access | Meaning |
 | --- | --- | --- |
 | `EXISTS` | Read/write | Create or remove the selected bank |
-| `DEPTH` | Read | Depth 0..3 |
+| `DEPTH` | Read | Selected `MESHMAP_BANK_*` type flag, suitable for reuse as `bank_type` |
 | `PRESENT_MASK` | Read | Opaque selection of existing immediate children; assign to `ACTIVE_MASK` to enable them |
 | `ACTIVE_MASK` | Read/write | Enabled immediate children; use an opaque returned mask or `MESHMAP_BANK_MASK_NONE` |
 | `CHILD_PRESENT` | Read | Whether the selected immediate child exists; extra `slot` argument |
@@ -766,20 +804,25 @@ Prefix the following names with `MESHMAP_BANK_PROPERTY_`:
 | `CHILD_COUNT` | Read | Number of present immediate children |
 | `GATE_ENABLED`, `GATE_MODE` | Read/write | Gate activation and position/body mode |
 | `MIN_X`, `MIN_Y`, `MIN_Z`, `MAX_X`, `MAX_Y`, `MAX_Z` | Read/write | World gate bounds |
+| `SCRIPT_ENTER`, `SCRIPT_EXIT` | Read/write | Handler script path; set to `NULL()` or an empty string to remove |
+| `OCCUPANT_COUNT` | Read | Number of entities currently observed inside this bank's range |
+| `OCCUPANT` | Read | Membership as 0/1; append the entity's pool ID |
+| `GENERATION` | Read | Allocation identity; changes when the bank is recreated |
 
-Removing a bank also removes its descendants. Removing depth 0 clears the
-collection while retaining the level-owned collection handle. Removing one
-map does not automatically prune its empty ancestor banks.
+Removing a bank also removes its descendants. Removing the
+`MESHMAP_BANK_AREA` bank clears the collection while retaining the level-owned
+collection handle. Removing one map does not automatically prune its empty
+ancestor banks.
 
 Use `CHILD_PRESENT` and `CHILD_ACTIVE` for individual slots. The slot is an
 ordinary index from 0 through 63. It follows the value in the setter:
 
 ```c
 // Disable area 1 while preserving every other area's active state.
-if(get_meshmap_bank_property(maps, 0, 0,
+if(get_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_AREA"), 0,
     openborconstant("MESHMAP_BANK_PROPERTY_CHILD_PRESENT"), 1))
 {
-    set_meshmap_bank_property(maps, 0, 0,
+    set_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_AREA"), 0,
         openborconstant("MESHMAP_BANK_PROPERTY_CHILD_ACTIVE"), 0, 1);
 }
 ```
@@ -788,9 +831,9 @@ To enable every currently present child, pass the opaque `PRESENT_MASK`
 value to `ACTIVE_MASK`:
 
 ```c
-set_meshmap_bank_property(maps, 0, 0,
+set_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_AREA"), 0,
     openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"),
-    get_meshmap_bank_property(maps, 0, 0,
+    get_meshmap_bank_property(maps, openborconstant("MESHMAP_BANK_AREA"), 0,
         openborconstant("MESHMAP_BANK_PROPERTY_PRESENT_MASK")));
 ```
 
@@ -800,20 +843,128 @@ narrower integer type, so every slot is preserved:
 
 ```c
 void saved_mask = get_meshmap_bank_property(
-    maps, 0, 0, openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"));
+    maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+    openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"));
 
 set_meshmap_bank_property(
-    maps, 0, 0, openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"),
+    maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+    openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"),
     openborconstant("MESHMAP_BANK_MASK_NONE"));
 
 // Later, while these children still exist:
 set_meshmap_bank_property(
-    maps, 0, 0, openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"), saved_mask);
+    maps, openborconstant("MESHMAP_BANK_AREA"), 0,
+    openborconstant("MESHMAP_BANK_PROPERTY_ACTIVE_MASK"), saved_mask);
 ```
 
 Configure individual gate bounds while `GATE_ENABLED` is 0, then enable
 the gate after all six values form a valid box. This avoids invalid
 intermediate ranges during a multi-property edit.
+
+## Bank and mesh events
+
+Each bank can own entry and exit scripts. Each individual mesh can own entry,
+exit and blocking scripts. Handlers belong to the selected bank or mesh and receive
+the entity that caused the event as `self`.
+
+Define the detection range with the bank's bounds or `meshmap_bounds` for
+an individual mesh. Entry and exit use the intersection of that node's range
+and every ancestor range. Position mode observes the entity's reference
+point; body mode observes overlap with its current body box. Unrestricted
+nodes admit every entity admitted by their ancestors. Range observation remains
+active when collision or drawing is disabled, including when a bank's child
+active mask is empty. This lets a region's entry handler enable its contents.
+
+For example, these declarations assign handlers to room 1/2/3 and mesh
+1/2/3/4. The room contains meshes, so its bank selector is `mesh`:
+
+```text
+meshmap_index 1 2 3 4
+
+meshmap_bank mesh 0 -128 0 1024 512 256
+meshmap_bank_script_enter mesh data/scripts/terrain/room_enter.c
+meshmap_bank_script_exit mesh data/scripts/terrain/room_exit.c
+
+meshmap_bounds 128 -64 32 512 256 224
+meshmap_script_enter data/scripts/terrain/mesh_enter.c
+meshmap_script_exit data/scripts/terrain/mesh_exit.c
+meshmap_script_block data/scripts/terrain/mesh_block.c
+```
+
+Use `none` in place of a path to remove that handler. Script properties
+`SCRIPT_ENTER`, `SCRIPT_EXIT` and, for individual meshes, `SCRIPT_BLOCK`
+provide the same assignment. Setting a script property to `NULL()` or an
+empty string removes its handler.
+
+Committed movement can produce both entry and exit when an entity crosses
+a range within one update. Simultaneous entries run from outer containers
+to inner nodes; simultaneous exits run from inner nodes to outer containers.
+Direct position changes reconcile membership at the resulting position.
+Callbacks run after native entity updates, and events generated by a callback
+wait until the next dispatch. Handlers can therefore change bank contents,
+replace handlers or remove their owner without interrupting a terrain query.
+
+Blocking events describe actual shortened or stopped movement against a
+mesh, including side contacts, ceilings and landings. Successful steps and
+ramps do not produce blocking events for the speculative contacts used to
+find their accepted route.
+
+### Handler locals
+
+`bank` identifies the owner's child-bank type. `scope` identifies the owner
+itself. Their values serve different purposes:
+
+| Handler owner | `bank` | `scope` |
+| --- | --- | --- |
+| Level collection | `MESHMAP_BANK_AREA` | `MESHMAP_EVENT_SCOPE_LEVEL` |
+| Selected area | `MESHMAP_BANK_SECTOR` | `MESHMAP_EVENT_SCOPE_AREA` |
+| Selected sector | `MESHMAP_BANK_ROOM` | `MESHMAP_EVENT_SCOPE_SECTOR` |
+| Selected room | `MESHMAP_BANK_MESH` | `MESHMAP_EVENT_SCOPE_ROOM` |
+| Individual mesh | `MESHMAP_BANK_NONE` | `MESHMAP_EVENT_SCOPE_MESH` |
+
+For bank callbacks, pass `collection`, `bank` and `id` directly to a bank
+property getter or setter. For individual mesh callbacks, pass `collection`
+and `id` to the corresponding mesh property functions.
+
+| Local | Meaning |
+| --- | --- |
+| `self` | Triggering entity; may be NULL for an exit delivered after its lifetime has ended |
+| `collection`, `bank`, `scope`, `id`, `generation` | Owner collection, bank type, owner scope, packed address/prefix and allocation identity |
+| `event` | `MESHMAP_EVENT_ENTER`, `MESHMAP_EVENT_EXIT` or `MESHMAP_EVENT_BLOCK` |
+| `reason` | Transition reason, using a `MESHMAP_EVENT_REASON_*` constant |
+| `area`, `sector`, `room`, `index` | Address components; components below the owner's scope are -1 |
+| `pool_id`, `unique_id`, `entity_type`, `playerindex` | Entity identity and classification captured for the event |
+| `occupants_before`, `occupants_after` | Membership counts immediately before and after the transition |
+| `x`, `y`, `z` | Entity position at the reported transition |
+| `fraction` | Entry/exit position along the committed movement segment, from 0 through 1 |
+| `axis`, `contact_kind` | Blocking axis and `MESHMAP_CONTACT_SIDE`, `MESHMAP_CONTACT_CEILING` or `MESHMAP_CONTACT_LANDING` |
+| `contact_x`, `contact_y`, `contact_z` | Mesh contact position for a blocking event |
+| `normal_x`, `normal_y`, `normal_z` | Contact normal for a blocking event |
+| `requested_x`, `requested_y`, `requested_z` | Requested movement for a blocking event |
+| `accepted_x`, `accepted_y`, `accepted_z` | Accepted movement for a blocking event |
+| `boundary`, `walkable` | Whether the contact is a domain/hole boundary and whether it is walkable |
+
+`occupants_before == 0` identifies the first entry into a node;
+`occupants_after == 0` identifies the last exit. These values describe that
+specific event even when several transitions are waiting to be dispatched.
+Use them for region activation and encounter setup. Before unloading contents
+from an exit callback, query the owner's current `OCCUPANT_COUNT` and require
+it to be zero: another entity may have entered later in the same pending
+batch. The event's counts describe its transition, while the property returns
+the current observed membership.
+
+### Membership and entity pool IDs
+
+Nodes with an entry or exit handler keep membership in a lazily allocated
+bitset, with one bit per stable entity pool slot. The read-only entity
+property `ENTITY_PROPERTY_POOL_ID` returns that slot. Sorting the active
+entity list does not change it. Reusing the allocation for another entity
+keeps the pool ID and assigns a different `ENTITY_PROPERTY_UNIQUE_ID`.
+
+The map and bank `OCCUPANT` properties take the pool ID as their final
+argument. `OCCUPANT_COUNT` returns the current total. These queries describe
+the node's observed membership and return 0 when it has no entry or exit
+handler.
 
 ## Entity traversal, support and drop-through
 

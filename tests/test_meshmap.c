@@ -60,6 +60,39 @@ static int count_map(const s_meshmap *map, void *context)
     return 1;
 }
 
+static void test_bank_types(void)
+{
+    static const e_meshmap_bank_type kinds[] = {
+        MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR, MESHMAP_BANK_ROOM, MESHMAP_BANK_MESH
+    };
+    static const char *const names[] = {"area", "sector", "room", "mesh"};
+    unsigned value, depth;
+    CHECK(MESHMAP_BANK_NONE == 0);
+    for(value = 0; value < 4; ++value)
+    {
+        depth = 99;
+        CHECK(kinds[value] == (1u << value));
+        CHECK(meshmap_bank_depth_from_type(kinds[value], &depth) && depth == value);
+        CHECK(meshmap_bank_type_from_depth(value) == kinds[value]);
+        CHECK(!strcmp(meshmap_bank_type_name(kinds[value]), names[value]));
+        CHECK(!meshmap_bank_depth_from_type(kinds[value], NULL));
+    }
+    CHECK(!strcmp(meshmap_bank_type_name(MESHMAP_BANK_NONE), "none"));
+    for(value = 0; value < 32; ++value)
+    {
+        if(value == 1 || value == 2 || value == 4 || value == 8) continue;
+        depth = 99;
+        CHECK(!meshmap_bank_depth_from_type((e_meshmap_bank_type)value, &depth));
+        CHECK(depth == 99);
+        if(value) CHECK(meshmap_bank_type_name((e_meshmap_bank_type)value) == NULL);
+    }
+    depth = 99;
+    CHECK(!meshmap_bank_depth_from_type((e_meshmap_bank_type)-1, &depth) && depth == 99);
+    CHECK(meshmap_bank_type_name((e_meshmap_bank_type)-1) == NULL);
+    CHECK(meshmap_bank_type_from_depth(4) == MESHMAP_BANK_NONE);
+    CHECK(meshmap_bank_type_from_depth(UINT32_MAX) == MESHMAP_BANK_NONE);
+}
+
 static void test_sparse_banks(void)
 {
     s_meshmap_store *store = meshmap_store_create();
@@ -820,6 +853,7 @@ static void test_vertical_body_sweeps(void)
 
 int main(void)
 {
+    test_bank_types();
     test_sparse_banks();
     test_resource_transactions();
     test_triangle_geometry();

@@ -172,6 +172,47 @@ unsigned meshmap_id_slot(uint32_t id, unsigned depth)
     return (id >> (18 - depth * 6)) & 63u;
 }
 
+int meshmap_bank_depth_from_type(e_meshmap_bank_type type, unsigned *depth)
+{
+    unsigned result;
+    if(!depth) return 0;
+    switch(type)
+    {
+    case MESHMAP_BANK_AREA: result = 0; break;
+    case MESHMAP_BANK_SECTOR: result = 1; break;
+    case MESHMAP_BANK_ROOM: result = 2; break;
+    case MESHMAP_BANK_MESH: result = 3; break;
+    default: return 0;
+    }
+    *depth = result;
+    return 1;
+}
+
+e_meshmap_bank_type meshmap_bank_type_from_depth(unsigned depth)
+{
+    switch(depth)
+    {
+    case 0: return MESHMAP_BANK_AREA;
+    case 1: return MESHMAP_BANK_SECTOR;
+    case 2: return MESHMAP_BANK_ROOM;
+    case 3: return MESHMAP_BANK_MESH;
+    default: return MESHMAP_BANK_NONE;
+    }
+}
+
+const char *meshmap_bank_type_name(e_meshmap_bank_type type)
+{
+    switch(type)
+    {
+    case MESHMAP_BANK_NONE: return "none";
+    case MESHMAP_BANK_AREA: return "area";
+    case MESHMAP_BANK_SECTOR: return "sector";
+    case MESHMAP_BANK_ROOM: return "room";
+    case MESHMAP_BANK_MESH: return "mesh";
+    default: return NULL;
+    }
+}
+
 /*
  * Every allocated bank contains only 64 child pointers. Its two masks have
  * different purposes: present says which children exist; active says which

@@ -179,11 +179,11 @@ static void map_arguments(uint32_t id, int property)
     integer(2, property);
 }
 
-static void bank_arguments(unsigned depth, uint32_t prefix, int property)
+static void bank_arguments(unsigned bank_type, uint32_t prefix, int property)
 {
     prepare();
     pointer(0, level->meshmaps);
-    integer(1, (int)depth);
+    integer(1, (int)bank_type);
     integer(2, (int)prefix);
     integer(3, property);
 }
@@ -244,7 +244,7 @@ static void test_level_and_masks(void)
     integer(3, 1);
     expect(1, openbor_set_meshmap_property(argument_pointers, &result, 4));
     assert(store->map_count == 2);
-    bank_arguments(0, 0, MESHMAP_BANK_PROPERTY_ACTIVE_MASK);
+    bank_arguments(MESHMAP_BANK_AREA, 0, MESHMAP_BANK_PROPERTY_ACTIVE_MASK);
     expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
     assert(returned.vt == VT_UINTEGER64 && returned.ullVal == (UINT64_C(1) << 63 | 1));
     ScriptVariant_Copy(&saved, &returned);
@@ -317,7 +317,7 @@ static void test_indexed_bank_properties(void)
 {
     s_meshmap_store *store = level->meshmaps;
     const uint64_t present = store->root.present_mask;
-    bank_arguments(0, 0, MESHMAP_BANK_PROPERTY_CHILD_PRESENT);
+    bank_arguments(MESHMAP_BANK_AREA, 0, MESHMAP_BANK_PROPERTY_CHILD_PRESENT);
     integer(4, 63);
     expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 5));
     assert(returned.vt == VT_INTEGER && returned.lVal == 1);
@@ -366,11 +366,11 @@ static void test_indexed_bank_properties(void)
     expect(0, openbor_set_meshmap_bank_property(argument_pointers, &result, 6));
     assert(store->root.active_mask == present && store->root.present_mask == present);
 
-    bank_arguments(0, 0, MESHMAP_BANK_PROPERTY_CHILD_ACTIVE);
+    bank_arguments(MESHMAP_BANK_AREA, 0, MESHMAP_BANK_PROPERTY_CHILD_ACTIVE);
     integer(4, 0); integer(5, 63);
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 6));
     assert(!meshmap_is_active(store, MESHMAP_ID_MAX) && meshmap_is_active(store, 0));
-    bank_arguments(3, MESHMAP_ID_MAX, MESHMAP_BANK_PROPERTY_CHILD_ACTIVE);
+    bank_arguments(MESHMAP_BANK_MESH, MESHMAP_ID_MAX, MESHMAP_BANK_PROPERTY_CHILD_ACTIVE);
     integer(4, 1); integer(5, 63);
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 6));
     integer(4, 63);
@@ -379,7 +379,7 @@ static void test_indexed_bank_properties(void)
     map_arguments(MESHMAP_ID_MAX, MESHMAP_PROPERTY_ENABLED);
     expect(1, openbor_get_meshmap_property(argument_pointers, &result, 3));
     assert(returned.lVal == 0);
-    bank_arguments(0, 0, MESHMAP_BANK_PROPERTY_CHILD_ACTIVE);
+    bank_arguments(MESHMAP_BANK_AREA, 0, MESHMAP_BANK_PROPERTY_CHILD_ACTIVE);
     integer(4, 1); integer(5, 63);
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 6));
     assert(meshmap_is_active(store, MESHMAP_ID_MAX));
@@ -387,7 +387,7 @@ static void test_indexed_bank_properties(void)
     /* Whole-mask snapshots remain opaque exact values. NONE clears them, and
      * the returned PRESENT_MASK can reactivate all existing children without
      * requiring the creator to calculate any bit pattern. */
-    bank_arguments(0, 0, MESHMAP_BANK_PROPERTY_ACTIVE_MASK);
+    bank_arguments(MESHMAP_BANK_AREA, 0, MESHMAP_BANK_PROPERTY_ACTIVE_MASK);
     named_constant(4, "MESHMAP_BANK_MASK_NONE");
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
     assert(!store->root.active_mask && store->root.present_mask == present);
@@ -397,6 +397,135 @@ static void test_indexed_bank_properties(void)
     integer(3, MESHMAP_BANK_PROPERTY_ACTIVE_MASK);
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
     assert(store->root.active_mask == present);
+}
+
+/* Public bank kinds name the children each bank contains. Their flag values
+ * must never be mistaken for the numerical traversal depth used internally. */
+static void test_bank_type_selectors(void)
+{
+    static const unsigned kinds[] = {
+        MESHMAP_BANK_AREA, MESHMAP_BANK_SECTOR, MESHMAP_BANK_ROOM, MESHMAP_BANK_MESH
+    };
+    static const char *const names[] = {
+        "MESHMAP_BANK_AREA", "MESHMAP_BANK_SECTOR", "MESHMAP_BANK_ROOM", "MESHMAP_BANK_MESH"
+    };
+    static const int invalid_numbers[] = {
+        MESHMAP_BANK_NONE, MESHMAP_BANK_AREA | MESHMAP_BANK_SECTOR,
+        MESHMAP_BANK_SECTOR | MESHMAP_BANK_ROOM,
+        MESHMAP_BANK_AREA | MESHMAP_BANK_SECTOR | MESHMAP_BANK_ROOM | MESHMAP_BANK_MESH,
+        16, -1
+    };
+    static const unsigned slots[] = {2, 3, 4, 5};
+    s_level isolated = {0}, *previous_level = level;
+    s_meshmap_bank *banks[4];
+    s_meshmap *map;
+    uint32_t id;
+    unsigned depth, other, invalid, calls;
+
+    check_constant("MESHMAP_BANK_NONE", MESHMAP_BANK_NONE);
+    for(depth = 0; depth < 4; ++depth) check_constant(names[depth], kinds[depth]);
+    level = &isolated;
+    isolated.meshmaps = meshmap_store_create();
+    assert(isolated.meshmaps && meshmap_pack_id(slots[0], slots[1], slots[2], slots[3], &id));
+    map = meshmap_create(isolated.meshmaps, id);
+    assert(map);
+    for(depth = 0; depth < 4; ++depth)
+    {
+        banks[depth] = meshmap_bank_get(isolated.meshmaps, depth, id, 0);
+        assert(banks[depth]);
+    }
+
+    for(depth = 0; depth < 4; ++depth)
+    {
+        bank_arguments(kinds[depth], id, MESHMAP_BANK_PROPERTY_MIN_X);
+        named_constant(1, names[depth]);
+        decimal(4, -10.0 * (depth + 1));
+        expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
+        for(other = 0; other < 4; ++other)
+            assert(banks[other]->gate.bounds.min.x == (other <= depth ? -10.0 * (other + 1) : 0.0));
+
+        /* DEPTH returns a public kind that can be passed straight back as a
+         * selector; it does not expose the core's zero-based depth. */
+        integer(3, MESHMAP_BANK_PROPERTY_DEPTH);
+        expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
+        assert(returned.vt == VT_INTEGER && returned.lVal == (int)kinds[depth]);
+        ScriptVariant_Copy(&arguments[1], &returned);
+        integer(3, MESHMAP_BANK_PROPERTY_MIN_X);
+        expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
+        assert(returned.vt == VT_DECIMAL && returned.dblVal == -10.0 * (depth + 1));
+
+        bank_arguments(kinds[depth], id, MESHMAP_BANK_PROPERTY_SCRIPT_ENTER);
+        string(4, "data/scripts/named_bank.c");
+        calls = event_script_calls;
+        expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
+        assert(event_script_calls == calls + 1 && event_script_depth == depth);
+        assert(event_script_id == id && event_script_kind == MESHMAP_EVENT_ENTER);
+        integer(3, MESHMAP_BANK_PROPERTY_SCRIPT_EXIT);
+        expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
+        assert(event_script_depth == depth && event_script_kind == MESHMAP_EVENT_EXIT);
+
+        /* Child slots stay numeric, including 3 and 5 which are not valid
+         * single bank kinds. The selected bank alone changes activation. */
+        bank_arguments(kinds[depth], id, MESHMAP_BANK_PROPERTY_CHILD_PRESENT);
+        integer(4, (int)slots[depth]);
+        expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 5));
+        assert(returned.lVal == 1);
+        integer(3, MESHMAP_BANK_PROPERTY_CHILD_ACTIVE);
+        integer(4, 0); integer(5, (int)slots[depth]);
+        expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 6));
+        for(other = 0; other < 4; ++other)
+            assert(banks[other]->active_mask == (other == depth ? 0 : (UINT64_C(1) << slots[other])));
+        integer(4, (int)slots[depth]);
+        expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 5));
+        assert(returned.lVal == 0);
+        integer(4, 1);
+        expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 6));
+        assert(meshmap_is_active(isolated.meshmaps, id));
+    }
+
+    /* Reject NONE, combinations, unknown bits and non-integer values before
+     * lookup, deletion, allocation or handler installation can mutate state. */
+    for(invalid = 0; invalid < sizeof(invalid_numbers) / sizeof(*invalid_numbers) + 8; ++invalid)
+    {
+        bank_arguments(MESHMAP_BANK_AREA, id, MESHMAP_BANK_PROPERTY_EXISTS);
+        if(invalid < sizeof(invalid_numbers) / sizeof(*invalid_numbers))
+            integer(1, invalid_numbers[invalid]);
+        else switch(invalid - sizeof(invalid_numbers) / sizeof(*invalid_numbers))
+        {
+        case 0: decimal(1, MESHMAP_BANK_AREA); break;
+        case 1: decimal(1, 1.5); break;
+        case 2: string(1, "area"); break;
+        case 3: string(1, "MESHMAP_BANK_AREA"); break;
+        case 4: pointer(1, isolated.meshmaps); break;
+        case 5: pointer(1, NULL); break;
+        case 6: ScriptVariant_Clear(&arguments[1]); break;
+        case 7:
+            ScriptVariant_ChangeType(&arguments[1], VT_UINTEGER64);
+            arguments[1].ullVal = UINT64_MAX;
+            break;
+        }
+        calls = event_script_calls;
+        expect(0, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
+        integer(4, 0);
+        expect(0, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
+        integer(2, MESHMAP_ID_MAX); integer(4, 1);
+        expect(0, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
+        integer(2, (int)id); integer(3, MESHMAP_BANK_PROPERTY_SCRIPT_ENTER);
+        string(4, "data/scripts/rejected_bank.c");
+        expect(0, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
+        assert(event_script_calls == calls);
+        assert(isolated.meshmaps->map_count == 1 && isolated.meshmaps->bank_count == 4);
+        assert(meshmap_get(isolated.meshmaps, id) == map && !meshmap_get(isolated.meshmaps, MESHMAP_ID_MAX));
+        for(depth = 0; depth < 4; ++depth)
+        {
+            assert(meshmap_bank_get(isolated.meshmaps, depth, id, 0) == banks[depth]);
+            assert(banks[depth]->gate.bounds.min.x == -10.0 * (depth + 1));
+            assert(banks[depth]->present_mask == (UINT64_C(1) << slots[depth]));
+            assert(banks[depth]->active_mask == banks[depth]->present_mask);
+        }
+    }
+    meshmap_store_free(isolated.meshmaps);
+    level = previous_level;
 }
 
 static void test_geometry_and_artwork(const char *directory)
@@ -478,7 +607,7 @@ static void test_native_commands(const char *directory)
     const char *area[] = {"meshmap_area", "-100", "-200", "-300", "400", "500", "600", "1"};
     const char *spacing[] = {"meshmap_spacing", "4", "8"};
     const char *flags[] = {"meshmap_config", "all"};
-    const char *mask[] = {"meshmap_mask", "0", "slots", "63", "0", "1"};
+    const char *mask[] = {"meshmap_mask", "area", "slots", "63", "0", "1"};
     s_meshmap *map;
     s_meshmap_bank *bank;
     uint32_t id;
@@ -533,7 +662,7 @@ static void test_native_commands(const char *directory)
     expect_native(&context, 0, CMD_LEVEL_MESHMAP_SPACING, 3,
         (const char *const[]){"meshmap_spacing", "nan", "1"});
     assert(map->config.spacing_u == 4 && context.id == id);
-    bank_arguments(1, id, MESHMAP_BANK_PROPERTY_EXISTS);
+    bank_arguments(MESHMAP_BANK_SECTOR, id, MESHMAP_BANK_PROPERTY_EXISTS);
     integer(4, 0);
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
     assert(!meshmap_get(level->meshmaps, id) && !meshmap_bank_get(level->meshmaps, 1, id, 0));
@@ -683,20 +812,20 @@ static void test_native_symbolic_bank_masks(void)
     root = &level->meshmaps->root;
     assert(root->present_mask == sparse && root->active_mask == sparse);
     expect_native(&context, 1, CMD_LEVEL_MESHMAP_MASK, 3,
-        (const char *const[]){"meshmap_mask", "0", "NoNe"});
+        (const char *const[]){"meshmap_mask", "area", "NoNe"});
     assert(!root->active_mask && root->present_mask == sparse);
     expect_native(&context, 1, CMD_LEVEL_MESHMAP_MASK, 3,
-        (const char *const[]){"meshmap_mask", "0", "ALL"});
+        (const char *const[]){"meshmap_mask", "area", "ALL"});
     assert(root->active_mask == sparse);
     expect_native(&context, 1, CMD_LEVEL_MESHMAP_MASK, 5,
-        (const char *const[]){"meshmap_mask", "0", "SlOtS", "63", "63"});
+        (const char *const[]){"meshmap_mask", "area", "SlOtS", "63", "63"});
     assert(root->active_mask == (UINT64_C(1) << 63));
     for(i = 0; i < sizeof(invalid_slots) / sizeof(invalid_slots[0]); ++i)
     {
         /* Index 1 is valid but has no child. No failure may first enable
          * index 0 or erase the previously active high slot. */
         expect_native(&context, 0, CMD_LEVEL_MESHMAP_MASK, 5,
-            (const char *const[]){"meshmap_mask", "0", "slots", "0", invalid_slots[i]});
+            (const char *const[]){"meshmap_mask", "area", "slots", "0", invalid_slots[i]});
         assert(root->active_mask == (UINT64_C(1) << 63) && root->present_mask == sparse);
     }
     for(i = 0; i < sizeof(invalid_selectors) / sizeof(invalid_selectors[0]); ++i)
@@ -704,24 +833,24 @@ static void test_native_symbolic_bank_masks(void)
         /* The slots selector prevents an old packed numeric mask from being
          * silently interpreted as a different child selection. */
         expect_native(&context, 0, CMD_LEVEL_MESHMAP_MASK, 3,
-            (const char *const[]){"meshmap_mask", "0", invalid_selectors[i]});
+            (const char *const[]){"meshmap_mask", "area", invalid_selectors[i]});
         assert(root->active_mask == (UINT64_C(1) << 63) && root->present_mask == sparse);
     }
     expect_native(&context, 0, CMD_LEVEL_MESHMAP_MASK, 2,
-        (const char *const[]){"meshmap_mask", "0"});
+        (const char *const[]){"meshmap_mask", "area"});
     expect_native(&context, 0, CMD_LEVEL_MESHMAP_MASK, 3,
-        (const char *const[]){"meshmap_mask", "0", "slots"});
+        (const char *const[]){"meshmap_mask", "area", "slots"});
     expect_native(&context, 0, CMD_LEVEL_MESHMAP_MASK, 4,
-        (const char *const[]){"meshmap_mask", "0", "all", "0"});
+        (const char *const[]){"meshmap_mask", "area", "all", "0"});
     expect_native(&context, 0, CMD_LEVEL_MESHMAP_MASK, 4,
-        (const char *const[]){"meshmap_mask", "0", "none", "63"});
+        (const char *const[]){"meshmap_mask", "area", "none", "63"});
     expect_native(&context, 0, CMD_LEVEL_MESHMAP_MASK, 4,
-        (const char *const[]){"meshmap_mask", "0", "none", "all"});
+        (const char *const[]){"meshmap_mask", "area", "none", "all"});
     assert(root->active_mask == (UINT64_C(1) << 63));
 
     /* The full 64-slot selection must reach the parser. Its count is now 67:
-     * command, depth, slots selector, then the ordinary numeric indices. */
-    many[0] = "meshmap_mask"; many[1] = "0"; many[2] = "slots";
+     * command, bank kind, slots selector, then the ordinary numeric indices. */
+    many[0] = "meshmap_mask"; many[1] = "area"; many[2] = "slots";
     for(i = 0; i < MESHMAP_BANK_SLOTS; ++i)
     {
         if(i && i != 63)
@@ -733,7 +862,7 @@ static void test_native_symbolic_bank_masks(void)
         many[3 + i] = indices[i];
     }
     expect_native(&context, 1, CMD_LEVEL_MESHMAP_MASK, 3,
-        (const char *const[]){"meshmap_mask", "0", "none"});
+        (const char *const[]){"meshmap_mask", "area", "none"});
     expect_native(&context, 1, CMD_LEVEL_MESHMAP_MASK, 3 + MESHMAP_BANK_SLOTS, many);
     assert(root->active_mask == UINT64_MAX && root->present_mask == UINT64_MAX);
     meshmap_store_free(level->meshmaps);
@@ -849,9 +978,9 @@ static void test_native_authoring_contexts(void)
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_ROOM, 7,
         (const char *const[]){"meshmap_room", "-300", "-10", "-10", "300", "10", "10"});
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_BANK, 8,
-        (const char *const[]){"meshmap_bank", "2", "-250", "-10", "-10", "250", "10", "10"});
+        (const char *const[]){"meshmap_bank", "room", "-250", "-10", "-10", "250", "10", "10"});
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_BANK, 8,
-        (const char *const[]){"meshmap_bank", "0", "-400", "-10", "-10", "400", "10", "10"});
+        (const char *const[]){"meshmap_bank", "area", "-400", "-10", "-10", "400", "10", "10"});
     assert(first.id == ancestor_id && !meshmap_get(level->meshmaps, ancestor_id));
     assert(meshmap_bank_get(level->meshmaps, 1, ancestor_id, 0)->gate.bounds.min.x == -100);
     assert(meshmap_bank_get(level->meshmaps, 2, ancestor_id, 0)->gate.bounds.min.x == -250);
@@ -860,16 +989,16 @@ static void test_native_authoring_contexts(void)
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_ACTIVE, 2,
         (const char *const[]){"meshmap_active", "1"});
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_MASK, 4,
-        (const char *const[]){"meshmap_mask", "1", "slots", "3"});
+        (const char *const[]){"meshmap_mask", "sector", "slots", "3"});
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_MASK, 4,
-        (const char *const[]){"meshmap_mask", "2", "slots", "4"});
+        (const char *const[]){"meshmap_mask", "room", "slots", "4"});
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_MASK, 3,
-        (const char *const[]){"meshmap_mask", "3", "none"});
+        (const char *const[]){"meshmap_mask", "mesh", "none"});
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_CONFIG, 2,
         (const char *const[]){"meshmap_config", "collide"});
     assert(!meshmap_is_active(level->meshmaps, ancestor_id));
     expect_native(&first, 1, CMD_LEVEL_MESHMAP_MASK, 3,
-        (const char *const[]){"meshmap_mask", "3", "all"});
+        (const char *const[]){"meshmap_mask", "mesh", "all"});
     assert(first.id == ancestor_id && meshmap_is_active(level->meshmaps, ancestor_id));
 
     /* A new loader context always starts at zero, regardless of where the
@@ -956,7 +1085,7 @@ static void test_native_definition_transactions(const char *directory)
     expect_native(&context, 1, CMD_LEVEL_MESHMAP_ACTIVE, 2,
         (const char *const[]){"meshmap_active", "0"});
     expect_native(&context, 1, CMD_LEVEL_MESHMAP_MASK, 3,
-        (const char *const[]){"meshmap_mask", "0", "none"});
+        (const char *const[]){"meshmap_mask", "area", "none"});
     generation = map->generation;
     expect_native(&context, 1, CMD_LEVEL_MESHMAP_TEXTURE, 2,
         (const char *const[]){"meshmap_texture", indexed});
@@ -1348,7 +1477,7 @@ static void test_mesh_events(void)
     expect(1, openbor_get_meshmap_property(argument_pointers, &result, 3));
     assert(event_script_kind == MESHMAP_EVENT_BLOCK && returned.vt == VT_STR);
     assert(!strcmp(StrCache_Get(returned.strVal), "fixture-event.c"));
-    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_SCRIPT_ENTER);
+    bank_arguments(MESHMAP_BANK_MESH, id, MESHMAP_BANK_PROPERTY_SCRIPT_ENTER);
     string(4, "data/scripts/room.c");
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
     assert(event_script_depth == 3 && event_script_id == id && event_script_kind == MESHMAP_EVENT_ENTER);
@@ -1369,18 +1498,18 @@ static void test_mesh_events(void)
     integer(3, 152);
     expect(1, openbor_get_meshmap_property(argument_pointers, &result, 4));
     assert(returned.lVal == 0);
-    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_OCCUPANT);
+    bank_arguments(MESHMAP_BANK_MESH, id, MESHMAP_BANK_PROPERTY_OCCUPANT);
     integer(4, 151);
     expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 5));
     assert(returned.lVal == 1);
-    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT);
+    bank_arguments(MESHMAP_BANK_MESH, id, MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT);
     expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
     assert(returned.ullVal == 1);
-    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_GENERATION);
+    bank_arguments(MESHMAP_BANK_MESH, id, MESHMAP_BANK_PROPERTY_GENERATION);
     expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
     assert(returned.ullVal == room->generation);
     meshmap_events_remove_entity(level->meshmaps, &actor, MESHMAP_EVENT_REASON_REMOVE);
-    bank_arguments(3, id, MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT);
+    bank_arguments(MESHMAP_BANK_MESH, id, MESHMAP_BANK_PROPERTY_OCCUPANT_COUNT);
     expect(1, openbor_get_meshmap_bank_property(argument_pointers, &result, 4));
     assert(returned.ullVal == 0);
     check_constant("MESHMAP_PROPERTY_SCRIPT_ENTER", MESHMAP_PROPERTY_SCRIPT_ENTER);
@@ -1399,6 +1528,7 @@ int main(int argc, char **argv)
     test_level_and_masks();
     test_symbolic_script_values();
     test_indexed_bank_properties();
+    test_bank_type_selectors();
     test_geometry_and_artwork(argv[1]);
     test_native_commands(argv[1]);
     test_native_config_and_scalar_properties();
@@ -1409,7 +1539,7 @@ int main(int argc, char **argv)
     test_depth_authoring(argv[1]);
     test_world_surface_properties();
     test_mesh_events();
-    bank_arguments(0, 0, MESHMAP_BANK_PROPERTY_EXISTS);
+    bank_arguments(MESHMAP_BANK_AREA, 0, MESHMAP_BANK_PROPERTY_EXISTS);
     integer(4, 0);
     expect(1, openbor_set_meshmap_bank_property(argument_pointers, &result, 5));
     assert(stage.meshmaps && stage.meshmaps->map_count == 0 && stage.meshmaps->bank_count == 1);
@@ -1418,6 +1548,6 @@ int main(int argc, char **argv)
     prepare();
     StrCache_Clear();
     assert(open_files == 0);
-    printf("meshmap script/native authoring checks passed: %u assertions, per-load selection, independent geometry/texture/depth transactions, immutable depth endpoint constants, symbolic flags, indexed bank activation, samples/holes, entity settings and draw arguments\n", checks);
+    printf("meshmap script/native authoring checks passed: %u assertions, named bank kinds, per-load selection, independent geometry/texture/depth transactions, immutable depth endpoint constants, symbolic flags, indexed bank activation, samples/holes, entity settings and draw arguments\n", checks);
     return 0;
 }
