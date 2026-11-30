@@ -143,8 +143,21 @@ static void joystick_contract(void)
     for(slot = 0; slot <= JOY_LIST_TOTAL; ++slot) CHECK(attach(2, 8, 1) == slot);
     control_init(1);
     fixture_update(); /* Also processes startup add events for already opened devices. */
+
+    /* Damon V. Caskey - 2026-11-29
+     * Entering input options while gamepads are disabled closes the handles.
+     * Enabling afterward must discover attached pads without new add events. */
+    control_init(0);
+    fixture_update();
+    CHECK(!control_getjoyenabled());
+    CHECK(!SDL_HasEvent(SDL_JOYDEVICEADDED));
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        CHECK(joystick[slot] == NULL);
+    control_usejoy(1);
+    fixture_update();
     for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
     {
+        CHECK(joystick[slot] != NULL);
         identities[slot] = SDL_JoystickInstanceID(joystick[slot]);
         CHECK(identities[slot] == SDL_JoystickGetDeviceInstanceID(slot));
         control_setkey(&controls[slot], FLAG_ATTACK, JOY_LIST_FIRST + 1 + slot * JOY_MAX_INPUTS);

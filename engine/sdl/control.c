@@ -533,6 +533,10 @@ enabling and disabling all joysticks.
 int control_usejoy(int enable)
 {
 	usejoy = enable;
+	/* Damon V. Caskey - 2026-11-29
+	 * The input menu may have initialized with pads disabled after their add
+	 * events were consumed. Open missing devices while keeping occupied slots. */
+	if(usejoy) joystick_scan(2);
 	return 0;
 }
 
