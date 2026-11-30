@@ -9420,7 +9420,9 @@ entity* child_spawn_execute_object(s_child_spawn* object, entity* parent)
         {
             if (child_entity->offense)
             {
-                memcpy(child_entity->offense, &default_offense, sizeof(*child_entity->offense) * max_attack_types);
+                for (int i = 0; i < max_attack_types; ++i) {
+                    child_entity->offense[i] = default_offense;
+                }
             }
         }
         else
