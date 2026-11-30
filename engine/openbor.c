@@ -12532,7 +12532,16 @@ int addframe(s_addframe_data* data) {
             data->animation->shadow_coords = malloc(data->framecount * sizeof(*data->animation->shadow_coords));
             memset(data->animation->shadow_coords, 0, data->framecount * sizeof(*data->animation->shadow_coords));
         }
-        memcpy(data->animation->shadow_coords[currentframe], data->shadow_coords, sizeof(*data->animation->shadow_coords));
+        /*
+        * Caskey, Damon V.
+        * 2026-11-30
+        *
+        * Widen each parser coordinate into the frame's int64_t storage.
+        * Element-wise assignment preserves negative offsets and keeps reads
+        * within the parser's two-int source array.
+        */
+        data->animation->shadow_coords[currentframe][0] = data->shadow_coords[0];
+        data->animation->shadow_coords[currentframe][1] = data->shadow_coords[1];
     }    
 
     // Offset
