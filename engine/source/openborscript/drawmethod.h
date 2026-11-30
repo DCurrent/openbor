@@ -133,4 +133,4 @@ HRESULT openbor_allocate_palette(ScriptVariant** varlist, ScriptVariant** pretva
 HRESULT openbor_copy_palette(ScriptVariant** varlist, ScriptVariant** pretvar, const int paramCount);
 HRESULT openbor_load_palette(ScriptVariant** varlist, ScriptVariant** pretvar, const int paramCount);
 HRESULT openbor_get_palette_property(const ScriptVariant* const* varlist, ScriptVariant** const pretvar, const int paramCount);
-HRESULT openbor_set_palette_property(ScriptVariant** varlist, ScriptVariant** const pretvar, const int paramCount);
+HRESULT openbor_set_palette_property(ScriptVariant **varlist, ScriptVariant **const pretvar, const int paramCount);
