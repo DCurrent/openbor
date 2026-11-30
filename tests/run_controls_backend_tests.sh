@@ -33,7 +33,7 @@ if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
     test_link_flags+=("${test_extra_links[@]}")
 fi
-test_flags+=("${test_sdl_flags[@]}" -UNDEBUG)
+test_flags+=("${test_sdl_flags[@]}" "-I$test_build_dir" -UNDEBUG)
 if [[ ! -f engine/version.h ]]; then
     cat > "$test_build_dir/include/version.h" <<'HEADER'
 #define VERSION "control-test"
@@ -46,12 +46,39 @@ if [[ ! -f engine/version.h ]]; then
 HEADER
     test_flags+=("-I$test_build_dir/include")
 fi
+
+# The layout checks use the production Android defaults alongside the actual
+# input hit testing, so spacing changes cannot silently create extra presses.
+python3 - "$test_build_dir/controls_touch_defaults.inc" <<'PY'
+from pathlib import Path
+import re
+import sys
+source = Path('engine/android/app/jni/openbor/video.c').read_text()
+signature = re.search(r'(?m)^static void setup_touch_default\([^;{}]*\)\s*\{', source)
+if signature is None:
+    raise SystemExit('Missing production touch defaults')
+tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
+depth = 0
+for token in tokens.finditer(source, signature.end() - 1):
+    if token.group() == '{':
+        depth += 1
+    elif token.group() == '}':
+        depth -= 1
+        if depth == 0:
+            function = source[signature.start():token.end()]
+            break
+else:
+    raise SystemExit('Unterminated production touch defaults')
+dock = re.search(r'(?m)^#define DOCKTOP[^\n]*', source)
+Path(sys.argv[1]).write_text(dock.group() + '\nstatic int screendocking;\n' + function + '\n')
+PY
+
 for test_mode in desktop android; do
     test_mode_flags=()
     test_cases=(keyboard joysticks capacity)
     if [[ $test_mode == android ]]; then
         test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)
-        test_cases+=(touch)
+        test_cases+=(touch layout)
     fi
     "$test_compiler" "${test_flags[@]}" "${test_mode_flags[@]}" \
         tests/test_controls_backend.c engine/sdl/joysticks.c "${test_sdl_libs[@]}" \

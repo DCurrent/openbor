@@ -16,11 +16,25 @@
 
 s_player player[MAX_PLAYERS];
 s_modelcache *model_cache;
-int noshare, credits, keyscriptrate;
+int noshare, credits, keyscriptrate, BGHEIGHT;
+/* Constant lookup also owns dynamic animation aliases; this fixture queries
+ * action constants and leaves those unrelated animation tables unallocated. */
+animation_id_t *animspecials, *animattacks, *animfollows, *animpains;
+animation_id_t *animfalls, *animrises, *animriseattacks, *animdies;
+animation_id_t *animidles, *animwalks, *animbackwalks, *animups, *animdowns;
+animation_id_t *animbackpains, *animbackfalls, *animbackdies, *animbackrises;
+animation_id_t *animbackriseattacks, *animblkpains, *animbackblkpains;
 static s_player before[MAX_PLAYERS];
 static unsigned callbacks[MAX_PLAYERS];
 static unsigned checks;
 #define CHECK(value) do { assert(value); ++checks; } while(0)
+
+static const char *attack_names[] = {
+    "attack", "attack2", "attack3", "attack4", "attack5", "attack6"
+};
+static const key_mask_t attack_flags[] = {
+    FLAG_ATTACK, FLAG_ATTACK2, FLAG_ATTACK3, FLAG_ATTACK4, FLAG_ATTACK5, FLAG_ATTACK6
+};
 
 void *__wrap_checkAlloc(void *pointer, size_t size, const char *function,
                         const char *file, int line)
@@ -124,9 +138,12 @@ static void prepare_players(void)
     for(index = 0; index < MAX_PLAYERS; ++index)
     {
         player[index].score = 100 + index;
-        player[index].keys = FLAG_ATTACK << index;
-        player[index].newkeys = FLAG_ATTACK << ((index + 1) % MAX_PLAYERS);
-        player[index].releasekeys = FLAG_ATTACK << ((index + 2) % MAX_PLAYERS);
+        player[index].keys = attack_flags[index] |
+            (index & 1 ? FLAG_ATTACK5 : FLAG_ATTACK6);
+        player[index].newkeys = attack_flags[(index + 1) % MAX_PLAYERS] |
+            (index & 1 ? FLAG_ATTACK6 : FLAG_ATTACK5);
+        player[index].releasekeys = attack_flags[(index + 2) % MAX_PLAYERS] |
+            (index < 2 ? FLAG_ATTACK5 | FLAG_ATTACK6 : 0);
     }
 }
 
@@ -137,7 +154,6 @@ static void player_selection(ScriptVariant index, int expected)
     ScriptVariant result = {0}, *output;
     ScriptVariant *properties[] = {&index, &property, &value};
     ScriptVariant *keys[] = {&index, &mode, &key};
-    const char *names[] = {"attack", "attack2", "attack3", "attack4"};
     int state, button;
 
     prepare_players();
@@ -163,9 +179,9 @@ static void player_selection(ScriptVariant index, int expected)
     for(state = 0; state < 3; ++state)
     {
         mode.lVal = state;
-        for(button = 0; button < 4; ++button)
+        for(button = 0; button < 6; ++button)
         {
-            CHECK(ScriptVariant_ParseStringConstant(&key, names[button]) == S_OK);
+            CHECK(ScriptVariant_ParseStringConstant(&key, attack_names[button]) == S_OK);
             output = &result;
             if(expected < 0)
             {
@@ -177,7 +193,7 @@ static void player_selection(ScriptVariant index, int expected)
                                   state == 2 ? player[expected].releasekeys : player[expected].keys;
                 CHECK(openbor_playerkeys(keys, &output, 3) == S_OK);
                 CHECK(output == &result && result.vt == VT_INTEGER &&
-                      result.lVal == (LONG)(held & (FLAG_ATTACK << button)));
+                      result.lVal == (LONG)(held & attack_flags[button]));
             }
             ScriptVariant_Clear(&key);
         }
@@ -219,11 +235,109 @@ static void selection_contract(void)
     ScriptVariant_Clear(&index);
 }
 
+/* Damon V. Caskey - 2026-11-29
+ * Query through production string mapping so an omitted or misordered lookup
+ * entry cannot pass merely because the engine's flag itself is correct. */
+static key_mask_t query_keys(int player_index, int state, const char *first, const char *second)
+{
+    ScriptVariant index = {.vt = VT_INTEGER, .lVal = player_index};
+    ScriptVariant mode = {.vt = VT_INTEGER, .lVal = state};
+    ScriptVariant key1 = {0}, key2 = {0}, result = {0}, *output = &result;
+    ScriptVariant *arguments[] = {&index, &mode, &key1, &key2};
+    key_mask_t value;
+
+    CHECK(ScriptVariant_ParseStringConstant(&key1, first) == S_OK);
+    if(second) CHECK(ScriptVariant_ParseStringConstant(&key2, second) == S_OK);
+    CHECK(openbor_playerkeys(arguments, &output, second ? 4 : 3) == S_OK);
+    CHECK(output == &result && result.vt == VT_INTEGER);
+    value = (key_mask_t)result.lVal;
+    ScriptVariant_Clear(&key1);
+    ScriptVariant_Clear(&key2);
+    ScriptVariant_Clear(&result);
+    return value;
+}
+
+static void extra_action_contract(void)
+{
+    const key_mask_t inputs[] = {FLAG_ATTACK5, FLAG_ATTACK6, FLAG_ATTACK5 | FLAG_ATTACK6};
+    int active, state, combination, target;
+
+    for(active = 0; active < MAX_PLAYERS; ++active)
+    {
+        for(state = 0; state < 3; ++state)
+        {
+            for(combination = 0; combination < 3; ++combination)
+            {
+                key_mask_t input = inputs[combination];
+                memset(player, 0, sizeof(player));
+                if(state == 1) player[active].newkeys = input;
+                else if(state == 2) player[active].releasekeys = input;
+                else player[active].keys = input;
+                memcpy(before, player, sizeof(before));
+
+                for(target = 0; target < MAX_PLAYERS; ++target)
+                {
+                    key_mask_t expected = target == active ? input : 0;
+                    CHECK(query_keys(target, state, "attack5", NULL) == (expected & FLAG_ATTACK5));
+                    CHECK(query_keys(target, state, "attack6", NULL) == (expected & FLAG_ATTACK6));
+                    CHECK(query_keys(target, state, "anybutton", NULL) == expected);
+                    /* Multiple names require every input and retain the legacy
+                     * result of the final matching button. */
+                    CHECK(query_keys(target, state, "attack5", "attack6") ==
+                          (expected == (FLAG_ATTACK5 | FLAG_ATTACK6) ? FLAG_ATTACK6 : 0));
+                    CHECK(query_keys(target, (state + 1) % 3, "anybutton", NULL) == 0);
+                }
+                CHECK(memcmp(before, player, sizeof(before)) == 0);
+
+                memset(callbacks, 0, sizeof(callbacks));
+                keyscriptrate = 1;
+                for(target = 0; target < MAX_PLAYERS; ++target) execute_input_scripts(target);
+                for(target = 0; target < MAX_PLAYERS; ++target)
+                    CHECK(callbacks[target] == (unsigned)(target == active));
+
+                if(state == 0)
+                {
+                    memset(callbacks, 0, sizeof(callbacks));
+                    keyscriptrate = 0;
+                    for(target = 0; target < MAX_PLAYERS; ++target) execute_input_scripts(target);
+                    for(target = 0; target < MAX_PLAYERS; ++target) CHECK(callbacks[target] == 0);
+                }
+            }
+        }
+    }
+}
+
+static void constant_contract(void)
+{
+    const struct { const char *name; LONG value; } constants[] = {
+        {"FLAG_ATTACK5", FLAG_ATTACK5}, {"FLAG_ATTACK6", FLAG_ATTACK6},
+        {"SDID_ATTACK5", SDID_ATTACK5}, {"SDID_ATTACK6", SDID_ATTACK6},
+        {"AJSPECIAL_KEY_ATTACK5", AJSPECIAL_KEY_ATTACK5},
+        {"AJSPECIAL_KEY_ATTACK6", AJSPECIAL_KEY_ATTACK6},
+        {"flag_attack5", FLAG_ATTACK5}, {"flag_attack6", FLAG_ATTACK6},
+        {"FLAG_ATTACK4", FLAG_ATTACK4}, {"SDID_JUMP", SDID_JUMP},
+        {"AJSPECIAL_KEY_ATTACK4", AJSPECIAL_KEY_ATTACK4}
+    };
+    unsigned i;
+    for(i = 0; i < sizeof(constants) / sizeof(constants[0]); ++i)
+    {
+        ScriptVariant name = {0}, result = {0}, *output = &result;
+        ScriptVariant *arguments[] = {&name};
+        CHECK(ScriptVariant_ParseStringConstant(&name, constants[i].name) == S_OK);
+        CHECK(openbor_transconst(arguments, &output, 1) == S_OK);
+        CHECK(output == &result && result.vt == VT_INTEGER && result.lVal == constants[i].value);
+        ScriptVariant_Clear(&name);
+        ScriptVariant_Clear(&result);
+    }
+}
+
 int main(void)
 {
     dispatch_contract();
     selection_contract();
+    extra_action_contract();
+    constant_contract();
     StrCache_Clear();
-    printf("Controls script tests passed: %u checks; player-local callbacks, held/new/released queries, index validation and legacy conversion.\n", checks);
+    printf("Controls script tests passed: %u checks; six attack inputs, named constants, player-local callbacks, held/new/released queries, index validation and legacy conversion.\n", checks);
     return 0;
 }

@@ -28,7 +28,7 @@
 #endif
 
 #ifdef ANDROID
-#define MAXTOUCHB 13
+#define MAXTOUCHB 15
 #endif
 
 //#define MEMTEST 1

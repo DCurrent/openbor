@@ -10,7 +10,9 @@
 #define SAVEDATA_H
 
 #define     MAX_PLAYERS         4
-#define     MAX_BTN_NUM         13
+/* Damon V. Caskey - 2026-11-29: six attack inputs plus the existing controls.
+ * COMPATIBLEVERSION selects this expanded settings record on disk. */
+#define     MAX_BTN_NUM         15
 
 // Caskey, Damon V.
 // 2019-01-08

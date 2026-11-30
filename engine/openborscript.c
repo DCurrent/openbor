@@ -12560,6 +12560,8 @@ enum playerkeys_enum
     _pk_attack2,
     _pk_attack3,
     _pk_attack4,
+    _pk_attack5,
+    _pk_attack6,
     _pk_esc,
     _pk_jump,
     _pk_movedown,
@@ -12584,6 +12586,8 @@ int mapstrings_playerkeys(ScriptVariant **varlist, int paramCount)
         "attack2",
         "attack3",
         "attack4",
+        "attack5",
+        "attack6",
         "esc",
         "jump",
         "movedown",
@@ -12673,6 +12677,14 @@ HRESULT openbor_playerkeys(ScriptVariant **varlist , ScriptVariant **pretvar, in
                 break;
             case _pk_attack4:
                 (*pretvar)->lVal = (LONG)(keys & FLAG_ATTACK4);
+                break;
+            /* Damon V. Caskey - 2026-11-29: expose the extra action inputs
+             * through the same held, pressed and released query modes. */
+            case _pk_attack5:
+                (*pretvar)->lVal = (LONG)(keys & FLAG_ATTACK5);
+                break;
+            case _pk_attack6:
+                (*pretvar)->lVal = (LONG)(keys & FLAG_ATTACK6);
                 break;
             case _pk_special:
                 (*pretvar)->lVal = (LONG)(keys & FLAG_SPECIAL);

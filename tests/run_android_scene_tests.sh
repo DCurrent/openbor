@@ -46,6 +46,7 @@ fi
 
 python3 - "$test_build_dir" <<'PY'
 from pathlib import Path
+import re
 import sys
 destination = Path(sys.argv[1])
 video = Path('engine/android/app/jni/openbor/video.c').read_text()
@@ -54,6 +55,14 @@ end = video.index('#include "button_png_800x480.h"', start)
 (destination / 'android_scene_video_globals.inc').write_text(video[start:end])
 start = video.index('/* Android native GPU presentation boundary. */')
 (destination / 'android_scene_video_functions.inc').write_text(video[start:])
+header = Path('engine/openbor.h').read_text()
+actions = re.search(r'typedef\s+enum\s*\{[^}]*\}\s*e_key_id\s*;', header)
+port = Path('engine/sdl/sdlport.h').read_text()
+touch_count = re.search(r'(?m)^#define\s+MAXTOUCHB[^\n]*', port)
+if actions is None or touch_count is None:
+    raise RuntimeError('Missing production touch action definitions')
+(destination / 'android_scene_touch_definitions.inc').write_text(
+    actions.group() + '\n' + touch_count.group() + '\n')
 def function(source, signature):
     start = source.index(signature)
     opening = source.index('{', start)

@@ -46,6 +46,7 @@ unsigned touchstates[MAXTOUCHB];
 unsigned timer_gettick(void) { return 0; }
 void jniutils_vibrate_device(void) {}
 void video_handle_event(const SDL_Event *event) { (void)event; }
+#include "controls_touch_defaults.inc"
 #endif
 
 static void setup(void)
@@ -111,6 +112,24 @@ static void keyboard_contract(void)
     CHECK(controls[0].keyflags == FLAG_JUMP && controls[1].keyflags == 0);
     key_event(SDL_KEYUP, SDL_SCANCODE_A);
     fixture_update();
+
+    /* Damon V. Caskey - 2026-11-29: new actions are independently bindable;
+     * their presses and releases compose with an already-held action. */
+    control_setkey(&controls[0], FLAG_ATTACK5, SDL_SCANCODE_C);
+    control_setkey(&controls[0], FLAG_ATTACK6, SDL_SCANCODE_V);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    fixture_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK5 && controls[0].newkeyflags == FLAG_ATTACK5);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_V);
+    fixture_update();
+    CHECK(controls[0].keyflags == (FLAG_ATTACK5 | FLAG_ATTACK6));
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK6 && controls[1].keyflags == 0);
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    fixture_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK6 && controls[0].newkeyflags == 0);
+    key_event(SDL_KEYUP, SDL_SCANCODE_V);
+    fixture_update();
+    CHECK(controls[0].keyflags == 0);
 
     control_setkey(&controls[0], UINT64_C(1) << 63, SDL_SCANCODE_Q);
     key_event(SDL_KEYDOWN, SDL_SCANCODE_Q);
@@ -314,6 +333,22 @@ static void touch_contract(void)
         fixture_update();
         CHECK(controls[0].keyflags == 0);
     }
+    /* Two fingers retain independent held/new/released state. No keyboard
+     * binding is needed for either logical touch action. */
+    finger(SDL_FINGERDOWN, 11, SDID_ATTACK5);
+    finger(SDL_FINGERDOWN, 12, SDID_ATTACK6);
+    fixture_update();
+    CHECK(controls[0].keyflags == (FLAG_ATTACK5 | FLAG_ATTACK6));
+    CHECK(controls[0].newkeyflags == (FLAG_ATTACK5 | FLAG_ATTACK6));
+    CHECK(controls[1].keyflags == 0 && controls[2].keyflags == 0 && controls[3].keyflags == 0);
+    fixture_update();
+    CHECK(controls[0].newkeyflags == 0);
+    finger(SDL_FINGERUP, 11, SDID_ATTACK5);
+    fixture_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK6 && controls[0].newkeyflags == 0);
+    finger(SDL_FINGERUP, 12, SDID_ATTACK6);
+    fixture_update();
+    CHECK(controls[0].keyflags == 0);
     pointers[0] = &default_control;
     finger(SDL_FINGERDOWN, 0, SDID_ATTACK);
     fixture_update();
@@ -337,6 +372,49 @@ static void touch_contract(void)
     CHECK(default_control.keyflags == 0);
     CHECK(memcmp(keyboard, (Uint8[SDL_NUM_SCANCODES]){0}, sizeof(keyboard)) == 0);
 }
+
+/* Damon V. Caskey - 2026-11-29: exercise the shipped touch geometry against
+ * production hit testing at common landscape aspect ratios. */
+static void layout_contract(void)
+{
+    static const int sizes[][2] = {
+        {640, 480}, {800, 480}, {1280, 720}, {2340, 1080}
+    };
+    static const float offsets[][2] = {
+        {0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1},
+        {-0.7f, -0.7f}, {0.7f, -0.7f}, {-0.7f, 0.7f}, {0.7f, 0.7f}
+    };
+    TouchStatus touch = {0};
+    unsigned size, point;
+    int button, action;
+    CHECK(MAXTOUCHB == MAX_BTN_NUM);
+    for(size = 0; size < sizeof(sizes) / sizeof(sizes[0]); ++size)
+    {
+        nativeWidth = sizes[size][0];
+        nativeHeight = sizes[size][1];
+        setup_touch_default();
+        CHECK(screendocking == DOCKTOP);
+        for(button = 0; button < MAXTOUCHB; ++button)
+        {
+            CHECK(br[button] > 0);
+            CHECK(bx[button] - br[button] >= 0 && bx[button] + br[button] <= nativeWidth);
+            CHECK(by[button] - br[button] >= 0 && by[button] + br[button] <= nativeHeight);
+        }
+        CHECK(by[SDID_ATTACK5] < by[SDID_ATTACK3]);
+        CHECK(by[SDID_ATTACK6] < by[SDID_ATTACK4]);
+        for(action = SDID_ATTACK5; action <= SDID_ATTACK6; ++action)
+            for(point = 0; point < sizeof(offsets) / sizeof(offsets[0]); ++point)
+            {
+                float reach = br[action] * 1.49f;
+                touch.pstatus[0] = TOUCH_STATUS_DOWN;
+                touch.px[0] = bx[action] + offsets[point][0] * reach;
+                touch.py[0] = by[action] + offsets[point][1] * reach;
+                control_update_android_touch(&touch, MAX_POINTERS, keyboard, keyboard);
+                for(button = 0; button < MAXTOUCHB; ++button)
+                    CHECK(touchstates[button] == (unsigned)(button == action));
+            }
+    }
+}
 #endif
 
 int main(int argc, char **argv)
@@ -348,6 +426,7 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "capacity") == 0) capacity_contract();
 #ifdef ANDROID
     else if(strcmp(argv[1], "touch") == 0) touch_contract();
+    else if(strcmp(argv[1], "layout") == 0) layout_contract();
 #endif
     else CHECK(!"unknown control fixture");
     control_exit();

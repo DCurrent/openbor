@@ -71,6 +71,7 @@ jobs:
       run: |
         bash tests/run_controls_script_tests.sh
         bash tests/run_controls_backend_tests.sh
+        bash tests/run_controls_authoring_tests.sh
     - name: Native GPU regression tests
       if: runner.os == 'Linux'
       env:

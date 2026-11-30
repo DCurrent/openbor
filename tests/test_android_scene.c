@@ -27,7 +27,7 @@
 #define ANDROID_WIDTH 32
 #define ANDROID_HEIGHT 24
 #define ANDROID_PIXELS (ANDROID_WIDTH * ANDROID_HEIGHT)
-#define MAXTOUCHB 3
+#include "android_scene_touch_definitions.inc"
 
 s_savedata savedata;
 static unsigned touchstates[MAXTOUCHB];
@@ -560,6 +560,66 @@ static void android_touch(s_screen *screen, const unsigned *pixels)
     video_set_color_correction(0, 0);
 }
 
+/* Damon V. Caskey - 2026-11-29: the new built-in buttons have distinct native
+ * labels, while a custom skin supplies its own complete visible artwork. */
+static void android_attack_touch(s_screen *screen, const unsigned *pixels)
+{
+    static const char *ink[2][7] = {
+        {" ###  #####", "#   # #    ", "#   # #    ", "##### #### ",
+         "#   #     #", "#   #     #", "#   # #### "},
+        {" ###   ### ", "#   # #    ", "#   # #    ", "##### #### ",
+         "#   # #   #", "#   # #   #", "#   #  ### "}
+    };
+    static const int actions[] = {SDID_ATTACK5, SDID_ATTACK6};
+    unsigned expected[ANDROID_PIXELS];
+    unsigned action;
+    int held, builtin, x, y, shift, index;
+    android_hidden_touch();
+    hide_t = fixture_tick + 1;
+    savedata.hwfilter = VIDEO_SCALING_NEAREST;
+    for(action = 0; action < sizeof(actions) / sizeof(actions[0]); ++action)
+    {
+        index = actions[action];
+        btnsrc[index] = (SDL_Rect){0, 0, 1, 1};
+        btndes[index] = (SDL_Rect){2, -2, 28, 28};
+        for(builtin = 0; builtin <= 1; ++builtin)
+            for(held = 0; held <= 1; ++held)
+            {
+                buttons_builtin_labels = builtin;
+                touchstates[index] = held;
+                android_expected_scene(pixels, 16, 12, 0, 0, 0, expected);
+                for(y = 0; y < ANDROID_HEIGHT; ++y)
+                    for(x = 2; x < 30; ++x)
+                    {
+                        unsigned result = 0, previous = expected[y * ANDROID_WIDTH + x];
+                        unsigned texel = 0xffc17123u;
+                        double alpha = (held ? 128.0 : 64.0) / 255.0;
+                        for(shift = 0; shift < 24; shift += 8)
+                            result |= (unsigned)floor(((texel >> shift) & 255) * alpha +
+                                ((previous >> shift) & 255) * (1.0 - alpha) + 0.5) << shift;
+                        expected[y * ANDROID_WIDTH + x] = result;
+                        /* The 28-pixel button gives one-pixel glyph cells,
+                         * aligned to x=10/y=8 in window coordinates. */
+                        if(builtin && x >= 10 && x < 21 && y >= 8 && y < 15 &&
+                           ink[action][y - 8][x - 10] == '#')
+                            expected[y * ANDROID_WIDTH + x] = 0;
+                    }
+                assert(video_copy_screen(screen));
+                android_compare(presented, expected, ANDROID_PIXELS, 1,
+                    builtin ? "Attack 5/6 built-in glyphs" : "Attack 5/6 custom skin");
+            }
+        /* An invalid skin source must skip its glyph as well as its image. */
+        btnsrc[index] = (SDL_Rect){9, 9, 1, 1};
+        assert(video_copy_screen(screen));
+        android_expected_scene(pixels, 16, 12, 0, 0, 0, expected);
+        android_compare(presented, expected, ANDROID_PIXELS, 1, "Attack 5/6 source clipping");
+        btndes[index] = (SDL_Rect){0, 0, 0, 0};
+        touchstates[index] = 0;
+    }
+    buttons_builtin_labels = 0;
+    android_hidden_touch();
+}
+
 /* Damon V. Caskey - 2026-11-20: expand original immutable font rows independently. */
 static void android_reference_text(unsigned *pixels, int x, int y, const char *text)
 {
@@ -884,6 +944,7 @@ int main(int argc, char **argv)
     android_scene(screen, pixels);
     android_video_controls(screen, pixels);
     android_touch(screen, pixels);
+    android_attack_touch(screen, pixels);
     android_launcher();
     android_movie(screen, pixels);
     android_lifecycle(screen, pixels);

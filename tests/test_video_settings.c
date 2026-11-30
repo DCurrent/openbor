@@ -155,24 +155,26 @@ static void assert_settings_equal(const s_savedata *expected)
 
 static void test_saved_layout(void)
 {
-    /* These numbers describe the old raw .cfg format, not the new header. */
+    /* Damon V. Caskey - 2026-11-29
+     * The 15-binding record has fixed on-disk offsets. Assert those directly
+     * so a changed struct cannot silently validate its own fixture layout. */
     assert(sizeof(int) == 4 && sizeof(float) == 4);
     assert(offsetof(s_savedata, gamma) == 4);
     assert(offsetof(s_savedata, brightness) == 8);
     assert(offsetof(s_savedata, windowpos) == 36);
     assert(offsetof(s_savedata, keys) == 40);
-    assert(offsetof(s_savedata, swfilter) == 272);
-    assert(offsetof(s_savedata, fullscreen) == 288);
-    assert(offsetof(s_savedata, stretch) == 292);
-    assert(offsetof(s_savedata, fpslimit) == 304);
-    assert(offsetof(s_savedata, usegl) == 308);
-    assert(offsetof(s_savedata, hwscale) == 312);
-    assert(offsetof(s_savedata, hwfilter) == 316);
+    assert(offsetof(s_savedata, swfilter) == 304);
+    assert(offsetof(s_savedata, fullscreen) == 320);
+    assert(offsetof(s_savedata, stretch) == 324);
+    assert(offsetof(s_savedata, fpslimit) == 336);
+    assert(offsetof(s_savedata, usegl) == 340);
+    assert(offsetof(s_savedata, hwscale) == 344);
+    assert(offsetof(s_savedata, hwfilter) == 348);
 #ifdef ANDROID
-    assert(offsetof(s_savedata, is_touchpad_vibration_enabled) == 320);
-    assert(sizeof(savedata) == 324);
+    assert(offsetof(s_savedata, is_touchpad_vibration_enabled) == 352);
+    assert(sizeof(savedata) == 356);
 #else
-    assert(sizeof(savedata) == 320);
+    assert(sizeof(savedata) == 352);
 #endif
 }
 
@@ -265,27 +267,27 @@ static void assert_saved_file(const char *name, const s_savedata *expected)
     assert(memcmp(&stored, expected, sizeof(stored)) == 0);
 }
 
-static void write_legacy_file(const char *name, int backend, int filter)
+static void write_current_format_fixture(const char *name, int backend, int filter)
 {
     char path[MAX_BUFFER_LEN];
-    unsigned char legacy[TEST_ANDROID ? 324 : 320] = {0};
+    unsigned char fixture[TEST_ANDROID ? 356 : 352] = {0};
     const unsigned compatible = COMPATIBLEVERSION;
     const int brightness = 48, gamma = -32, effect = BLITTER_DOTMATRIX;
     const float scale = 3.25f;
     FILE *file;
-    /* Known old offsets prevent a changed production struct from creating a
-     * matching but incompatible fixture. Original settings use native endian. */
-    memcpy(legacy, &compatible, 4);
-    memcpy(legacy + 4, &gamma, 4);
-    memcpy(legacy + 8, &brightness, 4);
-    memcpy(legacy + 272, &effect, 4);
-    memcpy(legacy + 308, &backend, 4);
-    memcpy(legacy + 312, &scale, 4);
-    memcpy(legacy + 316, &filter, 4);
+    /* Known current-format offsets independently verify the packed layout.
+     * Existing display-value normalization is separate from file migration. */
+    memcpy(fixture, &compatible, 4);
+    memcpy(fixture + 4, &gamma, 4);
+    memcpy(fixture + 8, &brightness, 4);
+    memcpy(fixture + 304, &effect, 4);
+    memcpy(fixture + 340, &backend, 4);
+    memcpy(fixture + 344, &scale, 4);
+    memcpy(fixture + 348, &filter, 4);
     settings_path(path, name);
     file = fopen(path, "wb");
     assert(file);
-    assert(fwrite(legacy, 1, sizeof(legacy), file) == sizeof(legacy));
+    assert(fwrite(fixture, 1, sizeof(fixture), file) == sizeof(fixture));
     assert(fclose(file) == 0);
 }
 
@@ -332,7 +334,7 @@ static void test_saved_round_trips(void)
         {
             for(filter = 0; filter <= 1; ++filter)
             {
-                write_legacy_file(defaults ? "default.cfg" : "module.cfg", backend, filter);
+                write_current_format_fixture(defaults ? "default.cfg" : "module.cfg", backend, filter);
                 memset(&savedata, 0x5a, sizeof(savedata));
                 if(defaults) loadfromdefault();
                 else loadsettings();
@@ -368,8 +370,10 @@ static void test_saved_round_trips(void)
 
 static void test_incomplete_and_incompatible_files(void)
 {
-    static const size_t lengths[] = {0, sizeof(s_savedata) / 2, sizeof(s_savedata) - 1,
-                                     sizeof(s_savedata)};
+    /* Damon V. Caskey - 2026-11-29: prior desktop/Android records are
+     * rejected by size, with no migration into the expanded binding record. */
+    static const size_t lengths[] = {0, sizeof(s_savedata) / 2, 320, 324,
+                                     sizeof(s_savedata) - 1, sizeof(s_savedata)};
     int defaults, player;
     size_t sample;
     for(defaults = 0; defaults <= 1; ++defaults)
@@ -384,7 +388,8 @@ static void test_incomplete_and_incompatible_files(void)
 
             /* Partial records retain a valid version, so version checking
              * alone cannot reject them. The complete record is incompatible. */
-            incoming.compatibleversion = sample == 3 ? COMPATIBLEVERSION ^ 1u : COMPATIBLEVERSION;
+            incoming.compatibleversion = lengths[sample] == sizeof(s_savedata)
+                ? 0x00033749u : COMPATIBLEVERSION;
             incoming.gamma = 168;
             incoming.brightness = -224;
             incoming.soundvol = 17;
@@ -622,6 +627,6 @@ int main(int argc, char **argv)
     test_menu_remaining_actions();
     test_menu_zero_direction();
     test_menu_availability();
-    printf("Video controls %s: packed compatibility, migration, persistence, invalid-file rejection and independent menu actions passed.\n", TEST_PLATFORM);
+    printf("Video controls %s: 15-binding packed format, display normalization, persistence, old-format rejection and independent menu actions passed.\n", TEST_PLATFORM);
     return 0;
 }

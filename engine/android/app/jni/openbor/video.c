@@ -49,6 +49,7 @@ static int movie_frame_valid;
 /* Touch artwork is immutable GPU source storage, rebuilt after context loss. */
 static GLuint buttons;
 static int buttons_width, buttons_height;
+static int buttons_builtin_labels;
 static int video_upload_buttons(SDL_Surface *surface);
 
 s_videomodes stored_videomodes;
@@ -138,7 +139,10 @@ SDL_Rect btnsrc[MAXTOUCHB] =
     [SDID_MOVEUP] = _RE(0, 2), [SDID_MOVERIGHT] = _RE(1, 2), [SDID_MOVEDOWN] = _RE(2, 2), [SDID_MOVELEFT] = _RE(3, 2), //dpad
     [SDID_SPECIAL] = _RE(4, 0), [SDID_ATTACK2] = _RE(1, 0), [SDID_JUMP] = _RE(1, 1), [SDID_ATTACK] = _RE(0, 0), //special a2 jump a1
     [SDID_START] = _RE(2, 1), [SDID_ESC] = _RE(3, 1), [SDID_ATTACK3] = _RE(2, 0), [SDID_ATTACK4] = _RE(3, 0), //start esc a3 a4
-    [SDID_SCREENSHOT] = _RE(4, 1)
+    [SDID_SCREENSHOT] = _RE(4, 1),
+    /* Damon V. Caskey - 2026-11-29: the built-in skin has two blank cells.
+     * Native A5/A6 labels complete them; custom skins own these cells fully. */
+    [SDID_ATTACK5] = _RE(0, 1), [SDID_ATTACK6] = _RE(4, 2)
 };
 SDL_Rect btndes[MAXTOUCHB];
 
@@ -194,9 +198,18 @@ static void setup_touch_default()
     bx[SDID_ATTACK4] = w / 2.0f + ra * hh;
     by[SDID_ATTACK4] = by[SDID_JUMP];
     br[SDID_ATTACK4] = br[SDID_JUMP];
+    /* Damon V. Caskey - 2026-11-29: keep the extra attack inputs together in
+     * two center rows. The full row spacing separates their touch regions. */
+    bx[SDID_ATTACK5] = bx[SDID_ATTACK3];
+    by[SDID_ATTACK5] = by[SDID_ATTACK3] - 2.0f * ra * hh;
+    br[SDID_ATTACK5] = br[SDID_ATTACK3];
+    bx[SDID_ATTACK6] = bx[SDID_ATTACK4];
+    by[SDID_ATTACK6] = by[SDID_ATTACK4] - 2.0f * ra * hh;
+    br[SDID_ATTACK6] = br[SDID_ATTACK4];
     //screenshot
     bx[SDID_SCREENSHOT] = w / 2.0f;
-    by[SDID_SCREENSHOT] = h / 2.0f;
+    /* Keep the utility control clear of the new center action row. */
+    by[SDID_SCREENSHOT] = by[SDID_START];
     br[SDID_SCREENSHOT] = br[SDID_MOVEDOWN];
 
 
@@ -251,7 +264,7 @@ static int setup_touch_txt()
                 if(stricmp(command, "button") == 0)
                 {
                     sdid = translate_SDID(GET_ARG(1));
-                    if(sdid >= 0)
+                    if(sdid >= 0 && sdid < MAXTOUCHB)
                     {
                         bx[sdid] = GET_FLOAT_ARG(2) * hh;
                         by[sdid] = GET_FLOAT_ARG(3) * hh;
@@ -479,6 +492,7 @@ static void video_destroy_presenter(int context_lost)
     }
     buttons = video_vertices = video_program = 0;
     buttons_width = buttons_height = 0;
+    buttons_builtin_labels = 0;
 }
 
 /* Damon V. Caskey - 2026-11-20: initialize buffered final composition. */
@@ -579,6 +593,8 @@ static int video_upload_buttons(SDL_Surface *surface)
     buttons = replacement;
     buttons_width = rgba->w;
     buttons_height = rgba->h;
+    /* A successful skin upload supplies its own complete button artwork. */
+    buttons_builtin_labels = 0;
     SDL_FreeSurface(rgba);
     return 1;
 }
@@ -653,6 +669,7 @@ static int video_create_resources(void)
         int uploaded = surface && video_upload_buttons(surface);
         if(surface) SDL_FreeSurface(surface);
         if(!uploaded) return 0;
+        buttons_builtin_labels = 1;
     }
     if(SDL_GL_SetSwapInterval(savedata.fpslimit == 1 ? 1 : 0) < 0)
         gpu_log("WARNING: Android could not apply the requested swap interval: %s.", SDL_GetError());
@@ -970,6 +987,56 @@ static void video_draw_rectangle(GLuint image, float x, float y, float width, fl
     }
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Label the built-in blank button cells with exact native glyph geometry.
+ * One buffered draw holds both characters. The opaque ink stays legible as
+ * the button skin changes opacity on press; custom skins draw their own ink.
+ */
+static void video_draw_attack_label(int index, const SDL_Rect *dest)
+{
+    static const unsigned char glyphs[3][7] = {
+        {14, 17, 17, 31, 17, 17, 17}, /* A */
+        {31, 16, 16, 30, 1, 1, 30},  /* 5 */
+        {14, 16, 16, 30, 17, 17, 14} /* 6 */
+    };
+    GLfloat vertices[2 * 5 * 7 * 6 * 4];
+    float unit = MIN(dest->w, dest->h) / 28.0f;
+    float start_x, start_y;
+    int character, row, column, count = 0;
+
+    if(unit >= 1.0f) unit = floorf(unit + 0.5f);
+    start_x = floorf(dest->x + (dest->w - 11.0f * unit) * 0.5f);
+    start_y = floorf(dest->y + (dest->h - 7.0f * unit) * 0.5f);
+
+    for(character = 0; character < 2; ++character)
+    {
+        int glyph = character ? (index == SDID_ATTACK5 ? 1 : 2) : 0;
+        for(row = 0; row < 7; ++row)
+            for(column = 0; column < 5; ++column)
+            {
+                if(glyphs[glyph][row] & (1u << (4 - column)))
+                {
+                    float x = start_x + (character * 6 + column) * unit;
+                    float y = start_y + row * unit;
+                    const GLfloat square[] = {
+                        x, y, 0, 0, x + unit, y, 0, 0, x, y + unit, 0, 0,
+                        x + unit, y, 0, 0, x + unit, y + unit, 0, 0,
+                        x, y + unit, 0, 0
+                    };
+                    memcpy(vertices + count, square, sizeof(square));
+                    count += sizeof(square) / sizeof(square[0]);
+                }
+            }
+    }
+    glUniform4f(video_color_uniform, 0.0f, 0.0f, 0.0f, 1.0f);
+    glUniform1i(video_textured_uniform, 0);
+    glUniform1i(video_correction_uniform, VIDEO_PRESENT_TOUCH);
+    glBufferData(GL_ARRAY_BUFFER, (size_t)count * sizeof(vertices[0]), vertices, GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, count / 4);
+}
+
 /* Damon V. Caskey - 2026-11-20: retain SDL's clipped source-rectangle behavior. */
 static void video_draw_button(int index)
 {
@@ -986,6 +1053,8 @@ static void video_draw_button(int index)
         (float)right / buttons_width, (float)bottom / buttons_height,
         (touchstates[index] ? 128.0f : 64.0f) / 255.0f,
         VIDEO_PRESENT_TOUCH, savedata.hwfilter != VIDEO_SCALING_NEAREST);
+    if(buttons_builtin_labels && (index == SDID_ATTACK5 || index == SDID_ATTACK6))
+        video_draw_attack_label(index, &dest);
 }
 
 /*

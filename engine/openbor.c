@@ -2805,6 +2805,11 @@ void clearbuttons(int player)
 {
     savedata.joyrumble[player] = 0;
 
+    /* Damon V. Caskey - 2026-11-29: the extra actions begin unassigned for
+     * every player. Modules choose their behavior through commands or scripts. */
+    savedata.keys[player][SDID_ATTACK5] = CONTROL_NONE;
+    savedata.keys[player][SDID_ATTACK6] = CONTROL_NONE;
+
     if (player == 0)
     {
         savedata.keys[0][SDID_MOVEUP]    = CONTROL_DEFAULT1_UP; //Kratus (22-04-21) Maintain the key config only for player 1 because other modules will not work with CONTROL_NONE
@@ -2833,6 +2838,8 @@ void clearbuttons(int player)
         default_keys[SDID_ATTACK2]   = CONTROL_DEFAULT1_FIRE2;
         default_keys[SDID_ATTACK3]   = CONTROL_DEFAULT1_FIRE3;
         default_keys[SDID_ATTACK4]   = CONTROL_DEFAULT1_FIRE4;
+        default_keys[SDID_ATTACK5]   = CONTROL_NONE;
+        default_keys[SDID_ATTACK6]   = CONTROL_NONE;
         default_keys[SDID_JUMP]      = CONTROL_DEFAULT1_FIRE5;
         default_keys[SDID_SPECIAL]   = CONTROL_DEFAULT1_FIRE6;
         default_keys[SDID_START]     = CONTROL_DEFAULT1_START;
@@ -2847,6 +2854,8 @@ void clearbuttons(int player)
         control_setkey(&default_control, FLAG_ATTACK2,    default_keys[SDID_ATTACK2]);
         control_setkey(&default_control, FLAG_ATTACK3,    default_keys[SDID_ATTACK3]);
         control_setkey(&default_control, FLAG_ATTACK4,    default_keys[SDID_ATTACK4]);
+        control_setkey(&default_control, FLAG_ATTACK5,    default_keys[SDID_ATTACK5]);
+        control_setkey(&default_control, FLAG_ATTACK6,    default_keys[SDID_ATTACK6]);
         control_setkey(&default_control, FLAG_JUMP,       default_keys[SDID_JUMP]);
         control_setkey(&default_control, FLAG_SPECIAL,    default_keys[SDID_SPECIAL]);
         control_setkey(&default_control, FLAG_START,      default_keys[SDID_START]);
@@ -4621,6 +4630,8 @@ static bool command_token_get_input_flag(const s_command_token* token, e_key_def
         {"a2", FLAG_ATTACK2},
         {"a3", FLAG_ATTACK3},
         {"a4", FLAG_ATTACK4},
+        {"a5", FLAG_ATTACK5},
+        {"a6", FLAG_ATTACK6},
         {"j",  FLAG_JUMP},
         {"st", FLAG_START},
         {"sc", FLAG_SCREENSHOT},
@@ -6845,6 +6856,14 @@ int translate_SDID(char *value)
     else if(stricmp(value, "attack4") == 0)
     {
         return SDID_ATTACK4;
+    }
+    else if(stricmp(value, "attack5") == 0)
+    {
+        return SDID_ATTACK5;
+    }
+    else if(stricmp(value, "attack6") == 0)
+    {
+        return SDID_ATTACK6;
     }
     else if(stricmp(value, "jump") == 0)
     {
@@ -22136,6 +22155,14 @@ int load_models()
                 {
                     tempInt = AJSPECIAL_KEY_ATTACK4;
                 }
+                else if (stricmp(value, "attack5") == 0)
+                {
+                    tempInt = AJSPECIAL_KEY_ATTACK5;
+                }
+                else if (stricmp(value, "attack6") == 0)
+                {
+                    tempInt = AJSPECIAL_KEY_ATTACK6;
+                }
                 else
                 {
                     tempInt = GET_INT_ARG(1);
@@ -33342,6 +33369,8 @@ void update_animation()
                     | FLAG_ATTACK2
                     | FLAG_ATTACK3
                     | FLAG_ATTACK4
+                    | FLAG_ATTACK5
+                    | FLAG_ATTACK6
                     | FLAG_SPECIAL)))) {
                 
         f = self->animpos + self->animating;
@@ -44864,6 +44893,22 @@ int player_check_special()
             thekey = FLAG_ATTACK4;
         }
         break;
+
+    case AJSPECIAL_KEY_ATTACK5:
+
+        if (player_keys & FLAG_ATTACK5)
+        {
+            thekey = FLAG_ATTACK5;
+        }
+        break;
+
+    case AJSPECIAL_KEY_ATTACK6:
+
+        if (player_keys & FLAG_ATTACK6)
+        {
+            thekey = FLAG_ATTACK6;
+        }
+        break;
     
     default:
         thekey = 0;
@@ -47345,7 +47390,9 @@ void player_think()
     if( (global_config.ajspecial == AJSPECIAL_KEY_SPECIAL && (acting_player->playkeys & FLAG_JUMP) && validanim(acting_entity, ANI_ATTACKBOTH))||
         (global_config.ajspecial == AJSPECIAL_KEY_ATTACK2 && (acting_player->playkeys & FLAG_JUMP) && validanim(acting_entity, ANI_ATTACKBOTH))||
         (global_config.ajspecial == AJSPECIAL_KEY_ATTACK3 && (acting_player->playkeys & FLAG_JUMP) && validanim(acting_entity, ANI_ATTACKBOTH))||
-        (global_config.ajspecial == AJSPECIAL_KEY_ATTACK4 && (acting_player->playkeys & FLAG_JUMP) && validanim(acting_entity, ANI_ATTACKBOTH)))
+        (global_config.ajspecial == AJSPECIAL_KEY_ATTACK4 && (acting_player->playkeys & FLAG_JUMP) && validanim(acting_entity, ANI_ATTACKBOTH))||
+        (global_config.ajspecial == AJSPECIAL_KEY_ATTACK5 && (acting_player->playkeys & FLAG_JUMP) && validanim(acting_entity, ANI_ATTACKBOTH))||
+        (global_config.ajspecial == AJSPECIAL_KEY_ATTACK6 && (acting_player->playkeys & FLAG_JUMP) && validanim(acting_entity, ANI_ATTACKBOTH)))
     {
         if((acting_player->keys & FLAG_ATTACK) && notinair)
         {
@@ -52287,6 +52334,8 @@ void apply_controls()
         control_setkey(playercontrolpointers[p], FLAG_ATTACK2,    savedata.keys[p][SDID_ATTACK2]);
         control_setkey(playercontrolpointers[p], FLAG_ATTACK3,    savedata.keys[p][SDID_ATTACK3]);
         control_setkey(playercontrolpointers[p], FLAG_ATTACK4,    savedata.keys[p][SDID_ATTACK4]);
+        control_setkey(playercontrolpointers[p], FLAG_ATTACK5,    savedata.keys[p][SDID_ATTACK5]);
+        control_setkey(playercontrolpointers[p], FLAG_ATTACK6,    savedata.keys[p][SDID_ATTACK6]);
         control_setkey(playercontrolpointers[p], FLAG_JUMP,       savedata.keys[p][SDID_JUMP]);
         control_setkey(playercontrolpointers[p], FLAG_SPECIAL,    savedata.keys[p][SDID_SPECIAL]);
         control_setkey(playercontrolpointers[p], FLAG_START,      savedata.keys[p][SDID_START]);
@@ -55138,14 +55187,67 @@ VIDEOMODES:
 void safe_set(int *arr, int index, int newkey, int oldkey)
 {
     int i;
-    for(i = 0; i < 12; i++)
+
+    /* Damon V. Caskey - 2026-11-29: bindings follow action IDs, including
+     * appended actions. Escape stays reserved; an unbound entry is not a
+     * shared physical key and must not swap every other unbound action. */
+    if(!arr || index < 0 || index >= MAX_BTN_NUM || index == SDID_ESC) return;
+    if(newkey > 0 && newkey != CONTROL_NONE)
     {
-        if(arr[i] == newkey)
+        for(i = 0; i < MAX_BTN_NUM; i++)
         {
-            arr[i] = oldkey;
+            if(i != SDID_ESC && arr[i] == newkey)
+            {
+                arr[i] = oldkey;
+            }
         }
     }
     arr[index] = newkey;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Present related controls together while their stored IDs remain stable.
+ * Navigation works on visible rows; each row carries the actual action ID
+ * or one of the four footer choices. Filtering here keeps disabled actions
+ * out of both drawing and selection, including a menu with every key hidden.
+ */
+static int control_menu_entries(const int *disabled, int *entries)
+{
+    static const int order[MAX_BTN_NUM] = {
+        SDID_MOVEUP, SDID_MOVEDOWN, SDID_MOVELEFT, SDID_MOVERIGHT,
+        SDID_ATTACK, SDID_ATTACK2, SDID_ATTACK3, SDID_ATTACK4,
+        SDID_ATTACK5, SDID_ATTACK6, SDID_JUMP, SDID_SPECIAL,
+        SDID_START, SDID_SCREENSHOT, SDID_ESC
+    };
+    int i, count = 0;
+
+    for(i = 0; i < MAX_BTN_NUM; ++i)
+    {
+        if(!disabled[order[i]]) entries[count++] = order[i];
+    }
+    for(i = 0; i < 4; ++i) entries[count++] = MAX_BTN_NUM + i;
+    return count;
+}
+
+/* Reserve space for the title and scroll indicators using the actual fonts.
+ * Larger module fonts scroll through the same choices instead of losing the
+ * last controls below the screen. */
+static int control_menu_visible_rows(int height, int line_height, int title_height, int count)
+{
+    int rows;
+    line_height = MAX(1, line_height);
+    rows = (height - title_height - 4 * line_height) / line_height;
+    return MIN(count, MAX(1, rows));
+}
+
+static int control_menu_scroll_start(int first, int selected, int visible, int count)
+{
+    first = MAX(0, MIN(first, MAX(0, count - visible)));
+    if(selected < first) first = selected;
+    if(selected >= first + visible) first = selected - visible + 1;
+    return first;
 }
 
 void keyboard_setup(int player)
@@ -55157,12 +55259,13 @@ void keyboard_setup(int player)
     int i = 0;
     int k = 0;
     int ok = 0;
-    int disabledkey[MAX_BTN_NUM] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+    int disabledkey[MAX_BTN_NUM] = { [SDID_ESC] = 1 };
+    int menu_entries[MAX_BTN_NUM + 4];
+    int entry_count, first = 0;
     int col1 = -8;
     int col2 = 6;
 
-    ptrdiff_t voffset; 
-    ptrdiff_t pos;
+    size_t pos;
 
     char* buf;
     char* command;
@@ -55174,8 +55277,6 @@ void keyboard_setup(int player)
     ArgList arglist;
     
     char argbuf[MAX_ARG_LEN + 1] = "";
-    int OPTIONS_NUM = MAX_BTN_NUM + 3;
-
     screen_status |= IN_SCREEN_BUTTON_CONFIG_MENU;
 
     printf("Loading control settings.......\t");
@@ -55188,6 +55289,8 @@ void keyboard_setup(int player)
     strcpy(buttonnames[SDID_ATTACK2], "Attack 2");
     strcpy(buttonnames[SDID_ATTACK3], "Attack 3");
     strcpy(buttonnames[SDID_ATTACK4], "Attack 4");
+    strcpy(buttonnames[SDID_ATTACK5], "Attack 5");
+    strcpy(buttonnames[SDID_ATTACK6], "Attack 6");
     strcpy(buttonnames[SDID_JUMP], "Jump");
     strcpy(buttonnames[SDID_SPECIAL], "Special");
     strcpy(buttonnames[SDID_START], "Start");
@@ -55252,7 +55355,7 @@ proceed:
                 sdid = translate_SDID(GET_ARG(1));
                 if(sdid >= 0)
                 {
-                    strcpy(buttonnames[sdid], GET_ARG(2));
+                    snprintf(buttonnames[sdid], sizeof(buttonnames[sdid]), "%s", GET_ARG(2));
                 }
             }
 
@@ -55268,35 +55371,45 @@ proceed:
 
 finish:
 
-    while(disabledkey[selector]) if(++selector > MAX_BTN_NUM - 1) break;
+    entry_count = control_menu_entries(disabledkey, menu_entries);
 
     while(!quit)
     {
-        voffset = -6;
-        _menutextm(2, -8, 0, Tr("Player %i"), player + 1);
-        for(i = 0; i < MAX_BTN_NUM; i++)
+        int line_height = MAX(fontheight(0), fontheight(1)) + 1;
+        int title_height = fontheight(2);
+        int visible = control_menu_visible_rows(videomodes.vRes, line_height, title_height, entry_count);
+        int title_y = MAX(0, (videomodes.vRes - title_height - (visible + 4) * line_height) / 2);
+        int first_y = title_y + title_height + 2 * line_height;
+
+        first = control_menu_scroll_start(first, selector, visible, entry_count);
+        font_printf(_strmidx(2, Tr("Player %i"), player + 1), title_y, 2, 0, Tr("Player %i"), player + 1);
+        if(first > 0) font_printf(_strmidx(0, "..."), first_y - line_height, 0, 0, "...");
+        for(i = first; i < MIN(entry_count, first + visible); ++i)
         {
-            if(!disabledkey[i])
+            int entry = menu_entries[i];
+            int font = selector == i;
+            int y = first_y + (i - first) * line_height;
+            if(entry < MAX_BTN_NUM)
             {
-                _menutext((selector == i), col1, voffset, "%s", buttonnames[i]);
-                _menutext((selector == i), col2, voffset, "%s", control_getkeyname(savedata.keys[player][i]));
-                voffset++;
+                font_printf(_colx(font, col1), y, font, 0, "%s", buttonnames[entry]);
+                font_printf(_colx(font, col2), y, font, 0, "%s", control_getkeyname(savedata.keys[player][entry]));
+            }
+            else if(entry == MAX_BTN_NUM)
+            {
+                font_printf(_colx(font, col1), y, font, 0, "%s",
+                    savedata.joyrumble[player] ? Tr("Rumble Enabled") : Tr("Rumble Disabled"));
+            }
+            else
+            {
+                const char *label = entry == MAX_BTN_NUM + 1 ? Tr("OK") :
+                    entry == MAX_BTN_NUM + 2 ? Tr("Cancel") : Tr("Default");
+                font_printf(_strmidx(font, "%s", label), y, font, 0, "%s", label);
             }
         }
-
-        ++voffset;
-        if(savedata.joyrumble[player])
+        if(first + visible < entry_count)
         {
-            _menutext((selector == OPTIONS_NUM - 3), col1, voffset++, Tr("Rumble Enabled"));
+            font_printf(_strmidx(0, "..."), first_y + visible * line_height, 0, 0, "...");
         }
-        else
-        {
-            _menutext((selector == OPTIONS_NUM - 3), col1, voffset++, Tr("Rumble Disabled"));
-        }
-
-        _menutextm((selector == OPTIONS_NUM - 2), ++voffset, 0, Tr("OK"));
-        _menutextm((selector == OPTIONS_NUM - 1), ++voffset, 0, Tr("Cancel"));
-        _menutextm((selector == OPTIONS_NUM), ++voffset, 0, Tr("Default"));
         update((level != NULL), 0);
 
         if(setting > -1)
@@ -55328,61 +55441,42 @@ finish:
             }
             if(bothnewkeys & FLAG_MOVEUP)
             {
-                do
-                {
-                    if(--selector < 0)
-                    {
-                        break;
-                    }
-                }
-                while(selector < MAX_BTN_NUM && disabledkey[selector]);
+                selector = (selector + entry_count - 1) % entry_count;
                 sound_play_sample(global_sample_list.beep, 0, savedata.effectvol, savedata.effectvol, 100);
             }
             if(bothnewkeys & FLAG_MOVEDOWN)
             {
-                do
-                {
-                    if(++selector > MAX_BTN_NUM - 1) break;
-                }
-                while(disabledkey[selector]);
+                selector = (selector + 1) % entry_count;
                 sound_play_sample(global_sample_list.beep, 0, savedata.effectvol, savedata.effectvol, 100);
-            }
-            if(selector < 0)
-            {
-                selector = OPTIONS_NUM;
-            }
-            if(selector > OPTIONS_NUM)
-            {
-                selector = 0;
-                while(disabledkey[selector]) if(++selector > MAX_BTN_NUM - 1) break;
             }
 
             if(bothnewkeys & (FLAG_MOVELEFT | FLAG_MOVERIGHT | FLAG_ANYBUTTON))
             {
+                int entry = menu_entries[selector];
                 sound_play_sample(global_sample_list.beep_2, 0, savedata.effectvol, savedata.effectvol, 100);
 
-                if (selector != OPTIONS_NUM - 3 &&
+                if (entry != MAX_BTN_NUM &&
                     bothnewkeys & (FLAG_MOVELEFT | FLAG_MOVERIGHT)) continue;
 
-                if(selector == OPTIONS_NUM - 3)
+                if(entry == MAX_BTN_NUM)
                 {
                     savedata.joyrumble[player] ^= 1;
                 }
-                else if(selector == OPTIONS_NUM - 2) // OK
+                else if(entry == MAX_BTN_NUM + 1) // OK
                 {
                     quit = 2;
                 }
-                else if(selector == OPTIONS_NUM - 1) // cancel
+                else if(entry == MAX_BTN_NUM + 2) // cancel
                 {
                     quit = 1;
                 }
-                else if(selector == OPTIONS_NUM) // default
+                else if(entry == MAX_BTN_NUM + 3) // default
                 {
                     clearbuttons(player);
                 }
                 else
                 {
-                    setting = selector;
+                    setting = entry;
                     ok = savedata.keys[player][setting];
                     savedata.keys[player][setting] = 0;
                     keyboard_getlastkey();
