@@ -1158,31 +1158,26 @@ HRESULT openbor_allocate_palette(ScriptVariant **varlist, ScriptVariant **pretva
 * 
 * Copy color entries from source to target.
 */
-HRESULT openbor_copy_palette(ScriptVariant** varlist, ScriptVariant** pretvar, const int paramCount)
-{
-	const char* SELF_NAME = "openbor_copy_palette(void target, void source)";
-	const int ARG_MINIMUM = 2;   // Minimum required arguments.
-	const int ARG_SOURCE = 1;
-	const int ARG_TARGET = 0;
+HRESULT openbor_copy_palette(ScriptVariant **varlist, ScriptVariant **pretvar, const int paramCount) {
 
-	// Verify arguments. 
-	if (paramCount < ARG_MINIMUM
-		|| varlist[ARG_SOURCE]->vt != VT_PTR
-		|| varlist[ARG_TARGET]->vt != VT_PTR){
+    const char *SELF_NAME = "openbor_copy_palette(void target, void source)";
+    const int ARG_TARGET = 0;
+    const int ARG_SOURCE = 1;
+    const int ARG_MINIMUM = 2;
 
-		printf("\n\n Script error: %s. You must provide a valid target object and source object.\n\n", SELF_NAME);
-		*pretvar = NULL;
-		return E_FAIL;
-	}
+    if (paramCount < ARG_MINIMUM
+        || varlist[ARG_TARGET]->vt != VT_PTR
+        || varlist[ARG_SOURCE]->vt != VT_PTR
+        || !varlist[ARG_TARGET]->ptrVal
+        || !varlist[ARG_SOURCE]->ptrVal) {
+        printf("\n\nScript error: %s. You must provide valid target and source pointers.\n\n",
+               SELF_NAME);
+        *pretvar = NULL;
+        return E_FAIL;
+    }
 
-	// Populate local vars with arguments.
-	const unsigned char* const source = (const unsigned char* const)varlist[ARG_SOURCE]->ptrVal;
-	unsigned char* target = (unsigned char*)varlist[ARG_TARGET]->ptrVal;
-
-	// Copy values into target object.
-	memcpy(target, source, sizeof(*target));
-
-	return S_OK;
+    memmove(varlist[ARG_TARGET]->ptrVal, varlist[ARG_SOURCE]->ptrVal, PAL_BYTES);
+    return S_OK;
 }
 
 HRESULT openbor_load_palette(ScriptVariant** varlist, ScriptVariant** pretvar, const int paramCount)
@@ -1253,7 +1248,7 @@ HRESULT openbor_set_palette_property(ScriptVariant **varlist, ScriptVariant **co
         || varlist[ARG_COLOR_INDEX]->lVal >= 256
         || varlist[ARG_COLOR_COMPONENT]->lVal < 0
         || varlist[ARG_COLOR_COMPONENT]->lVal >= COLOR_COMPONENT_END) {
-            
+
         printf("\n\nScript error: %s. Invalid palette pointer, index, component, or value.\n\n",
                SELF_NAME);
         *pretvar = NULL;
