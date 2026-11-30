@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "openbor.h"
+#include "bitmask.h"
 
 static unsigned checks;
 #define CHECK(value) do { ++checks; assert(value); } while(0)
@@ -23,6 +24,7 @@ s_playercontrols default_control;
 int default_keys[MAX_BTN_NUM];
 int max_freespecials = 8;
 s_global_config global_config;
+uint64_t _time;
 s_player player[MAX_PLAYERS];
 entity *self;
 static unsigned special_calls;
@@ -200,6 +202,218 @@ static void command_contract(void)
                 error_buffer, sizeof(error_buffer)) != NULL);
         }
     }
+}
+
+/* Damon V. Caskey - 2026-11-30
+ * Feed physical edges through the production history helpers, then match
+ * parsed commands. These cases exercise chronological behavior, including
+ * a chord that spans several history entries and wraps around the ring. */
+static void command_matching_contract(void)
+{
+    typedef struct {
+        key_mask_t press, release, automatic;
+        uint64_t time;
+    } input_edge;
+#define TEST_PRESS(keys, tick) {.press = (keys), .time = (tick)}
+#define TEST_RELEASE(keys, tick) {.release = (keys), .time = (tick)}
+#define TEST_AUTOMATIC(keys, tick) {.automatic = (keys), .time = (tick)}
+#define TEST_CHORD_COMMAND "d -> f -> a5 + a6 +[20] :[60] freespecial1"
+    static const struct {
+        const char *name, *command;
+        input_edge edges[6];
+        size_t count;
+        bool accepted;
+        uint64_t match_time, match_age;
+    } cases[] = {
+        {"staggered chord after press steps", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_ATTACK6, 160)},
+            4, true, 160, 0},
+        {"simultaneous chord", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5 | FLAG_ATTACK6, 160)},
+            3, true, 160, 0},
+        {"chord grace inclusive boundary", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_ATTACK6, 170)},
+            4, true, 170, 0},
+        {"chord grace exceeded", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_ATTACK6, 171)},
+            4, false, 0, 0},
+        {"sequence grace inclusive boundary", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 110),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_ATTACK6, 170)},
+            4, true, 170, 0},
+        {"sequence grace exceeded at chord completion", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 109),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_ATTACK6, 170)},
+            4, false, 0, 0},
+        {"released chord member", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_RELEASE(FLAG_ATTACK5, 155),
+             TEST_PRESS(FLAG_ATTACK6, 160)},
+            5, false, 0, 0},
+        {"unrelated press between chord members", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_JUMP, 155),
+             TEST_PRESS(FLAG_ATTACK6, 160)},
+            5, false, 0, 0},
+        {"unrelated press before chord start stays visible", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_JUMP, 145), TEST_PRESS(FLAG_ATTACK5, 150),
+             TEST_PRESS(FLAG_ATTACK6, 160)},
+            5, false, 0, 0},
+        {"wrong preceding step order", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_FORWARD, 100), TEST_PRESS(FLAG_MOVEDOWN, 130),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_ATTACK6, 160)},
+            4, false, 0, 0},
+        {"either chord member may be pressed first", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK6, 150), TEST_PRESS(FLAG_ATTACK5, 160)},
+            4, true, 160, 0},
+        {"preceding press may also be a chord member",
+            "a5 -> a5 + a6 +[20] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 120), TEST_PRESS(FLAG_ATTACK6, 140)},
+            2, true, 140, 0},
+        {"preceding press may occur inside chord window",
+            "f -> a5 + a6 +[20] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 120), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK6, 140)},
+            3, true, 140, 0},
+        {"overlapping previous step still validates its complete chord",
+            "f + j -> a5 + a6 +[20] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 120), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK6, 140)},
+            3, false, 0, 0},
+        {"repeated shared-key press retains preceding step behavior",
+            "a5 -> a5 + a6 +[20] :[60] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 100), TEST_RELEASE(FLAG_ATTACK5, 105),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_ATTACK6, 160)},
+            4, true, 160, 0},
+        {"same-tick chord across separate refreshes",
+            "d -> a5 + a6 freespecial1",
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_ATTACK5, 130),
+             TEST_PRESS(FLAG_ATTACK6, 130)},
+            3, true, 130, 0},
+        {"zero chord grace rejects separate ticks",
+            "d -> a5 + a6 freespecial1",
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_ATTACK5, 130),
+             TEST_PRESS(FLAG_ATTACK6, 131)},
+            3, false, 0, 0},
+        {"direction aliases belong to their matching press",
+            "d -> f + a5 +[20] freespecial1",
+            {TEST_PRESS(FLAG_MOVEDOWN, 100),
+             TEST_PRESS(FLAG_MOVERIGHT | FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5, 140)},
+            3, true, 140, 0},
+        {"additional flags retain matching-event behavior", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5 | FLAG_JUMP, 150),
+             TEST_PRESS(FLAG_ATTACK6, 160)},
+            4, true, 160, 0},
+        {"completion event keeps its original ranking age", TEST_CHORD_COMMAND,
+            {TEST_PRESS(FLAG_MOVEDOWN, 100), TEST_PRESS(FLAG_FORWARD, 130),
+             TEST_PRESS(FLAG_ATTACK5, 150), TEST_PRESS(FLAG_ATTACK6, 160),
+             TEST_RELEASE(FLAG_FORWARD, 165)},
+            5, true, 160, 1},
+        {"consecutive staggered chords",
+            "a5 + a6 +[20] -> a2 + a3 +[20] :[60] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 100), TEST_PRESS(FLAG_ATTACK6, 110),
+             TEST_PRESS(FLAG_ATTACK2, 140), TEST_PRESS(FLAG_ATTACK3, 150)},
+            4, true, 150, 0},
+        {"simple sequence ignores intervening release",
+            "a5 -> a6 freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 100), TEST_RELEASE(FLAG_ATTACK5, 110),
+             TEST_PRESS(FLAG_ATTACK6, 130)},
+            3, true, 130, 0},
+        {"simple sequence rejects unrelated press",
+            "a5 -> a6 freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 100), TEST_PRESS(FLAG_JUMP, 120),
+             TEST_PRESS(FLAG_ATTACK6, 130)},
+            3, false, 0, 0},
+        {"standalone staggered chord",
+            "a5 + a6 +[20] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 100), TEST_PRESS(FLAG_ATTACK6, 112)},
+            2, true, 112, 0},
+        {"held release before staggered chord",
+            "a5[50] + ~a5 -> a6 + j +[20] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 0), TEST_RELEASE(FLAG_ATTACK5, 60),
+             TEST_PRESS(FLAG_ATTACK6, 80), TEST_PRESS(FLAG_JUMP, 90)},
+            4, true, 90, 0},
+        {"preceding release may occur while chord is forming",
+            "a5[50] + ~a5 -> a6 + j +[20] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 0), TEST_PRESS(FLAG_ATTACK6, 50),
+             TEST_RELEASE(FLAG_ATTACK5, 60), TEST_PRESS(FLAG_JUMP, 65)},
+            4, true, 65, 0},
+        {"preceding automatic hold may occur while chord is forming",
+            "a5*[50] -> a6 + j +[20] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 0), TEST_PRESS(FLAG_ATTACK6, 40),
+             TEST_AUTOMATIC(FLAG_ATTACK5, 50), TEST_PRESS(FLAG_JUMP, 55)},
+            4, true, 55, 0},
+        {"held release inclusive minimum",
+            "a5[50][200] + ~a5 freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 100), TEST_RELEASE(FLAG_ATTACK5, 150)},
+            2, true, 150, 0},
+        {"held release below minimum",
+            "a5[50][200] + ~a5 freespecial1",
+            {TEST_PRESS(FLAG_ATTACK5, 100), TEST_RELEASE(FLAG_ATTACK5, 149)},
+            2, false, 0, 0},
+        {"automatic hold exact threshold",
+            "a6*[50] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK6, 100), TEST_AUTOMATIC(FLAG_ATTACK6, 150)},
+            2, true, 150, 0},
+        {"automatic hold rejects another threshold",
+            "a6*[50] freespecial1",
+            {TEST_PRESS(FLAG_ATTACK6, 100), TEST_AUTOMATIC(FLAG_ATTACK6, 151)},
+            2, false, 0, 0}
+    };
+    size_t index, edge;
+    int wrap;
+
+    for(index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index)
+        for(wrap = 0; wrap < 2; ++wrap)
+        {
+            s_player input = {0}, history_before_match;
+            s_com command = parse_sequence(cases[index].command, 1);
+            key_mask_t held = 0;
+            uint64_t match_time, match_age;
+            bool accepted;
+
+            input.command_input_index = wrap ? MAX_SPECIAL_INPUTS - 2 : 0;
+            for(edge = 0; edge < cases[index].count; ++edge)
+            {
+                const input_edge *current = &cases[index].edges[edge];
+                s_command_input_event event = {0};
+                held = (held | current->press) & ~current->release;
+                event.press = current->press;
+                event.release = current->release;
+                event.hold = current->automatic;
+                event.held = held | current->release;
+                event.press_chord = current->press ? held : 0;
+                event.time = current->time;
+                _time = current->time;
+                command_input_hold_start_update(&input, event.press, event.time);
+                command_input_history_push(&input, &event);
+            }
+            history_before_match = input;
+            accepted = match_special_command(command.input, &input, command.steps,
+                command.sequence_grace_time_override ? command.sequence_grace_time : 50,
+                &match_time, &match_age);
+            if(accepted != cases[index].accepted)
+                fprintf(stderr, "Command matching failed: %s (wrap=%d)\n", cases[index].name, wrap);
+            CHECK(accepted == cases[index].accepted);
+            CHECK(memcmp(&input, &history_before_match, sizeof(input)) == 0);
+            if(accepted)
+            {
+                CHECK(match_time == cases[index].match_time);
+                CHECK(match_age == cases[index].match_age);
+            }
+        }
+#undef TEST_PRESS
+#undef TEST_RELEASE
+#undef TEST_AUTOMATIC
+#undef TEST_CHORD_COMMAND
 }
 
 static void default_binding_contract(void)
@@ -487,11 +701,12 @@ static void menu_interaction_contract(void)
 int main(void)
 {
     command_contract();
+    command_matching_contract();
     default_binding_contract();
     binding_swap_contract();
     special_mapping_contract();
     menu_contract();
     menu_interaction_contract();
-    printf("Controls authoring passed: %u checks; Attack5/6 commands, physical defaults, bindings, optional special mapping and actual menu navigation/save/cancel/default.\n", checks);
+    printf("Controls authoring passed: %u checks; command parsing and matching, Attack5/6 physical defaults, bindings, optional special mapping and actual menu navigation/save/cancel/default.\n", checks);
     return 0;
 }

@@ -315,6 +315,8 @@ static void constant_contract(void)
         {"AJSPECIAL_KEY_ATTACK5", AJSPECIAL_KEY_ATTACK5},
         {"AJSPECIAL_KEY_ATTACK6", AJSPECIAL_KEY_ATTACK6},
         {"flag_attack5", FLAG_ATTACK5}, {"flag_attack6", FLAG_ATTACK6},
+        {"FLAG_CONTROLKEYS", FLAG_CONTROLKEYS}, {"SDID_ESC", SDID_ESC},
+        {"flag_controlkeys", FLAG_CONTROLKEYS}, {"sdid_esc", SDID_ESC},
         {"FLAG_ATTACK4", FLAG_ATTACK4}, {"SDID_JUMP", SDID_JUMP},
         {"AJSPECIAL_KEY_ATTACK4", AJSPECIAL_KEY_ATTACK4}
     };

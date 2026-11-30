@@ -46877,6 +46877,75 @@ static bool match_special_command(
         }
 
         newer_event_time = input_event->time;
+
+        /*
+         * Damon V. Caskey
+         * 2026-11-30
+         * Before matching an earlier press step, account for the preceding
+         * presses which completed this staggered chord. Return a candidate
+         * for the preceding step to normal matching before looking deeper;
+         * completion-event order also permits that step inside the chord
+         * window or sharing a chord member. Otherwise absorb chord members
+         * and preserve older events for the preceding step.
+         * Separate unrelated presses interrupt the sequence, just as they
+         * do between ordinary steps. Matching events may retain extra
+         * flags, including the physical aliases of relative directions.
+         * Only local cursors move; competing commands retain the history.
+         * Release and automatic-hold steps already ignore press events;
+         * retain their traversal so their edges can overlap the chord.
+         */
+        if(sequence_index > 1
+            && sequence[sequence_index - 2].press
+            && (input_step->press & (input_step->press - 1))) {
+            key_mask_t remaining_chord_press =
+                input_step->press & ~input_event->press;
+
+            while(remaining_chord_press) {
+                const uint64_t previous_history_index = history_index;
+                const uint64_t previous_remaining_events = remaining_events;
+                const s_command_input_event* chord_event =
+                    command_input_history_previous(
+                        acting_player,
+                        &history_index,
+                        &remaining_events
+                    );
+                key_mask_t matched_press;
+                key_mask_t scan_mask;
+
+                if(!chord_event) {
+                    return false;
+                }
+                if(!chord_event->press) {
+                    continue;
+                }
+                if(chord_event->press & sequence[sequence_index - 2].press) {
+                    history_index = previous_history_index;
+                    remaining_events = previous_remaining_events;
+                    break;
+                }
+
+                matched_press = chord_event->press & remaining_chord_press;
+                if(!matched_press) {
+                    return false;
+                }
+
+                scan_mask = matched_press;
+                while(scan_mask) {
+                    const uint64_t input_index =
+                        bitmask64_get_lowest_index(scan_mask);
+                    const key_mask_t input_flag =
+                        bitmask64_from_index(input_index);
+
+                    if(chord_event->time !=
+                        acting_player->command_input_hold_start_time[input_index]) {
+                        return false;
+                    }
+                    scan_mask &= ~input_flag;
+                }
+
+                remaining_chord_press &= ~matched_press;
+            }
+        }
     }
 
     return true;

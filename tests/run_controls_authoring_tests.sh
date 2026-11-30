@@ -60,10 +60,14 @@ for name in ('command_token_update_quote_state', 'command_token_reader_next',
              'command_token_get_freespecial_number', 'command_token_get_input_flag',
              'command_token_get_input_requirement', 'command_token_get_chord_time_modifier',
              'command_token_get_sequence_grace_time_modifier', 'special_command_parse_sequence',
+             'command_input_hold_start_update', 'command_input_history_push',
+             'command_input_history_previous', 'command_input_event_matches_press',
+             'command_input_event_matches_hold', 'command_input_history_previous_for_step',
+             'match_special_command',
              'clearbuttons', 'apply_controls', 'translate_SDID', 'safe_set', 'player_check_special',
              'control_menu_entries', 'control_menu_visible_rows', 'control_menu_scroll_start',
              'keyboard_setup'):
-    matches = list(re.finditer(r'(?m)^(?:static )?(?:bool|void|int|const char\*)\s+' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
+    matches = list(re.finditer(r'(?m)^(?:static )?(?:bool|void|int|const char\*|const s_command_input_event\*)\s+' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected one production definition of {name}')
     match = matches[0]
