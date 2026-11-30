@@ -57462,7 +57462,18 @@ void openborMain(int argc, char **argv)
                     Kratus (02-2023) Added an additional instance of the video_mode function at menu screen
                     Used to refresh the touchscreen properties on Android without restarting
                 */
+#if ANDROID
                 video_set_mode(videomodes);
+#else
+                /*
+                 * Damon V. Caskey - 2026-11-30.
+                 * The menu transition only needs a touchscreen refresh on
+                 * Android. Desktop video settings already apply at their
+                 * respective menu actions. Retain the live OpenGL context
+                 * when the title changes to the main menu, avoiding needless
+                 * readback, resource retirement and driver reinitialization.
+                 */
+#endif
                 ob_inittrans();
                 
                 screen_status |= IN_SCREEN_MENU;
