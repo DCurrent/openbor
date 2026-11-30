@@ -2805,11 +2805,6 @@ void clearbuttons(int player)
 {
     savedata.joyrumble[player] = 0;
 
-    /* Damon V. Caskey - 2026-11-29: the extra actions begin unassigned for
-     * every player. Modules choose their behavior through commands or scripts. */
-    savedata.keys[player][SDID_ATTACK5] = CONTROL_NONE;
-    savedata.keys[player][SDID_ATTACK6] = CONTROL_NONE;
-
     if (player == 0)
     {
         savedata.keys[0][SDID_MOVEUP]    = CONTROL_DEFAULT1_UP; //Kratus (22-04-21) Maintain the key config only for player 1 because other modules will not work with CONTROL_NONE
@@ -2820,6 +2815,8 @@ void clearbuttons(int player)
         savedata.keys[0][SDID_ATTACK2]   = CONTROL_DEFAULT1_FIRE2;
         savedata.keys[0][SDID_ATTACK3]   = CONTROL_DEFAULT1_FIRE3;
         savedata.keys[0][SDID_ATTACK4]   = CONTROL_DEFAULT1_FIRE4;
+        savedata.keys[0][SDID_ATTACK5]   = CONTROL_DEFAULT1_FIRE7;
+        savedata.keys[0][SDID_ATTACK6]   = CONTROL_DEFAULT1_FIRE8;
         savedata.keys[0][SDID_JUMP]      = CONTROL_DEFAULT1_FIRE5;
         savedata.keys[0][SDID_SPECIAL]   = CONTROL_DEFAULT1_FIRE6;
         savedata.keys[0][SDID_START]     = CONTROL_DEFAULT1_START;
@@ -2838,8 +2835,8 @@ void clearbuttons(int player)
         default_keys[SDID_ATTACK2]   = CONTROL_DEFAULT1_FIRE2;
         default_keys[SDID_ATTACK3]   = CONTROL_DEFAULT1_FIRE3;
         default_keys[SDID_ATTACK4]   = CONTROL_DEFAULT1_FIRE4;
-        default_keys[SDID_ATTACK5]   = CONTROL_NONE;
-        default_keys[SDID_ATTACK6]   = CONTROL_NONE;
+        default_keys[SDID_ATTACK5]   = CONTROL_DEFAULT1_FIRE7;
+        default_keys[SDID_ATTACK6]   = CONTROL_DEFAULT1_FIRE8;
         default_keys[SDID_JUMP]      = CONTROL_DEFAULT1_FIRE5;
         default_keys[SDID_SPECIAL]   = CONTROL_DEFAULT1_FIRE6;
         default_keys[SDID_START]     = CONTROL_DEFAULT1_START;
@@ -2871,6 +2868,8 @@ void clearbuttons(int player)
         savedata.keys[1][SDID_ATTACK2]   = CONTROL_NONE;
         savedata.keys[1][SDID_ATTACK3]   = CONTROL_NONE;
         savedata.keys[1][SDID_ATTACK4]   = CONTROL_NONE;
+        savedata.keys[1][SDID_ATTACK5]   = CONTROL_NONE;
+        savedata.keys[1][SDID_ATTACK6]   = CONTROL_NONE;
         savedata.keys[1][SDID_JUMP]      = CONTROL_NONE;
         savedata.keys[1][SDID_SPECIAL]   = CONTROL_NONE;
         savedata.keys[1][SDID_START]     = CONTROL_NONE;
@@ -2889,6 +2888,8 @@ void clearbuttons(int player)
         savedata.keys[2][SDID_ATTACK2]   = CONTROL_NONE;
         savedata.keys[2][SDID_ATTACK3]   = CONTROL_NONE;
         savedata.keys[2][SDID_ATTACK4]   = CONTROL_NONE;
+        savedata.keys[2][SDID_ATTACK5]   = CONTROL_NONE;
+        savedata.keys[2][SDID_ATTACK6]   = CONTROL_NONE;
         savedata.keys[2][SDID_JUMP]      = CONTROL_NONE;
         savedata.keys[2][SDID_SPECIAL]   = CONTROL_NONE;
         savedata.keys[2][SDID_START]     = CONTROL_NONE;
@@ -2907,6 +2908,8 @@ void clearbuttons(int player)
         savedata.keys[3][SDID_ATTACK2]   = CONTROL_NONE;
         savedata.keys[3][SDID_ATTACK3]   = CONTROL_NONE;
         savedata.keys[3][SDID_ATTACK4]   = CONTROL_NONE;
+        savedata.keys[3][SDID_ATTACK5]   = CONTROL_NONE;
+        savedata.keys[3][SDID_ATTACK6]   = CONTROL_NONE;
         savedata.keys[3][SDID_JUMP]      = CONTROL_NONE;
         savedata.keys[3][SDID_SPECIAL]   = CONTROL_NONE;
         savedata.keys[3][SDID_START]     = CONTROL_NONE;

@@ -25,6 +25,14 @@
 #define	CONTROL_DEFAULT1_FIRE4		SDL_SCANCODE_X
 #define	CONTROL_DEFAULT1_FIRE5		SDL_SCANCODE_D
 #define	CONTROL_DEFAULT1_FIRE6		SDL_SCANCODE_F
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Extend the lower keyboard row from Z/X to Z/X/C/V for Attack 3-6.
+ * FIRE5/6 retain the established Jump/Special bindings on D/F.
+ */
+#define CONTROL_DEFAULT1_FIRE7      SDL_SCANCODE_C
+#define CONTROL_DEFAULT1_FIRE8      SDL_SCANCODE_V
 #define	CONTROL_DEFAULT1_SCREENSHOT	SDL_SCANCODE_F12
 #define	CONTROL_DEFAULT1_ESC        SDL_SCANCODE_ESCAPE
 

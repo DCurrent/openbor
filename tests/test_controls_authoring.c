@@ -5,7 +5,7 @@
  * Damon V. Caskey
  * 2026-11-29
  * Exercise the production command parser and control configuration helpers.
- * New actions stay unassigned until a player or creator chooses a binding.
+ * New actions have physical defaults without automatic gameplay actions.
  */
 #include <assert.h>
 #include <ctype.h>
@@ -204,22 +204,30 @@ static void command_contract(void)
 
 static void default_binding_contract(void)
 {
-    int player, action;
+    int player, action, other;
     memset(&savedata, 0x5a, sizeof(savedata));
     memset(&default_control, 0x5a, sizeof(default_control));
     memset(default_keys, 0x5a, sizeof(default_keys));
     for(player = 0; player < MAX_PLAYERS; ++player) clearbuttons(player);
     for(player = 0; player < MAX_PLAYERS; ++player)
     {
-        CHECK(savedata.keys[player][SDID_ATTACK5] == CONTROL_NONE);
-        CHECK(savedata.keys[player][SDID_ATTACK6] == CONTROL_NONE);
+        CHECK(savedata.keys[player][SDID_ATTACK5] == (player == 0 ? SDL_SCANCODE_C : CONTROL_NONE));
+        CHECK(savedata.keys[player][SDID_ATTACK6] == (player == 0 ? SDL_SCANCODE_V : CONTROL_NONE));
         CHECK(savedata.joyrumble[player] == 0);
     }
-    CHECK(default_keys[SDID_ATTACK5] == CONTROL_NONE && default_keys[SDID_ATTACK6] == CONTROL_NONE);
-    CHECK(default_control.settings[SDID_ATTACK5] == CONTROL_NONE);
-    CHECK(default_control.settings[SDID_ATTACK6] == CONTROL_NONE);
-    CHECK(savedata.keys[0][SDID_JUMP] == CONTROL_DEFAULT1_FIRE5);
-    CHECK(savedata.keys[0][SDID_SPECIAL] == CONTROL_DEFAULT1_FIRE6);
+    CHECK(CONTROL_DEFAULT1_FIRE7 == SDL_SCANCODE_C && CONTROL_DEFAULT1_FIRE8 == SDL_SCANCODE_V);
+    CHECK(default_keys[SDID_ATTACK5] == SDL_SCANCODE_C && default_keys[SDID_ATTACK6] == SDL_SCANCODE_V);
+    CHECK(default_control.settings[SDID_ATTACK5] == SDL_SCANCODE_C);
+    CHECK(default_control.settings[SDID_ATTACK6] == SDL_SCANCODE_V);
+    CHECK(savedata.keys[0][SDID_JUMP] == SDL_SCANCODE_D);
+    CHECK(savedata.keys[0][SDID_SPECIAL] == SDL_SCANCODE_F);
+    CHECK(default_keys[SDID_JUMP] == SDL_SCANCODE_D && default_keys[SDID_SPECIAL] == SDL_SCANCODE_F);
+    CHECK(default_control.settings[SDID_JUMP] == SDL_SCANCODE_D);
+    CHECK(default_control.settings[SDID_SPECIAL] == SDL_SCANCODE_F);
+    for(action = 0; action < MAX_BTN_NUM; ++action)
+        if(savedata.keys[0][action] != CONTROL_NONE && savedata.keys[0][action] != 0)
+            for(other = action + 1; other < MAX_BTN_NUM; ++other)
+                CHECK(savedata.keys[0][action] != savedata.keys[0][other]);
 
     /* Give each player distinct registrations, then observe the actual
      * apply_controls() calls without assuming contiguous attack IDs. */
@@ -451,21 +459,26 @@ static void menu_interaction_contract(void)
     CHECK(screen_status == IN_SCREEN_NONE && bothnewkeys == 0);
 
     menu_prepare();
-    savedata.keys[1][SDID_ATTACK5] = SDL_SCANCODE_K;
-    savedata.keys[1][SDID_ATTACK6] = SDL_SCANCODE_L;
     expected = savedata;
-    expected.keys[1][SDID_ATTACK5] = CONTROL_NONE;
-    expected.keys[1][SDID_ATTACK6] = CONTROL_NONE;
-    menu_move(FLAG_MOVEUP, 1);
+    menu_move(FLAG_MOVEDOWN, 8);
+    menu_frame(FLAG_ATTACK, 0, "Attack 5");
+    menu_frame(0, SDL_SCANCODE_K, "Attack 5");
+    menu_move(FLAG_MOVEDOWN, 1);
+    menu_frame(FLAG_ATTACK, 0, "Attack 6");
+    menu_frame(0, SDL_SCANCODE_L, "Attack 6");
+    menu_move(FLAG_MOVEDOWN, 8);
     menu_frame(FLAG_ATTACK, 0, "Default");
     menu_move(FLAG_MOVEUP, 2);
     menu_frame(FLAG_ATTACK, 0, "OK");
-    keyboard_setup(1);
+    keyboard_setup(0);
     CHECK(memcmp(&savedata, &expected, sizeof(savedata)) == 0);
-    CHECK(configured[1].settings[SDID_ATTACK5] == CONTROL_NONE);
-    CHECK(configured[1].settings[SDID_ATTACK6] == CONTROL_NONE);
+    CHECK(memcmp(&stored_settings, &expected, sizeof(savedata)) == 0);
+    CHECK(configured[0].settings[SDID_ATTACK5] == SDL_SCANCODE_C);
+    CHECK(configured[0].settings[SDID_ATTACK6] == SDL_SCANCODE_V);
+    CHECK(configured[0].settings[SDID_JUMP] == SDL_SCANCODE_D);
+    CHECK(configured[0].settings[SDID_SPECIAL] == SDL_SCANCODE_F);
     CHECK(save_calls == 2 && load_calls == 0);
-    for(active = 0; active < MAX_PLAYERS; ++active)
+    for(active = 1; active < MAX_PLAYERS; ++active)
         CHECK(savedata.keys[active][SDID_ATTACK5] == CONTROL_NONE &&
               savedata.keys[active][SDID_ATTACK6] == CONTROL_NONE);
     CHECK(screen_status == IN_SCREEN_NONE && bothnewkeys == 0);
@@ -479,6 +492,6 @@ int main(void)
     special_mapping_contract();
     menu_contract();
     menu_interaction_contract();
-    printf("Controls authoring passed: %u checks; Attack5/6 commands, unassigned defaults, bindings, optional special mapping and actual menu navigation/save/cancel/default.\n", checks);
+    printf("Controls authoring passed: %u checks; Attack5/6 commands, physical defaults, bindings, optional special mapping and actual menu navigation/save/cancel/default.\n", checks);
     return 0;
 }
