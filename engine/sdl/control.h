@@ -12,6 +12,7 @@
 // Generic control stuff (keyboard+joystick).
 #include <SDL_keycode.h>
 #include "joysticks.h"
+#include "player_input.h"
 
 #define	CONTROL_ESC                 SDL_SCANCODE_ESCAPE
 #define	CONTROL_DEFAULT1_START		SDL_SCANCODE_RETURN
@@ -91,6 +92,9 @@
 typedef struct{
 	int		settings[JOY_MAX_INPUTS];
 	u64		keyflags, newkeyflags;
+    /* Removed native actions whose sources were cancelled, rather than
+     * physically released. The engine consumes this mask at inputrefresh. */
+    u64         cancelledkeyflags;
 	int		kb_break;
 }s_playercontrols;
 
@@ -109,6 +113,21 @@ void reset_joystick_map(int i);
 char* get_joystick_name(const char* name);
 char *control_getkeyname(unsigned int keycode);
 void control_update(s_playercontrols ** playercontrols, int numplayers);
+/* Damon V. Caskey - 2026-11-30: collection also occurs in loading screens;
+ * only this safe engine boundary may dispatch creator input scripts. */
+void control_update_input(s_playercontrols **playercontrols, int numplayers,
+                         uint64_t time);
+void control_set_player_input(int player_index, s_player_input *input);
+void control_set_input_callbacks(player_input_callback early,
+                                 player_input_callback normal, void *context);
+int control_input_get_owner(int device);
+int control_input_set_owner(int device, int player_index);
+int control_input_set_text(int player_index, int enable);
+int control_input_get_text(int player_index);
+int control_input_set_mouse_mode(int player_index, int relative);
+int control_input_get_mouse_mode(int player_index);
+int control_input_set_cursor(int player_index, int visible);
+int control_input_get_cursor(int player_index);
 void control_rumble(int port, int ratio, int msec);
 int keyboard_getlastkey();
 

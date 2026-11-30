@@ -75,13 +75,13 @@ PY
 
 for test_mode in desktop android; do
     test_mode_flags=()
-    test_cases=(keyboard joysticks capacity)
+    test_cases=(keyboard joysticks capacity input_keyboard input_controller input_cancellation input_mouse pointer)
     if [[ $test_mode == android ]]; then
         test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)
         test_cases+=(touch layout)
     fi
     "$test_compiler" "${test_flags[@]}" "${test_mode_flags[@]}" \
-        tests/test_controls_backend.c engine/sdl/joysticks.c "${test_sdl_libs[@]}" \
+        tests/test_controls_backend.c engine/sdl/joysticks.c engine/source/player_input.c "${test_sdl_libs[@]}" \
         "${test_link_flags[@]}" -o "$test_build_dir/test_controls_$test_mode"
     for test_case in "${test_cases[@]}"; do
         test_log="$test_build_dir/${test_mode}_${test_case}.log"

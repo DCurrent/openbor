@@ -47,8 +47,8 @@ import pathlib, re, sys
 source = pathlib.Path('engine/openbor.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
 parts = []
-for name in ('execute_input_scripts',):
-    matches = list(re.finditer(r'(?m)^(?:float|int|void) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
+for name in ('execute_input_scripts', 'player_input_cancel_native'):
+    matches = list(re.finditer(r'(?m)^(?:static )?(?:float|int|void) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected exactly one production definition of {name}')
     match = matches[0]

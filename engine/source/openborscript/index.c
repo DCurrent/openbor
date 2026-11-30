@@ -304,6 +304,38 @@ const char *Script_GetFunctionName(void *functionRef)
     {
         return "getplayerproperty";
     }
+    else if (functionRef == ((void *)openbor_get_player_input_object))
+    {
+        return "get_player_input_object";
+    }
+    else if (functionRef == ((void *)openbor_get_player_input_property))
+    {
+        return "get_player_input_property";
+    }
+    else if (functionRef == ((void *)openbor_set_player_input_property))
+    {
+        return "set_player_input_property";
+    }
+    else if (functionRef == ((void *)openbor_get_input_key_state))
+    {
+        return "get_input_key_state";
+    }
+    else if (functionRef == ((void *)openbor_get_input_mouse_button_state))
+    {
+        return "get_input_mouse_button_state";
+    }
+    else if (functionRef == ((void *)openbor_get_input_controller_state))
+    {
+        return "get_input_controller_state";
+    }
+    else if (functionRef == ((void *)openbor_get_input_event_property))
+    {
+        return "get_input_event_property";
+    }
+    else if (functionRef == ((void *)openbor_set_input_event_property))
+    {
+        return "set_input_event_property";
+    }
     else if (functionRef == ((void *)openbor_get_command_input_event_object))
     {
         return "get_command_input_event_object";
@@ -1487,6 +1519,24 @@ void Script_LoadSystemFunctions()
         (void*)openbor_load_palette, "load_palette");
     List_InsertAfter(&theFunctionList,
                      (void *)openbor_getplayerproperty, "getplayerproperty");
+
+    /* Damon V. Caskey - 2026-11-30: player-owned device input API. */
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_get_player_input_object, "get_player_input_object");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_get_player_input_property, "get_player_input_property");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_set_player_input_property, "set_player_input_property");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_get_input_key_state, "get_input_key_state");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_get_input_mouse_button_state, "get_input_mouse_button_state");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_get_input_controller_state, "get_input_controller_state");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_get_input_event_property, "get_input_event_property");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_set_input_event_property, "set_input_event_property");
 
     /* Command input history and configurable command steps. */
     List_InsertAfter(

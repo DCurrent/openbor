@@ -147,6 +147,68 @@ static void prepare_players(void)
     }
 }
 
+/* Damon V. Caskey - 2026-11-30
+ * An intercepted source cannot swallow an independent controller release,
+ * and local focus/policy changes cannot erase an already decoded replay.
+ */
+static void input_cancellation_contract(void)
+{
+    s_player *target = &player[0];
+    unsigned index;
+    key_mask_t directions = FLAG_MOVELEFT | FLAG_FORWARD | FLAG_BACKWARD;
+    memset(player, 0, sizeof(player));
+    target->keys = target->newkeys = target->releasekeys = target->playkeys =
+        target->prevkeys = FLAG_ATTACK | FLAG_JUMP;
+    target->command_input_hold_start_valid = FLAG_ATTACK | FLAG_JUMP;
+    target->command_input_hold_trigger_valid = FLAG_ATTACK | FLAG_JUMP;
+    target->command_input_count = 2;
+    target->command_input_index = 2;
+    target->input.reset_game = 1;
+    player_input_cancel_native(target, FLAG_ATTACK, A_REC_REC);
+    CHECK(target->keys == FLAG_JUMP && target->newkeys == FLAG_JUMP);
+    CHECK(target->releasekeys == FLAG_JUMP && target->playkeys == FLAG_JUMP);
+    CHECK(target->prevkeys == FLAG_JUMP);
+    CHECK(target->command_input_hold_start_valid == FLAG_JUMP);
+    CHECK(target->command_input_hold_trigger_valid == FLAG_JUMP);
+    CHECK(target->command_input_count == 0 && target->command_input_index == 0);
+    CHECK(!target->input.reset_game);
+    /* inputrefresh compares the surviving previous state with the backend's
+     * current state; controller Jump released in this refresh still exists. */
+    CHECK(((UINT64_C(0) | target->keys) - UINT64_C(0)) == FLAG_JUMP);
+
+    target->keys = FLAG_ATTACK;
+    target->newkeys = FLAG_JUMP;
+    target->releasekeys = FLAG_ATTACK2;
+    target->playkeys = FLAG_SPECIAL;
+    target->command_input_count = 3;
+    target->command_input_index = 3;
+    target->command_input_history[2].press = FLAG_ATTACK;
+    target->command_input_hold_start_valid = FLAG_ATTACK;
+    target->input.reset_game = 1;
+    player_input_cancel_native(target, UINT64_MAX, A_REC_PLAY);
+    CHECK(target->keys == FLAG_ATTACK && target->newkeys == FLAG_JUMP);
+    CHECK(target->releasekeys == FLAG_ATTACK2 && target->playkeys == FLAG_SPECIAL);
+    CHECK(target->command_input_count == 3 && target->command_input_index == 3);
+    CHECK(target->command_input_history[2].press == FLAG_ATTACK);
+    CHECK(target->command_input_hold_start_valid == FLAG_ATTACK);
+    CHECK(!target->input.reset_game);
+
+    target->command_input_hold_start_valid = directions | FLAG_JUMP;
+    target->command_input_hold_trigger_valid = directions | FLAG_JUMP;
+    for(index = 0; index < COMMAND_INPUT_FLAG_COUNT; ++index)
+        target->command_input_hold_start_time[index] =
+            target->command_input_hold_trigger_time[index] = 123;
+    player_input_cancel_native(target, FLAG_MOVELEFT, A_REC_REC);
+    CHECK(target->command_input_hold_start_valid == FLAG_JUMP);
+    CHECK(target->command_input_hold_trigger_valid == FLAG_JUMP);
+    for(index = 0; index < COMMAND_INPUT_FLAG_COUNT; ++index)
+    {
+        uint64_t expected = directions & (UINT64_C(1) << index) ? 0 : 123;
+        CHECK(target->command_input_hold_start_time[index] == expected);
+        CHECK(target->command_input_hold_trigger_time[index] == expected);
+    }
+}
+
 static void player_selection(ScriptVariant index, int expected)
 {
     ScriptVariant property = {0}, value = {.vt = VT_INTEGER, .lVal = 765};
@@ -336,6 +398,7 @@ static void constant_contract(void)
 int main(void)
 {
     dispatch_contract();
+    input_cancellation_contract();
     selection_contract();
     extra_action_contract();
     constant_contract();

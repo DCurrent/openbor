@@ -1,0 +1,615 @@
+/*
+ * OpenBOR - http://www.chronocrash.com
+ * All rights reserved. See LICENSE in OpenBOR root for license details.
+ *
+ * Damon V. Caskey
+ * 2026-11-30
+ * Keep physical observation ahead of the player's processing gates. The
+ * queue owns its values and is drained only at the engine input boundary;
+ * extra device polls during loading cannot run arbitrary game scripts.
+ */
+#include "player_input.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static uint64_t elapsed_ticks(uint64_t now, uint64_t then)
+{
+    /* SDL2's millisecond clock wraps at 32 bits. A wider supplied clock
+     * continues to work without losing its high bits. */
+    return now >= then ? now - then : (uint32_t)(now - then);
+}
+
+static void cancel_game(s_player_input *input)
+{
+    input->reset_game = 1;
+    ++input->cancellation_serial;
+}
+
+static int is_press(e_input_event_type type)
+{
+    return type == INPUT_EVENT_KEY_PRESS
+        || type == INPUT_EVENT_MOUSE_BUTTON_PRESS
+        || type == INPUT_EVENT_CONTROLLER_PRESS;
+}
+
+static int is_release(e_input_event_type type)
+{
+    return type == INPUT_EVENT_KEY_RELEASE
+        || type == INPUT_EVENT_MOUSE_BUTTON_RELEASE
+        || type == INPUT_EVENT_CONTROLLER_RELEASE;
+}
+
+static int is_hold(e_input_event_type type)
+{
+    return type == INPUT_EVENT_KEY_HOLD
+        || type == INPUT_EVENT_MOUSE_BUTTON_HOLD
+        || type == INPUT_EVENT_CONTROLLER_HOLD;
+}
+
+static s_player_input_button *event_button(s_player_input *input,
+    const s_player_input_event *event)
+{
+    switch(event->type)
+    {
+        case INPUT_EVENT_KEY_PRESS:
+        case INPUT_EVENT_KEY_RELEASE:
+        case INPUT_EVENT_KEY_HOLD:
+        case INPUT_EVENT_KEY_REPEAT:
+            return event->code >= 0 && event->code < PLAYER_INPUT_KEY_COUNT
+                ? &input->keys[event->code] : NULL;
+        case INPUT_EVENT_MOUSE_BUTTON_PRESS:
+        case INPUT_EVENT_MOUSE_BUTTON_RELEASE:
+        case INPUT_EVENT_MOUSE_BUTTON_HOLD:
+            return event->code > 0
+                && event->code < PLAYER_INPUT_MOUSE_BUTTON_COUNT
+                ? &input->mouse_buttons[event->code] : NULL;
+        case INPUT_EVENT_CONTROLLER_PRESS:
+        case INPUT_EVENT_CONTROLLER_RELEASE:
+        case INPUT_EVENT_CONTROLLER_HOLD:
+            return event->device_index >= 0
+                && event->device_index < PLAYER_INPUT_CONTROLLER_COUNT
+                && event->code >= 0
+                && event->code < PLAYER_INPUT_CONTROLLER_BUTTON_COUNT
+                ? &input->controllers[event->device_index][event->code] : NULL;
+        default:
+            return NULL;
+    }
+}
+
+static e_input_device event_device(e_input_event_type type)
+{
+    if(type >= INPUT_EVENT_KEY_PRESS && type <= INPUT_EVENT_TEXT_EDITING)
+        return INPUT_DEVICE_KEYBOARD;
+    if(type >= INPUT_EVENT_MOUSE_MOVE && type <= INPUT_EVENT_MOUSE_WHEEL)
+        return INPUT_DEVICE_MOUSE;
+    if(type >= INPUT_EVENT_CONTROLLER_PRESS
+        && type <= INPUT_EVENT_CONTROLLER_HOLD)
+        return INPUT_DEVICE_CONTROLLER;
+    return INPUT_DEVICE_NONE;
+}
+
+static void clear_processed(s_player_input_button *buttons, size_t count)
+{
+    size_t i;
+    for(i = 0; i < count; ++i)
+    {
+        buttons[i].down = 0;
+        buttons[i].pressed = 0;
+        buttons[i].released = 0;
+    }
+}
+
+static void clear_edges(s_player_input_button *buttons, size_t count)
+{
+    size_t i;
+    for(i = 0; i < count; ++i)
+    {
+        buttons[i].pressed = buttons[i].released = 0;
+        buttons[i].raw_pressed = buttons[i].raw_released = 0;
+    }
+}
+
+static void block_game_holds(s_player_input *input,
+    s_player_input_button *buttons, size_t count)
+{
+    size_t i;
+    s_player_input_button *fresh = NULL;
+    if(input->current_event && is_press(input->current_event->type))
+        fresh = event_button(input, input->current_event);
+    for(i = 0; i < count; ++i)
+    {
+        /* A real press currently being intercepted may be admitted by a
+         * flag change in that hook. Other held inputs must first release. */
+        if(buttons[i].raw && &buttons[i] != fresh)
+            buttons[i].game_blocked = 1;
+    }
+}
+
+void player_input_init(s_player_input *input, int player_index)
+{
+    if(!input) return;
+    /* Init accepts fresh/cleared storage. Use reset for a live object, and
+     * free before replacing the containing player storage. */
+    memset(input, 0, sizeof(*input));
+    input->processing = INPUT_PROCESS_DEFAULT;
+    input->player_index = player_index;
+    input->initialized = 1;
+    input->next_sequence = 1;
+    input->next_queued_sequence = 1;
+}
+
+static int matches_device(const s_player_input_event *event,
+    e_input_device device, int slot)
+{
+    return device == INPUT_DEVICE_NONE || (event->device == device
+        && (device != INPUT_DEVICE_CONTROLLER || slot < 0
+            || event->device_index == slot));
+}
+
+static void reset_device_state(s_player_input *input, e_input_device device,
+    int slot)
+{
+    int first, last;
+    if(device == INPUT_DEVICE_NONE || device == INPUT_DEVICE_KEYBOARD)
+    {
+        memset(input->keys, 0, sizeof(input->keys));
+        input->modifiers = 0;
+        input->native_cancel_sources |= INPUT_NATIVE_SOURCE_KEYBOARD;
+        ++input->device_generation[INPUT_DEVICE_KEYBOARD];
+    }
+    if(device == INPUT_DEVICE_NONE || device == INPUT_DEVICE_MOUSE)
+    {
+        memset(input->mouse_buttons, 0, sizeof(input->mouse_buttons));
+        input->mouse_x = input->mouse_y = 0;
+        input->mouse_dx = input->mouse_dy = 0;
+        input->raw_mouse_x = input->raw_mouse_y = 0;
+        input->wheel_x = input->wheel_y = 0;
+        input->mouse_inside = 0;
+        input->raw_mouse_inside = 0;
+        ++input->device_generation[INPUT_DEVICE_MOUSE];
+    }
+    if(device == INPUT_DEVICE_NONE || device == INPUT_DEVICE_CONTROLLER)
+    {
+        first = device == INPUT_DEVICE_NONE || slot < 0 ? 0 : slot;
+        last = device == INPUT_DEVICE_NONE || slot < 0
+            ? PLAYER_INPUT_CONTROLLER_COUNT : slot + 1;
+        for(; first < last; ++first)
+        {
+            memset(input->controllers[first], 0,
+                sizeof(input->controllers[first]));
+            input->native_cancel_sources |= INPUT_NATIVE_SOURCE_CONTROLLER(first);
+        }
+        ++input->device_generation[INPUT_DEVICE_CONTROLLER];
+    }
+    if(device == INPUT_DEVICE_NONE)
+        input->native_cancel_sources |= INPUT_NATIVE_SOURCE_TOUCH;
+    if(device != INPUT_DEVICE_MOUSE) cancel_game(input);
+}
+
+void player_input_reset_device(s_player_input *input, e_input_device device,
+    int slot)
+{
+    size_t i, retained = 0;
+    if(!input || !input->initialized || device < INPUT_DEVICE_NONE
+        || device > INPUT_DEVICE_CONTROLLER) return;
+    if(device == INPUT_DEVICE_CONTROLLER
+        && (slot < -1 || slot >= PLAYER_INPUT_CONTROLLER_COUNT)) return;
+
+    /* Stable in-place compaction also works from an early callback: the
+     * current event has already been removed and has independent storage. */
+    for(i = 0; i < input->event_count; ++i)
+    {
+        s_player_input_event event = input->events[
+            (input->event_head + i) % input->event_capacity];
+        if(!matches_device(&event, device, slot))
+            input->events[(input->event_head + retained++)
+                % input->event_capacity] = event;
+    }
+    input->event_count = retained;
+    if(!retained) input->event_head = 0;
+
+    reset_device_state(input, device, slot);
+}
+
+void player_input_reset(s_player_input *input)
+{
+    /* Configuration and the allocated peak queue capacity survive level,
+     * focus, and session resets. Transient state and pending input do not. */
+    player_input_reset_device(input, INPUT_DEVICE_NONE, -1);
+}
+
+void player_input_free(s_player_input *input)
+{
+    if(!input) return;
+    free(input->events);
+    memset(input, 0, sizeof(*input));
+}
+
+int player_input_set_processing(s_player_input *input, uint32_t processing)
+{
+    uint32_t changed;
+    int slot;
+    if(!input || !input->initialized
+        || (processing & ~((uint32_t)INPUT_PROCESS_ALL))) return 0;
+    changed = input->processing ^ processing;
+    input->processing = processing;
+    if(changed & INPUT_PROCESS_GAME)
+        input->native_cancel_sources |= INPUT_NATIVE_SOURCE_ALL;
+    if(changed & INPUT_PROCESS_KEYBOARD_BINDINGS)
+        input->native_cancel_sources |= INPUT_NATIVE_SOURCE_KEYBOARD;
+    if(changed & INPUT_PROCESS_CONTROLLER)
+        for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
+            input->native_cancel_sources |= INPUT_NATIVE_SOURCE_CONTROLLER(slot);
+    if(changed & (INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS))
+        block_game_holds(input, input->keys, PLAYER_INPUT_KEY_COUNT);
+    if(changed & (INPUT_PROCESS_GAME | INPUT_PROCESS_CONTROLLER))
+        for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
+            block_game_holds(input, input->controllers[slot],
+                PLAYER_INPUT_CONTROLLER_BUTTON_COUNT);
+    if(changed & (INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS
+        | INPUT_PROCESS_CONTROLLER)) cancel_game(input);
+    if(!(processing & INPUT_PROCESS_KEYBOARD_EVENTS))
+        clear_processed(input->keys, PLAYER_INPUT_KEY_COUNT);
+    if(!(processing & INPUT_PROCESS_MOUSE))
+    {
+        clear_processed(input->mouse_buttons, PLAYER_INPUT_MOUSE_BUTTON_COUNT);
+        input->mouse_dx = input->mouse_dy = 0;
+        input->wheel_x = input->wheel_y = 0;
+    }
+    if(!(processing & INPUT_PROCESS_CONTROLLER))
+        for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
+            clear_processed(input->controllers[slot],
+                PLAYER_INPUT_CONTROLLER_BUTTON_COUNT);
+    return 1;
+}
+
+static int valid_text(const char text[PLAYER_INPUT_TEXT_SIZE])
+{
+    size_t i = 0;
+    while(i < PLAYER_INPUT_TEXT_SIZE && text[i])
+    {
+        unsigned char c = (unsigned char)text[i++];
+        unsigned needed;
+        uint32_t value, minimum;
+        if(c < 0x80) continue;
+        if(c >= 0xC2 && c <= 0xDF)
+            needed = 1, value = c & 0x1F, minimum = 0x80;
+        else if(c >= 0xE0 && c <= 0xEF)
+            needed = 2, value = c & 0x0F, minimum = 0x800;
+        else if(c >= 0xF0 && c <= 0xF4)
+            needed = 3, value = c & 7, minimum = 0x10000;
+        else return 0;
+        while(needed--)
+        {
+            if(i >= PLAYER_INPUT_TEXT_SIZE) return 0;
+            c = (unsigned char)text[i++];
+            if((c & 0xC0) != 0x80) return 0;
+            value = (value << 6) | (c & 0x3F);
+        }
+        if(value < minimum || value > 0x10FFFF
+            || (value >= 0xD800 && value <= 0xDFFF)) return 0;
+    }
+    return i < PLAYER_INPUT_TEXT_SIZE;
+}
+
+int player_input_enqueue(s_player_input *input,
+    const s_player_input_event *event)
+{
+    size_t i, capacity;
+    s_player_input_event copy, *grown;
+    if(!input || !input->initialized || !event
+        || event->type <= INPUT_EVENT_NONE || event->type >= INPUT_EVENT_END)
+        return 0;
+    copy = *event;
+    if(copy.type == INPUT_EVENT_RESET)
+    {
+        if(copy.device < INPUT_DEVICE_NONE || copy.device > INPUT_DEVICE_CONTROLLER
+            || (copy.device == INPUT_DEVICE_CONTROLLER
+                && (copy.device_index < -1
+                    || copy.device_index >= PLAYER_INPUT_CONTROLLER_COUNT)))
+            return 0;
+    }
+    else copy.device = event_device(copy.type);
+    if((is_press(copy.type) || is_release(copy.type) || is_hold(copy.type)
+        || copy.type == INPUT_EVENT_KEY_REPEAT) && !event_button(input, &copy))
+        return 0;
+    if((copy.type == INPUT_EVENT_TEXT_INPUT
+        || copy.type == INPUT_EVENT_TEXT_EDITING) && !valid_text(copy.text))
+        return 0;
+    if(input->event_count == input->event_capacity)
+    {
+        capacity = input->event_capacity ? input->event_capacity * 2
+            : PLAYER_INPUT_INITIAL_CAPACITY;
+        if(capacity < input->event_capacity
+            || capacity > SIZE_MAX / sizeof(*grown)) return 0;
+        grown = malloc(capacity * sizeof(*grown));
+        if(!grown) return 0;
+        for(i = 0; i < input->event_count; ++i)
+            grown[i] = input->events[(input->event_head + i)
+                % input->event_capacity];
+        free(input->events);
+        input->events = grown;
+        input->event_capacity = capacity;
+        input->event_head = 0;
+    }
+    copy.handled = 0;
+    copy.sequence = 0;
+    copy.queued_sequence = input->next_queued_sequence++;
+    input->events[(input->event_head + input->event_count++)
+        % input->event_capacity] = copy;
+    return 1;
+}
+
+static int route_enabled(const s_player_input *input,
+    const s_player_input_event *event)
+{
+    switch(event->device)
+    {
+        case INPUT_DEVICE_KEYBOARD:
+            return (input->processing & INPUT_PROCESS_KEYBOARD_EVENTS)
+                && ((event->type != INPUT_EVENT_TEXT_INPUT
+                    && event->type != INPUT_EVENT_TEXT_EDITING)
+                    || input->text_active);
+        case INPUT_DEVICE_MOUSE:
+            return (input->processing & INPUT_PROCESS_MOUSE) != 0;
+        case INPUT_DEVICE_CONTROLLER:
+            return (input->processing & INPUT_PROCESS_CONTROLLER) != 0;
+        default:
+            return 0;
+    }
+}
+
+static void consume_button(s_player_input *input,
+    s_player_input_button *button, const s_player_input_event *event)
+{
+    if(!button) return;
+    if(!button->blocked && event->device != INPUT_DEVICE_MOUSE)
+        cancel_game(input);
+    button->blocked = button->raw != 0;
+    button->down = button->pressed = button->released = 0;
+}
+
+static void dispatch_event(s_player_input *input, s_player_input_event *event,
+    player_input_callback early, player_input_callback normal, void *context)
+{
+    s_player_input_button *button = event_button(input, event);
+    uint64_t generation;
+    int was_down = button ? button->down : 0;
+    int was_blocked = button ? button->blocked : 0;
+    int observed_press = button ? button->raw : 0;
+    int admitted;
+
+    event->time = input->dispatch_time;
+    event->sequence = input->next_sequence++;
+    if(!event->ticks) event->ticks = input->dispatch_ticks;
+    if(event->type == INPUT_EVENT_RESET)
+    {
+        /* Reset is a cancellation control record. The early hook can react
+         * to focus loss; disabled ordinary routes still receive nothing. */
+        reset_device_state(input, event->device, event->device_index);
+        input->current_event = event;
+        if(early) early(input, event, context);
+        input->current_event = NULL;
+        return;
+    }
+
+    if(button)
+    {
+        if(event->device == INPUT_DEVICE_KEYBOARD
+            && (event->type == INPUT_EVENT_KEY_PRESS
+                || event->type == INPUT_EVENT_KEY_REPEAT))
+            button->keycode = event->keycode;
+        if(is_press(event->type))
+        {
+            if(!button->raw)
+            {
+                button->raw = button->raw_pressed = 1;
+                button->since = event->ticks;
+            }
+            else if(event->type == INPUT_EVENT_KEY_PRESS)
+                event->type = INPUT_EVENT_KEY_REPEAT;
+        }
+        else if(is_release(event->type))
+        {
+            if(button->raw) button->raw_released = 1;
+            button->raw = 0;
+        }
+        event->held_ticks = button->raw || observed_press
+            ? elapsed_ticks(event->ticks, button->since) : 0;
+    }
+    if(event->type >= INPUT_EVENT_KEY_PRESS && event->type <= INPUT_EVENT_KEY_REPEAT)
+        input->modifiers = event->modifiers;
+    if(event->device == INPUT_DEVICE_MOUSE)
+    {
+        input->raw_mouse_x = event->x;
+        input->raw_mouse_y = event->y;
+        input->raw_mouse_inside = event->inside;
+    }
+
+    generation = input->device_generation[event->device];
+    input->current_event = event;
+    if(early) early(input, event, context);
+    /* An owner change/reset inside the hook cancels the in-flight event as
+     * well as the pending events for that device. */
+    if(generation != input->device_generation[event->device])
+        event->handled = 1;
+    if(event->handled) consume_button(input, button, event);
+    admitted = !event->handled && route_enabled(input, event);
+    if(button && (was_blocked || button->blocked)) admitted = 0;
+    if(button && (is_hold(event->type)
+        || event->type == INPUT_EVENT_KEY_REPEAT) && !button->down)
+        admitted = 0;
+    if(button && is_release(event->type) && !was_down) admitted = 0;
+
+    if(admitted)
+    {
+        if(button && is_press(event->type))
+            button->down = button->pressed = 1;
+        else if(button && is_release(event->type))
+        {
+            button->down = 0;
+            button->released = 1;
+        }
+        if(event->device == INPUT_DEVICE_MOUSE)
+        {
+            input->mouse_x = event->x;
+            input->mouse_y = event->y;
+            input->mouse_inside = event->inside;
+            if(event->type == INPUT_EVENT_MOUSE_MOVE)
+            {
+                input->mouse_dx += event->dx;
+                input->mouse_dy += event->dy;
+            }
+            else if(event->type == INPUT_EVENT_MOUSE_WHEEL)
+            {
+                input->wheel_x += event->dx;
+                input->wheel_y += event->dy;
+            }
+        }
+        if(normal) normal(input, event, context);
+        if(event->handled) consume_button(input, button, event);
+    }
+    if(button && is_release(event->type))
+    {
+        button->down = 0;
+        button->blocked = button->game_blocked = 0;
+    }
+    input->current_event = NULL;
+}
+
+static void dispatch_holds(s_player_input *input, s_player_input_button *buttons,
+    int first, int count, e_input_event_type type, e_input_device device,
+    int slot, player_input_callback early, player_input_callback normal,
+    void *context)
+{
+    int i;
+    for(i = first; i < count; ++i)
+    {
+        s_player_input_event event;
+        if(!buttons[i].raw || buttons[i].raw_pressed) continue;
+        memset(&event, 0, sizeof(event));
+        event.type = type;
+        event.device = device;
+        event.device_index = slot;
+        event.code = i;
+        event.keycode = buttons[i].keycode;
+        event.modifiers = input->modifiers;
+        event.ticks = input->dispatch_ticks;
+        event.x = input->raw_mouse_x;
+        event.y = input->raw_mouse_y;
+        event.inside = input->raw_mouse_inside;
+        dispatch_event(input, &event, early, normal, context);
+    }
+}
+
+void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,
+    player_input_callback early, player_input_callback normal, void *context)
+{
+    uint64_t boundary;
+    int slot;
+    if(!input || !input->initialized || input->dispatching) return;
+    input->dispatching = 1;
+    input->dispatch_time = time;
+    input->dispatch_ticks = ticks;
+    clear_edges(input->keys, PLAYER_INPUT_KEY_COUNT);
+    clear_edges(input->mouse_buttons, PLAYER_INPUT_MOUSE_BUTTON_COUNT);
+    for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
+        clear_edges(input->controllers[slot], PLAYER_INPUT_CONTROLLER_BUTTON_COUNT);
+    input->mouse_dx = input->mouse_dy = input->wheel_x = input->wheel_y = 0;
+
+    /* A callback may reset/filter the remaining queue or append new input.
+     * Its new events belong to the next delivery boundary. */
+    boundary = input->next_queued_sequence;
+    while(input->event_count
+        && input->events[input->event_head].queued_sequence < boundary)
+    {
+        s_player_input_event event = input->events[input->event_head];
+        input->event_head = (input->event_head + 1) % input->event_capacity;
+        --input->event_count;
+        dispatch_event(input, &event, early, normal, context);
+    }
+    if(!input->event_count) input->event_head = 0;
+    if(early || normal)
+    {
+        dispatch_holds(input, input->keys, 0, PLAYER_INPUT_KEY_COUNT,
+            INPUT_EVENT_KEY_HOLD, INPUT_DEVICE_KEYBOARD, 0, early, normal, context);
+        dispatch_holds(input, input->mouse_buttons, 1,
+            PLAYER_INPUT_MOUSE_BUTTON_COUNT, INPUT_EVENT_MOUSE_BUTTON_HOLD,
+            INPUT_DEVICE_MOUSE, 0, early, normal, context);
+        for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
+            dispatch_holds(input, input->controllers[slot], 0,
+                PLAYER_INPUT_CONTROLLER_BUTTON_COUNT, INPUT_EVENT_CONTROLLER_HOLD,
+                INPUT_DEVICE_CONTROLLER, slot, early, normal, context);
+    }
+    input->current_event = NULL;
+    input->dispatching = 0;
+}
+
+int player_input_keyboard_allowed(const s_player_input *input, int code)
+{
+    const uint32_t required = INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS;
+    if(code < 0 || code >= PLAYER_INPUT_KEY_COUNT) return 0;
+    if(!input || !input->initialized) return 1;
+    return (input->processing & required) == required
+        && !input->keys[code].blocked && !input->keys[code].game_blocked;
+}
+
+uint64_t player_input_controller_allowed(const s_player_input *input, int slot)
+{
+    uint64_t result = 0;
+    int code;
+    const uint32_t required = INPUT_PROCESS_GAME | INPUT_PROCESS_CONTROLLER;
+    if(slot < 0 || slot >= PLAYER_INPUT_CONTROLLER_COUNT) return 0;
+    if(!input || !input->initialized) return UINT64_MAX;
+    if((input->processing & required) != required) return 0;
+    for(code = 0; code < PLAYER_INPUT_CONTROLLER_BUTTON_COUNT; ++code)
+        if(!input->controllers[slot][code].blocked
+            && !input->controllers[slot][code].game_blocked)
+            result |= UINT64_C(1) << code;
+    return result;
+}
+
+int player_input_event_is_current(const s_player_input *input,
+    const s_player_input_event *event)
+{
+    return input && input->initialized && event
+        && input->current_event == event && input->dispatching;
+}
+
+static int button_state(const s_player_input_button *button,
+    e_input_state state, int raw)
+{
+    switch(state)
+    {
+        case INPUT_STATE_HELD: return raw ? button->raw : button->down;
+        case INPUT_STATE_PRESSED: return raw ? button->raw_pressed : button->pressed;
+        case INPUT_STATE_RELEASED: return raw ? button->raw_released : button->released;
+        default: return 0;
+    }
+}
+
+int player_input_get_key_state(const s_player_input *input, int code,
+    e_input_state state, int raw)
+{
+    if(!input || !input->initialized || code < 0 || code >= PLAYER_INPUT_KEY_COUNT)
+        return 0;
+    return button_state(&input->keys[code], state, raw);
+}
+
+int player_input_get_mouse_state(const s_player_input *input, int button,
+    e_input_state state, int raw)
+{
+    if(!input || !input->initialized || button < 1
+        || button >= PLAYER_INPUT_MOUSE_BUTTON_COUNT) return 0;
+    return button_state(&input->mouse_buttons[button], state, raw);
+}
+
+int player_input_get_controller_state(const s_player_input *input, int slot,
+    int button, e_input_state state, int raw)
+{
+    if(!input || !input->initialized || slot < 0
+        || slot >= PLAYER_INPUT_CONTROLLER_COUNT || button < 0
+        || button >= PLAYER_INPUT_CONTROLLER_BUTTON_COUNT) return 0;
+    return button_state(&input->controllers[slot][button], state, raw);
+}

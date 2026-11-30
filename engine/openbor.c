@@ -26,6 +26,7 @@
 #include "engine_profile.h"
 #include "video_settings.h"
 #include "source/bitmask.h" // Inline bitmask utility functions.
+#include "source/openborscript/player_input.h"
 #include <inttypes.h>
 #include <stdbool.h>
 #include <ctype.h>
@@ -874,6 +875,8 @@ Script model_load_script;     //execute after any model finishes loading
 Script model_unload_script;   //execute before any model is unloaded
 Script loading_script;		// in loading screen
 Script input_script_all;  //keyscript for all players
+Script input_early_script;   // device interception before player processing flags
+Script input_event_script;   // device events admitted by player processing flags
 Script key_script_all;		//keyscript for all players
 Script score_script_all;    //score listener for all players
 Script join_script_all;     //join listener for all players
@@ -890,6 +893,57 @@ Script pdie_script[MAX_PLAYERS];      //player death scripts
 
 extern Script *pcurrentscript;//used by local script functions
 //-------------------------methods-------------------------------
+
+static void player_input_early_callback(s_player_input *input,
+    s_player_input_event *event, void *context);
+static void player_input_event_callback(s_player_input *input,
+    s_player_input_event *event, void *context);
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Bind persistent player input objects before menus or module scripts can
+ * access them. Repeated initialization preserves processing choices and
+ * pending device events; the backend only borrows these player objects.
+ */
+static void player_input_system_init(void)
+{
+    int index;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        if(!player[index].input.initialized)
+            player_input_init(&player[index].input, index);
+        control_set_player_input(index, &player[index].input);
+    }
+    control_set_input_callbacks(player_input_early_callback,
+        player_input_event_callback, NULL);
+}
+
+/* Player resets used to erase the entire array. Device configuration and
+ * queue storage belong to the player's session, so reset their transient
+ * input state explicitly and clear only the preceding player bookkeeping.
+ */
+static void player_state_reset_all(void)
+{
+    int index;
+    player_input_system_init();
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        player_input_reset(&player[index].input);
+        memset(&player[index], 0, offsetof(s_player, input));
+    }
+}
+
+static void player_input_system_exit(void)
+{
+    int index;
+    control_set_input_callbacks(NULL, NULL, NULL);
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        control_set_player_input(index, NULL);
+        player_input_free(&player[index].input);
+    }
+}
 
 void setDrawMethod(s_anim *a, ptrdiff_t index, s_drawmethod *m)
 {
@@ -1199,6 +1253,7 @@ int load_script(Script *script, char *file)
 void init_scripts()
 {
     int i;
+    player_input_system_init();
     Script_Global_Init();
     Script_Init(&update_script,     "update",  NULL,  1);
     Script_Init(&updated_script,    "updated",  NULL, 1);
@@ -1210,6 +1265,8 @@ void init_scripts()
     Script_Init(&endlevel_script,   "endlevel",  NULL, 1);
 	Script_Init(&input_script_all, "inputall", NULL, 1);
     Script_Init(&key_script_all,    "keyall",   NULL,  1);
+    Script_Init(&input_early_script, "inputearly", NULL, 1);
+    Script_Init(&input_event_script, "inputevent", NULL, 1);
     Script_Init(&score_script_all,  "scoreall", NULL,  1);
     Script_Init(&join_script_all,   "joinall",  NULL,  1);
     Script_Init(&respawn_script_all, "respawnall", NULL, 1);
@@ -1282,6 +1339,10 @@ void load_scripts()
 	{
 		Script_Clear(&input_script_all, 2);
 	}
+    if(!load_script(&input_early_script, "data/scripts/inputearly.c"))
+        Script_Clear(&input_early_script, 2);
+    if(!load_script(&input_event_script, "data/scripts/inputevent.c"))
+        Script_Clear(&input_event_script, 2);
     if(!load_script(&key_script_all,    "data/scripts/keyall.c"))
     {
         Script_Clear(&key_script_all,       2);
@@ -1400,6 +1461,8 @@ void load_scripts()
     Script_Compile(&endlevel_script);
 	Script_Compile(&input_script_all);
     Script_Compile(&key_script_all);
+    Script_Compile(&input_early_script);
+    Script_Compile(&input_event_script);
     Script_Compile(&score_script_all);
     Script_Compile(&join_script_all);
     Script_Compile(&respawn_script_all);
@@ -1457,6 +1520,8 @@ void clear_scripts()
     Script_Clear(&endlevel_script,  2);
 	Script_Clear(&input_script_all, 2);
     Script_Clear(&key_script_all,   2);
+    Script_Clear(&input_early_script, 2);
+    Script_Clear(&input_event_script, 2);
     Script_Clear(&score_script_all, 2);
     Script_Clear(&join_script_all,  2);
     Script_Clear(&respawn_script_all, 2);
@@ -2649,6 +2714,55 @@ void execute_input_script_all(int player)
 	}
 }
 
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Device callbacks execute at inputrefresh's safe boundary, including menus
+ * and paused interfaces. Their event handle is scoped to this invocation;
+ * retaining a script local cannot expose a reused stack event on a later
+ * callback. The input object itself remains owned by the player.
+ */
+static void execute_player_input_script(Script *script, s_player_input *input,
+    s_player_input_event *event)
+{
+    ScriptVariant value;
+    void *event_handle;
+    if(!Script_IsInitialized(script)) return;
+    event_handle = player_input_script_event_begin(input, event);
+    if(!event_handle) return;
+
+    ScriptVariant_Init(&value);
+    ScriptVariant_ChangeType(&value, VT_INTEGER);
+    value.lVal = input->player_index;
+    Script_Set_Local_Variant(script, "playerindex", &value);
+    ScriptVariant_ChangeType(&value, VT_PTR);
+    value.ptrVal = input;
+    Script_Set_Local_Variant(script, "input", &value);
+    value.ptrVal = event_handle;
+    Script_Set_Local_Variant(script, "event", &value);
+    Script_Execute(script);
+
+    ScriptVariant_Clear(&value);
+    Script_Set_Local_Variant(script, "playerindex", &value);
+    Script_Set_Local_Variant(script, "input", &value);
+    Script_Set_Local_Variant(script, "event", &value);
+    player_input_script_event_end();
+}
+
+static void player_input_early_callback(s_player_input *input,
+    s_player_input_event *event, void *context)
+{
+    (void)context;
+    execute_player_input_script(&input_early_script, input, event);
+}
+
+static void player_input_event_callback(s_player_input *input,
+    s_player_input_event *event, void *context)
+{
+    (void)context;
+    execute_player_input_script(&input_event_script, input, event);
+}
 
 void execute_key_script_all(int player)
 {
@@ -51395,12 +51509,56 @@ static key_mask_t command_input_resolve_direction(
 * held edges. Refactored to support direction-relative 
 * command flags and extensible command system.
 */
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Cancel only native transitions that the backend removed through a gate,
+ * reset, or interception. Releases from another enabled source still belong
+ * to this refresh. Recorded input was decoded before inputrefresh and must
+ * survive changes in the local physical input policy.
+ */
+static void player_input_cancel_native(s_player *acting_player,
+    key_mask_t cancelled, int playrecmode)
+{
+    key_mask_t command_cancelled = cancelled;
+    unsigned int index;
+    acting_player->prevkeys &= ~cancelled;
+    if(playrecmode != A_REC_PLAY)
+    {
+        acting_player->keys &= ~cancelled;
+        acting_player->newkeys &= ~cancelled;
+        acting_player->playkeys &= ~cancelled;
+        acting_player->releasekeys &= ~cancelled;
+        if(cancelled & (FLAG_MOVELEFT | FLAG_MOVERIGHT))
+            command_cancelled |= FLAG_FORWARD | FLAG_BACKWARD;
+        acting_player->command_input_hold_start_valid &= ~command_cancelled;
+        acting_player->command_input_hold_trigger_valid &= ~command_cancelled;
+        for(index = 0; index < COMMAND_INPUT_FLAG_COUNT; ++index)
+            if(command_cancelled & (UINT64_C(1) << index))
+            {
+                acting_player->command_input_hold_start_time[index] = 0;
+                acting_player->command_input_hold_trigger_time[index] = 0;
+            }
+        if(acting_player->input.reset_game)
+        {
+            /* Route changes end pending combinations while preserving
+             * unaffected held controls and their charging duration. */
+            memset(acting_player->command_input_history, 0,
+                sizeof(acting_player->command_input_history));
+            acting_player->command_input_count = 0;
+            acting_player->command_input_index = 0;
+        }
+    }
+    acting_player->input.reset_game = 0;
+}
+
 void inputrefresh(int playrecmode) {
 
     int p;
     s_player *acting_player;
 
-    control_update(playercontrolpointers, MAX_PLAYERS);
+    player_input_system_init();
+    control_update_input(playercontrolpointers, MAX_PLAYERS, _time);
 
     bothkeys = 0;
     bothnewkeys = 0;
@@ -51408,6 +51566,10 @@ void inputrefresh(int playrecmode) {
     for(p = 0; p < MAX_PLAYERS; p++)
     {
         acting_player = player + p;
+
+        player_input_cancel_native(acting_player,
+            playercontrolpointers[p]->cancelledkeyflags, playrecmode);
+        playercontrolpointers[p]->cancelledkeyflags = 0;
 
         if (playrecmode != A_REC_PLAY) {
 
@@ -52677,6 +52839,7 @@ void borShutdown(int status, const char *msg, ...)
     {
         control_exit();
     }
+    player_input_system_exit();
     if(!disablelog)
     {
         printf("\tDone!\n");
@@ -52782,6 +52945,7 @@ void guistartup()
     borTimerInit();
 
     control_init(2);
+    player_input_system_init();
     apply_controls();
 
     init_videomodes(0);
@@ -53866,7 +54030,7 @@ int selectplayer(int *players, char *filename, int useSavedGame)
 	}
 
 	// Reset memory for player array.
-	memset(player, 0, sizeof(*player) * MAX_PLAYERS);
+	player_state_reset_all();
 
 	// Load game selected and a save game available?
 	if (useSavedGame && save)
@@ -54393,7 +54557,7 @@ void playgame(int *players,  unsigned which_set, int useSavedGame)
 
     if(useSavedGame == 1 && save->flag)
     {
-        memset(player, 0, sizeof(*player) * 4);
+        player_state_reset_all();
         if(!loadScriptFile())
         {
             printf("Warning, failed to load script save!\n");

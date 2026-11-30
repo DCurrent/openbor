@@ -19,6 +19,7 @@
 /////////////////////////////////////////////////////////////////////////////
 
 #include    <stdint.h>
+#include    "source/player_input.h"
 #include    "source/gamelib/entity_pool.h"
 #include    "source/gamelib/meshmap.h"
 #include    "source/gamelib/meshmap_entity.h"
@@ -4090,6 +4091,12 @@ typedef struct
     // Meta data.
     s_meta_data*    meta_data;              // User defiend data.
     int			    meta_tag;	            // User defined int.
+
+    /* Damon V. Caskey - 2026-11-30
+     * Device input belongs to the player, independently of its current
+     * entity. Keep this last so player resets can preserve its allocation
+     * and configuration while clearing character/session bookkeeping. */
+    s_player_input input;
 
 } s_player;
 

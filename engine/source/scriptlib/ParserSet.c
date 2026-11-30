@@ -15,6 +15,13 @@ void ParserSet_Buildup(ParserSet *pset)
     MY_TOKEN_TYPE *ptr = NULL;
     int i = 0;
 
+    /*
+     * Damon V. Caskey
+     * 2026-11-30
+     * Entry zero is already installed before each scan. Stop once the last
+     * production is installed, before the final sentinel can write one
+     * pointer beyond either lookup table.
+     */
     ptr = first;
     pset->FirstSet[i] = ptr;
     do
@@ -26,7 +33,7 @@ void ParserSet_Buildup(ParserSet *pset)
             pset->FirstSet[i] = ++ptr;
         }
     }
-    while(i < NUMPRODUCTIONS);
+    while(i < NUMPRODUCTIONS - 1);
     i = 0;
     ptr = follow;
     pset->FollowSet[i] = ptr;
@@ -39,7 +46,7 @@ void ParserSet_Buildup(ParserSet *pset)
             pset->FollowSet[i] = ++ptr;
         }
     }
-    while(i < NUMPRODUCTIONS);
+    while(i < NUMPRODUCTIONS - 1);
 }
 
 

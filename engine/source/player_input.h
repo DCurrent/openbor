@@ -1,0 +1,179 @@
+/*
+ * OpenBOR - http://www.chronocrash.com
+ * All rights reserved. See LICENSE in OpenBOR root for license details.
+ *
+ * Damon V. Caskey
+ * 2026-11-30
+ * Player-owned device input. Device collection appends value records here;
+ * the engine delivers them at its safe input boundary before native controls.
+ */
+#ifndef OPENBOR_PLAYER_INPUT_H
+#define OPENBOR_PLAYER_INPUT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define PLAYER_INPUT_KEY_COUNT 512
+#define PLAYER_INPUT_MOUSE_BUTTON_COUNT 6
+#define PLAYER_INPUT_CONTROLLER_COUNT 4
+#define PLAYER_INPUT_CONTROLLER_BUTTON_COUNT 64
+#define PLAYER_INPUT_TEXT_SIZE 32
+#define PLAYER_INPUT_INITIAL_CAPACITY 64
+
+/* Internal source tags let the native mapper cancel only contributions
+ * belonging to a disabled/reset source. Script-facing processing flags
+ * remain separate from this pending notification to the backend. */
+#define INPUT_NATIVE_SOURCE_KEYBOARD (UINT32_C(1) << 0)
+#define INPUT_NATIVE_SOURCE_TOUCH (UINT32_C(1) << 1)
+#define INPUT_NATIVE_SOURCE_CONTROLLER(slot) (UINT32_C(1) << (2 + (slot)))
+#define INPUT_NATIVE_SOURCE_ALL ((UINT32_C(1) << (2 + PLAYER_INPUT_CONTROLLER_COUNT)) - 1)
+
+typedef enum e_input_process
+{
+    INPUT_PROCESS_NONE = 0,
+    INPUT_PROCESS_GAME = 1u << 0,
+    INPUT_PROCESS_KEYBOARD_BINDINGS = 1u << 1,
+    INPUT_PROCESS_KEYBOARD_EVENTS = 1u << 2,
+    INPUT_PROCESS_MOUSE = 1u << 3,
+    INPUT_PROCESS_CONTROLLER = 1u << 4,
+    INPUT_PROCESS_ALL = (1u << 5) - 1,
+    INPUT_PROCESS_DEFAULT = INPUT_PROCESS_GAME
+        | INPUT_PROCESS_KEYBOARD_BINDINGS | INPUT_PROCESS_CONTROLLER
+} e_input_process;
+
+typedef enum e_input_device
+{
+    INPUT_DEVICE_NONE,
+    INPUT_DEVICE_KEYBOARD,
+    INPUT_DEVICE_MOUSE,
+    INPUT_DEVICE_CONTROLLER
+} e_input_device;
+
+typedef enum e_input_event_type
+{
+    INPUT_EVENT_NONE,
+    INPUT_EVENT_KEY_PRESS,
+    INPUT_EVENT_KEY_RELEASE,
+    INPUT_EVENT_KEY_HOLD,
+    INPUT_EVENT_KEY_REPEAT,
+    INPUT_EVENT_TEXT_INPUT,
+    INPUT_EVENT_TEXT_EDITING,
+    INPUT_EVENT_MOUSE_MOVE,
+    INPUT_EVENT_MOUSE_BUTTON_PRESS,
+    INPUT_EVENT_MOUSE_BUTTON_RELEASE,
+    INPUT_EVENT_MOUSE_BUTTON_HOLD,
+    INPUT_EVENT_MOUSE_WHEEL,
+    INPUT_EVENT_CONTROLLER_PRESS,
+    INPUT_EVENT_CONTROLLER_RELEASE,
+    INPUT_EVENT_CONTROLLER_HOLD,
+    INPUT_EVENT_RESET,
+    INPUT_EVENT_END
+} e_input_event_type;
+
+typedef enum e_input_state
+{
+    INPUT_STATE_HELD,
+    INPUT_STATE_PRESSED,
+    INPUT_STATE_RELEASED
+} e_input_state;
+
+/* Values are copied into the queue, including UTF-8 text. No SDL-owned
+ * strings or device handles survive collection. Code is a physical key,
+ * mouse button (1-5), or normalized controller bitmap position (0-63).
+ * Composition uses value for selection start and length for selection size.
+ */
+typedef struct s_player_input_event
+{
+    e_input_event_type type;
+    e_input_device device;
+    int device_index;
+    int code;
+    int keycode;
+    uint32_t modifiers;
+    int value;
+    int length;
+    double x, y, dx, dy;
+    int inside;
+    char text[PLAYER_INPUT_TEXT_SIZE];
+    uint64_t time;
+    uint64_t ticks;
+    uint64_t sequence;
+    uint64_t queued_sequence; /* Private queue boundary, replaced at enqueue. */
+    uint64_t held_ticks;
+    int handled;
+} s_player_input_event;
+
+typedef struct s_player_input_button
+{
+    unsigned char raw;
+    unsigned char raw_pressed;
+    unsigned char raw_released;
+    unsigned char down;
+    unsigned char pressed;
+    unsigned char released;
+    unsigned char blocked;
+    unsigned char game_blocked;
+    int keycode;
+    uint64_t since;
+} s_player_input_button;
+
+typedef struct s_player_input
+{
+    uint32_t processing;
+    int player_index;
+    int initialized;
+    int text_active;
+    int mouse_relative;
+    int cursor_visible;
+    int reset_game;
+    uint32_t native_cancel_sources;
+    uint64_t cancellation_serial;
+    uint64_t device_generation[4];
+    uint32_t modifiers;
+    double mouse_x, mouse_y, mouse_dx, mouse_dy;
+    double raw_mouse_x, raw_mouse_y;
+    double wheel_x, wheel_y;
+    int mouse_inside;
+    int raw_mouse_inside;
+    s_player_input_button keys[PLAYER_INPUT_KEY_COUNT];
+    s_player_input_button mouse_buttons[PLAYER_INPUT_MOUSE_BUTTON_COUNT];
+    s_player_input_button controllers[PLAYER_INPUT_CONTROLLER_COUNT]
+        [PLAYER_INPUT_CONTROLLER_BUTTON_COUNT];
+
+    s_player_input_event *events;
+    size_t event_capacity;
+    size_t event_head;
+    size_t event_count;
+    uint64_t next_sequence;
+    uint64_t next_queued_sequence;
+    uint64_t dispatch_time;
+    uint64_t dispatch_ticks;
+    s_player_input_event *current_event;
+    int dispatching;
+} s_player_input;
+
+typedef void (*player_input_callback)(s_player_input *input,
+    s_player_input_event *event, void *context);
+
+void player_input_init(s_player_input *input, int player_index);
+void player_input_reset(s_player_input *input);
+void player_input_reset_device(s_player_input *input, e_input_device device,
+    int slot);
+void player_input_free(s_player_input *input);
+int player_input_set_processing(s_player_input *input, uint32_t processing);
+int player_input_enqueue(s_player_input *input,
+    const s_player_input_event *event);
+void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,
+    player_input_callback early, player_input_callback normal, void *context);
+int player_input_keyboard_allowed(const s_player_input *input, int code);
+uint64_t player_input_controller_allowed(const s_player_input *input, int slot);
+int player_input_event_is_current(const s_player_input *input,
+    const s_player_input_event *event);
+int player_input_get_key_state(const s_player_input *input, int code,
+    e_input_state state, int raw);
+int player_input_get_mouse_state(const s_player_input *input, int button,
+    e_input_state state, int raw);
+int player_input_get_controller_state(const s_player_input *input, int slot,
+    int button, e_input_state state, int raw);
+
+#endif

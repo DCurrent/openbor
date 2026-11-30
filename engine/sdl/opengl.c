@@ -24,6 +24,7 @@
 #include "gfx.h"
 #include "engine_profile.h"
 #include "video_settings.h"
+#include "video_pointer.h"
 #include <math.h>
 #include <limits.h>
 
@@ -430,22 +431,12 @@ void video_gl_draw_quad(int x, int y, int width, int height)
 
 void render()
 {
-	// determine x and y scale factors
-	float texScale = MIN((float)viewportWidth/(float)textureWidth, (float)viewportHeight/(float)textureHeight);
-
-	// determine on-screen dimensions
-	int scaledWidth = (int)(displayWidth * texScale);
-	int scaledHeight = (int)(displayHeight * texScale);
-
-	// determine offsets
-	int xOffset = (viewportWidth - scaledWidth) / 2;
-	int yOffset = (viewportHeight - scaledHeight) / 2;
-
-	// render the quad
-	if(stretch)
-		video_gl_draw_quad(0, 0, viewportWidth, viewportHeight);
-	else
-		video_gl_draw_quad(xOffset, yOffset, scaledWidth, scaledHeight);
+    s_video_scene_rectangle rectangle;
+    if(video_scene_rectangle(displayWidth, displayHeight, viewportWidth,
+                             viewportHeight, stretch, 0, 0.0, &rectangle))
+        video_gl_draw_quad((int)rectangle.x,
+                           viewportHeight - (int)rectangle.y - (int)rectangle.height,
+                           (int)rectangle.width, (int)rectangle.height);
 }
 
 /*

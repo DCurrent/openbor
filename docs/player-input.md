@@ -1,0 +1,220 @@
+# Player keyboard, text, mouse, and controller input
+
+This initial implementation adds a player-owned device input interface alongside
+the existing mapped game controls. Existing modules keep their keyboard and
+controller bindings. The new keyboard/text and mouse event routes are opt-in.
+
+## Dispatch order
+
+Device collection copies events into an ordered player queue. Script execution
+happens at the engine input refresh boundary, before mapped game controls are
+composed. Loading-time polls append events without executing these scripts.
+
+1. Update the event's physical input state.
+2. Run the optional `data/scripts/inputearly.c` hook.
+3. Check whether the event was handled and which processing routes are enabled.
+4. Update admitted processed state and run `data/scripts/inputevent.c`.
+5. Compose enabled native game bindings and continue existing command handling.
+
+Disabled routes receive no ordinary events. Disabled presses do not accumulate
+into actions to execute when their route is enabled again. The early hook stays
+reachable so a device can supply the combination that re-enables its processing.
+
+Both hooks receive these local variables:
+
+| Local | Meaning |
+| --- | --- |
+| `playerindex` | Zero-based player index. |
+| `input` | Persistent player input object. |
+| `event` | Opaque handle valid only during this callback. |
+
+Use `set_input_event_property(event, INPUT_EVENT_PROPERTY_HANDLED, 1)` to consume
+an event. Consumed keys and controller buttons are suppressed from native
+bindings until release. Saved event handles are rejected after their callback;
+copy any property values that need to survive it.
+
+## Processing flags
+
+Get or set `PLAYER_INPUT_PROPERTY_PROCESSING` with named constants. Script code
+resolves these names through `openborconstant("NAME")`:
+
+| Constant | Enabled route |
+| --- | --- |
+| `INPUT_PROCESS_GAME` | Native mapped game controls. |
+| `INPUT_PROCESS_KEYBOARD_BINDINGS` | Keyboard contribution to native game controls, including player 1's default binding fallback. Requires `INPUT_PROCESS_GAME`. |
+| `INPUT_PROCESS_KEYBOARD_EVENTS` | Ordinary physical-key events and focused text events. |
+| `INPUT_PROCESS_MOUSE` | Ordinary pointer, button, and wheel events. |
+| `INPUT_PROCESS_CONTROLLER` | Ordinary normalized controller events and, with `INPUT_PROCESS_GAME`, controller contribution to native controls. |
+| `INPUT_PROCESS_DEFAULT` | Game, keyboard bindings, and controller. |
+| `INPUT_PROCESS_ALL` | Every processing route. |
+| `INPUT_PROCESS_NONE` | Early observation only. |
+
+For text entry with controller gameplay, enable game, keyboard events, and
+controller while clearing keyboard bindings. For a keyboard/mouse interface,
+enable keyboard events and mouse while clearing game processing.
+
+Changes made in the early hook apply before the current event's ordinary
+handling. Disabling native input cancels existing command history and processed
+holds without manufacturing release-triggered commands. Held native inputs
+crossing a mode change must release before they can be admitted again; a fresh
+press that enables its own route can be admitted unless the hook consumes it.
+
+## Objects and properties
+
+```c
+void input = get_player_input_object(0);
+int flags = get_player_input_property(input, openborconstant("PLAYER_INPUT_PROPERTY_PROCESSING"));
+
+set_player_input_property(input, openborconstant("PLAYER_INPUT_PROPERTY_PROCESSING"),
+    flags | openborconstant("INPUT_PROCESS_KEYBOARD_EVENTS") | openborconstant("INPUT_PROCESS_MOUSE"));
+```
+
+`get_player_input_object(playerindex)` accepts the normal zero-based player
+index. The object remains associated with the player when its entity is absent
+or replaced.
+
+`get_player_input_property(input, property)` and
+`set_player_input_property(input, property, value)` use these properties:
+
+| Property | Access | Meaning |
+| --- | --- | --- |
+| `PLAYER_INPUT_PROPERTY_PROCESSING` | Read/write | Processing flags above. |
+| `PLAYER_INPUT_PROPERTY_KEYBOARD_OWNER` | Read/write | Boolean. Setting true assigns the keyboard/text event stream to this player; false releases it if owned. |
+| `PLAYER_INPUT_PROPERTY_MOUSE_OWNER` | Read/write | Boolean with the same ownership behavior for the mouse. |
+| `PLAYER_INPUT_PROPERTY_TEXT_ENABLED` | Read/write | Start/stop committed text and composition input for the keyboard owner. |
+| `PLAYER_INPUT_PROPERTY_MOUSE_MODE` | Read/write | `INPUT_MOUSE_MODE_ABSOLUTE` or `INPUT_MOUSE_MODE_RELATIVE`; mouse owner only. |
+| `PLAYER_INPUT_PROPERTY_CURSOR_VISIBLE` | Read/write | System cursor visibility preference; mouse owner only. |
+| `PLAYER_INPUT_PROPERTY_MODIFIERS` | Read | Current keyboard modifier flags. |
+| `PLAYER_INPUT_PROPERTY_MOUSE_X`, `PLAYER_INPUT_PROPERTY_MOUSE_Y` | Read | Processed position in authored game-screen coordinates. |
+| `PLAYER_INPUT_PROPERTY_MOUSE_DX`, `PLAYER_INPUT_PROPERTY_MOUSE_DY` | Read | Admitted movement accumulated during this input refresh. |
+| `PLAYER_INPUT_PROPERTY_MOUSE_INSIDE` | Read | Pointer lies inside the presented game image. |
+| `PLAYER_INPUT_PROPERTY_WHEEL_X`, `PLAYER_INPUT_PROPERTY_WHEEL_Y` | Read | Admitted wheel movement during this input refresh. |
+| `PLAYER_INPUT_PROPERTY_PLAYER_INDEX` | Read | Owning player index. |
+
+Keyboard and mouse event ownership initially belong to player 1 (index 0).
+Ownership selects the new event recipient; existing per-player native keyboard
+bindings remain configured separately. In shared-keyboard games, clear keyboard
+bindings on each affected player if typing must not operate those characters.
+
+Setters return true on success. Requests requiring an unavailable relative-mouse
+mode or ownership return false. Invalid objects, properties, and arguments are
+script errors.
+
+## Text input
+
+Text entry has two explicit requirements: the player owns the keyboard stream,
+and `PLAYER_INPUT_PROPERTY_TEXT_ENABLED` is true. Enable
+`INPUT_PROCESS_KEYBOARD_EVENTS` to receive ordinary text callbacks.
+
+`INPUT_EVENT_TEXT_INPUT` supplies committed UTF-8 through
+`INPUT_EVENT_PROPERTY_TEXT`. `INPUT_EVENT_TEXT_EDITING` supplies uncommitted
+composition separately; its `VALUE` and `LENGTH` properties describe SDL's
+composition selection. Each event owns its text until delivery. Copy returned
+text into a script variable to retain it.
+
+Editing keys such as Backspace, Delete, Enter, and arrows remain physical-key
+events. Process them in event order alongside committed text. The interface
+does not edit a creator's text field automatically.
+
+Existing font selection and general string helpers retain their current byte
+semantics. UTF-8 input is preserved, while Unicode-aware text editing and font
+glyph mapping remain separate work.
+
+## Event types and values
+
+`get_input_event_property(event, property)` reads the current callback event.
+Only `INPUT_EVENT_PROPERTY_HANDLED` is writable.
+
+| Event family | Types |
+| --- | --- |
+| Physical keyboard | `INPUT_EVENT_KEY_PRESS`, `INPUT_EVENT_KEY_RELEASE`, `INPUT_EVENT_KEY_HOLD`, `INPUT_EVENT_KEY_REPEAT` |
+| Text | `INPUT_EVENT_TEXT_INPUT`, `INPUT_EVENT_TEXT_EDITING` |
+| Mouse | `INPUT_EVENT_MOUSE_MOVE`, `INPUT_EVENT_MOUSE_BUTTON_PRESS`, `INPUT_EVENT_MOUSE_BUTTON_RELEASE`, `INPUT_EVENT_MOUSE_BUTTON_HOLD`, `INPUT_EVENT_MOUSE_WHEEL` |
+| Controller | `INPUT_EVENT_CONTROLLER_PRESS`, `INPUT_EVENT_CONTROLLER_RELEASE`, `INPUT_EVENT_CONTROLLER_HOLD` |
+| Cancellation | `INPUT_EVENT_RESET`, delivered to the early hook for focus/device resets. |
+
+Common properties are `TYPE`, `DEVICE`, `DEVICE_INDEX`, `CODE`, `TIME`, `TICKS`,
+`SEQUENCE`, `HELD_TICKS`, and `HANDLED`, each prefixed `INPUT_EVENT_PROPERTY_`.
+Keyboard events also provide `KEYCODE` and `MODIFIERS`. Pointer events provide
+`X`, `Y`, `DX`, `DY`, and `INSIDE`. Text supplies `TEXT`; composition also uses
+`VALUE` and `LENGTH`.
+
+`TIME` is the engine simulation time at delivery. `TICKS` is the SDL input
+timestamp in milliseconds. `HELD_TICKS` is elapsed input-clock milliseconds;
+gameplay code that needs simulation-time charging should use simulation time.
+`SEQUENCE` establishes delivery order even when timestamps are identical.
+
+Hold callbacks occur once per input refresh for previously held inputs.
+Operating-system key repeat has its own event type. Press and release events
+remain distinct even when both occur before one input refresh.
+
+Keyboard codes use `INPUT_KEY_*` constants, including letters, digits, navigation
+keys, function keys, keypad keys, and modifiers. Mouse codes use
+`INPUT_MOUSE_BUTTON_LEFT`, `MIDDLE`, `RIGHT`, `X1`, and `X2` with the same prefix.
+Modifier flags use `INPUT_MODIFIER_*`, including `SHIFT`, `CTRL`, `ALT`, and `GUI`.
+
+Controller codes are zero-based positions in the existing device input layout:
+physical buttons followed by axis directions and hat directions. Device slot and
+code are integer indexes. Existing player bindings determine which players
+receive a controller's events. When a player has no controller bindings, the
+matching controller slot supplies events instead: slot 0 to player 1, slot 1 to
+player 2, and so on. This lets a custom interface use a controller before native
+actions have been assigned. This first pass exposes the existing digital
+controller layout; continuous analog-axis events are a possible later addition.
+
+## State queries
+
+```c
+get_input_key_state(input, openborconstant("INPUT_KEY_SPACE"), openborconstant("INPUT_STATE_HELD"));
+get_input_mouse_button_state(input, openborconstant("INPUT_MOUSE_BUTTON_LEFT"), openborconstant("INPUT_STATE_PRESSED"));
+get_input_controller_state(input, device_slot, button_index, openborconstant("INPUT_STATE_RELEASED"));
+```
+
+The state argument defaults to `INPUT_STATE_HELD`; alternatives are
+`INPUT_STATE_PRESSED` and `INPUT_STATE_RELEASED`. An optional final Boolean
+argument selects physical observation when true. Early hooks use this view to
+recognize combinations while their ordinary route is disabled.
+
+Processed state follows enabled, unconsumed events. Pressed and released can
+both be true within one refresh while final held state is false.
+
+## Mouse coordinates and modes
+
+Absolute position uses the main game's authored resolution. Conversion follows
+the renderer's presentation rectangle, including high-DPI window scaling,
+letterboxing, and stretch mode. Points outside the image retain their coordinates
+with `INSIDE` false. Button events retain the position at the transition.
+
+Relative mode reports device motion for camera/aim control and hides the system
+cursor. Relative deltas use SDL's motion units; absolute-mode deltas use the
+game-screen conversion. World-space picking and subscreen coordinate transforms
+remain creator-controlled operations.
+
+Physical mouse events are distinguished from SDL's synthesized touch mouse, so
+existing Android touch controls do not generate duplicate pointer actions.
+
+## Trying the example hooks
+
+The adjacent `examples/player-input` directory contains standalone hook examples.
+Merge their `main()` bodies into existing module hooks, or copy them into a test
+module that has no `inputearly.c` or `inputevent.c` yet.
+
+The example uses F8 to toggle text entry on player 1. Text mode clears that
+player's keyboard game bindings while retaining controller gameplay and enabling
+mouse events. Press F8 again to restore keyboard gameplay. Holding controller
+input 0 and pressing input 1 toggles controller processing from the early hook,
+including while ordinary controller processing is disabled.
+
+The ordinary hook logs committed text and mouse activity. It reports editing
+keys so creators can add their own text-field behavior.
+
+## Initial-pass boundaries
+
+Player ownership, copied event values, and explicit processing state establish a
+boundary for future recording and rollback work. The existing native action
+recorder is unchanged in this pass: it does not record the new raw device/text
+event stream. This implementation does not add rollback networking.
+
+Focus loss clears transient device state and cancels held interactions through
+the early reset event. Ownership transfers discard pending events for the old
+owner rather than redirecting earlier input into a new field or player.

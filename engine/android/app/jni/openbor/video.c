@@ -21,6 +21,7 @@
 #include "gfx.h"
 #include "videocommon.h"
 #include "video_settings.h"
+#include "video_pointer.h"
 #include "gpu.h"
 #include "gpu_renderer.h"
 #include "gpu_gl_api.h"
@@ -1110,15 +1111,21 @@ static int video_present_texture(GLuint image, int width, int height, int movie)
     glUniform2f(video_target_uniform, nativeWidth, nativeHeight);
     glUniform1f(video_gamma_uniform, video_gamma / 256.0f);
     glUniform1f(video_brightness_uniform, brightness / 256.0f);
-    if(!movie && savedata.hwscale > VIDEO_SCALE_AUTOMATIC)
+    if(!movie)
     {
-        /* Scale the authored resolution, independent of a Final Filter's 2x
-         * intermediate. Integer bounds keep pixel centers stable; the device
-         * viewport clips larger settings without changing their scale. */
-        output_width = floorf(MAX(1.0f, stored_videomodes.hRes * savedata.hwscale));
-        output_height = floorf(MAX(1.0f, stored_videomodes.vRes * savedata.hwscale));
-        x = floorf((nativeWidth - output_width) * 0.5f);
-        y = floorf((nativeHeight - output_height) * 0.5f);
+        /* Damon V. Caskey - 2026-11-30: pointer conversion uses this exact
+         * authored scene rectangle, including clipping at manual scales. */
+        s_video_scene_rectangle rectangle;
+        if(!video_scene_rectangle(
+                                 savedata.hwscale > VIDEO_SCALE_AUTOMATIC ? stored_videomodes.hRes : width,
+                                 savedata.hwscale > VIDEO_SCALE_AUTOMATIC ? stored_videomodes.vRes : height,
+                                 nativeWidth, nativeHeight, stretch, 1,
+                                 savedata.hwscale, &rectangle))
+            return video_reject("scene rectangle");
+        output_width = rectangle.width;
+        output_height = rectangle.height;
+        x = rectangle.x;
+        y = rectangle.y;
     }
     else
     {

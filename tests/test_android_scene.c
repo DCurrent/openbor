@@ -18,6 +18,7 @@
 #include "depthmap.h"
 #include "video.h"
 #include "video_settings.h"
+#include "video_pointer.h"
 #include "launcher_text.h"
 #include "output_filter_reference.h"
 #define hankaku_font10 android_reference_font

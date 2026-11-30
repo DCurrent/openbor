@@ -26,13 +26,16 @@ static const Uint8 *fixture_keyboard(int *count)
 
 int default_keys[MAX_BTN_NUM];
 s_playercontrols default_control;
-static unsigned checks, shutdowns;
+SDL_Window *window;
+s_videomodes stored_videomodes;
+int stretch;
+static unsigned checks, shutdowns, fullscreen_flips;
 static s_playercontrols controls[MAX_PLAYERS];
 static s_playercontrols *pointers[MAX_PLAYERS];
 #define CHECK(condition) do { ++checks; assert(condition); } while(0)
 
 char *ob_gettrans(char *id) { return id; }
-void video_fullscreen_flip(void) {}
+void video_fullscreen_flip(void) { ++fullscreen_flips; }
 void borShutdown(int status, const char *message, ...)
 { (void)status; (void)message; ++shutdowns; }
 void get_now_string(char buffer[], unsigned size, char *pattern)
@@ -83,11 +86,456 @@ static void key_event(Uint32 type, SDL_Scancode key)
     CHECK(SDL_PushEvent(&event) == 1);
 }
 
+/* Damon V. Caskey - 2026-11-30: exercise the actual SDL collector, safe
+ * dispatch boundary, and native mapping gate together. The standalone input
+ * tests cover queue internals; these fixtures prove that device snapshots
+ * cannot bypass creator consumption or re-enable-held suppression. */
+static s_player_input player_inputs[MAX_PLAYERS];
+static s_player_input_event normal_events[256];
+static unsigned early_count, normal_count, toggle_count;
+static int input_test_mode, normal_player;
+
+static void early_input(s_player_input *input, s_player_input_event *event, void *context)
+{
+    (void)context;
+    ++early_count;
+    if(input_test_mode == 1 && event->type == INPUT_EVENT_CONTROLLER_PRESS && event->code == 0)
+    {
+        CHECK(player_input_set_processing(input, input->processing ^ INPUT_PROCESS_CONTROLLER));
+        event->handled = 1;
+        ++toggle_count;
+    }
+    if(input_test_mode == 2 && event->type == INPUT_EVENT_KEY_PRESS && event->code == SDL_SCANCODE_F10)
+        event->handled = 1;
+    if(input_test_mode == 4 && event->type == INPUT_EVENT_KEY_PRESS && event->code == SDL_SCANCODE_C)
+        event->handled = 1;
+    if(input_test_mode == 5 && event->type == INPUT_EVENT_KEY_RELEASE && event->code == SDL_SCANCODE_A)
+        event->handled = 1;
+    if(input_test_mode == 6 && event->type == INPUT_EVENT_CONTROLLER_RELEASE && event->code == 0)
+        event->handled = 1;
+    if(input_test_mode == 3 && event->type == INPUT_EVENT_KEY_PRESS && event->code == SDL_SCANCODE_X)
+    {
+        input_test_mode = 0;
+        key_event(SDL_KEYDOWN, SDL_SCANCODE_Y);
+    }
+}
+
+static void normal_input(s_player_input *input, s_player_input_event *event, void *context)
+{
+    (void)context;
+    CHECK(normal_count < sizeof(normal_events) / sizeof(normal_events[0]));
+    normal_events[normal_count++] = *event;
+    normal_player = input->player_index;
+}
+
+static void input_setup(void)
+{
+    int player_index;
+    for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
+    {
+        player_input_init(&player_inputs[player_index], player_index);
+        control_set_player_input(player_index, &player_inputs[player_index]);
+    }
+    control_set_input_callbacks(early_input, normal_input, NULL);
+}
+
+static void input_update(void)
+{
+    static uint64_t time;
+    control_update_input(pointers, MAX_PLAYERS, ++time);
+}
+
+static void input_cleanup(void)
+{
+    int player_index;
+    control_set_input_callbacks(NULL, NULL, NULL);
+    for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
+    {
+        control_set_player_input(player_index, NULL);
+        player_input_free(&player_inputs[player_index]);
+    }
+}
+
+static void text_event(const char *text)
+{
+    SDL_Event event = {0};
+    event.type = SDL_TEXTINPUT;
+    snprintf(event.text.text, sizeof(event.text.text), "%s", text);
+    CHECK(SDL_PushEvent(&event) == 1);
+}
+
+static void input_keyboard_contract(void)
+{
+    unsigned before;
+    SDL_Event event = {0};
+    s_player_input *input = &player_inputs[0];
+    input_setup();
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&default_control, FLAG_JUMP, SDL_SCANCODE_C);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    fixture_update();
+    CHECK(early_count == 0 && normal_count == 0 && input->event_count == 1);
+    input_update();
+    CHECK(early_count == 1 && normal_count == 0 && controls[0].keyflags == FLAG_ATTACK);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == 0);
+
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_KEYBOARD_EVENTS));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    input_update();
+    CHECK(normal_count == 2 && controls[0].keyflags == 0);
+    CHECK(normal_events[0].type == INPUT_EVENT_KEY_PRESS && normal_events[1].type == INPUT_EVENT_KEY_RELEASE);
+    CHECK(input->keys[SDL_SCANCODE_C].pressed && input->keys[SDL_SCANCODE_C].released && !input->keys[SDL_SCANCODE_C].down);
+
+    CHECK(control_input_set_text(0, 1));
+    CHECK(control_input_get_text(0) && !control_input_set_text(1, 1));
+    before = normal_count;
+    text_event("H");
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_BACKSPACE);
+    key_event(SDL_KEYUP, SDL_SCANCODE_BACKSPACE);
+    text_event("\xc3\xa9");
+    input_update();
+    CHECK(normal_count == before + 4);
+    CHECK(strcmp(normal_events[before].text, "H") == 0);
+    CHECK(normal_events[before + 1].code == SDL_SCANCODE_BACKSPACE);
+    CHECK(strcmp(normal_events[before + 3].text, "\xc3\xa9") == 0);
+
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_NONE));
+    before = normal_count;
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    input_update();
+    CHECK(normal_count == before && controls[0].keyflags == 0);
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_DEFAULT | INPUT_PROCESS_KEYBOARD_EVENTS));
+    input_update();
+    CHECK(controls[0].keyflags == 0 && normal_count == before);
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    input_update();
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_JUMP);
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    input_update();
+
+    input_test_mode = 2;
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_F10);
+    input_update();
+    CHECK(shutdowns == 0);
+    key_event(SDL_KEYUP, SDL_SCANCODE_F10);
+    input_update();
+    input_test_mode = 0;
+    event.type = SDL_KEYDOWN;
+    event.key.keysym.scancode = SDL_SCANCODE_RETURN;
+    event.key.keysym.mod = KMOD_LALT;
+    keyboard[SDL_SCANCODE_RETURN] = 1;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    CHECK(fullscreen_flips == 1 && keyboard[SDL_SCANCODE_RETURN] == 1);
+    event.key.repeat = 1;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    CHECK(fullscreen_flips == 1);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    input_update();
+
+    /* Dispatch follows SDL polling. An event injected by the creator hook
+     * remains in SDL until the next input boundary. */
+    input_test_mode = 3;
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
+    input_update();
+    CHECK(SDL_HasEvent(SDL_KEYDOWN));
+    CHECK(!input->keys[SDL_SCANCODE_Y].raw);
+    input_update();
+    CHECK(input->keys[SDL_SCANCODE_Y].raw);
+
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_WINDOWEVENT;
+    event.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    CHECK(!input->keys[SDL_SCANCODE_Y].raw && controls[0].keyflags == 0);
+    event.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    CHECK(!player_input_keyboard_allowed(input, SDL_SCANCODE_Y));
+    key_event(SDL_KEYUP, SDL_SCANCODE_X);
+    key_event(SDL_KEYUP, SDL_SCANCODE_Y);
+    input_update();
+    CHECK(player_input_keyboard_allowed(input, SDL_SCANCODE_Y));
+
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK);
+    event.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    CHECK(SDL_PushEvent(&event) == 1);
+    event.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    CHECK(SDL_PushEvent(&event) == 1);
+    fixture_update();
+    input_update();
+    CHECK(controls[0].keyflags == 0 && !player_input_keyboard_allowed(input, SDL_SCANCODE_A));
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    input_update();
+
+    input_test_mode = 4;
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    input_update();
+    CHECK(controls[0].keyflags == 0);
+
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    CHECK(control_input_get_owner(INPUT_DEVICE_KEYBOARD) == 1 && !control_input_get_text(0));
+    CHECK(player_input_set_processing(&player_inputs[1], INPUT_PROCESS_KEYBOARD_EVENTS));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_Q);
+    input_update();
+    CHECK(normal_player == 1 && controls[0].keyflags == 0);
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    input_update();
+    CHECK(player_input_keyboard_allowed(input, SDL_SCANCODE_C));
+    input_cleanup();
+}
+
 static int attach(int axes, int buttons, int hats)
 {
     int device = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, axes, buttons, hats);
     CHECK(device >= 0);
     return device;
+}
+
+static void input_controller_contract(void)
+{
+    unsigned before;
+    s_player_input *input = &player_inputs[0];
+    input_setup();
+    attach(2, 8, 1);
+    control_init(1);
+    control_setkey(&controls[0], FLAG_ATTACK, JOY_LIST_FIRST + 1);
+    control_setkey(&controls[0], FLAG_JUMP, JOY_LIST_FIRST + 2);
+    input_update();
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS));
+    input_test_mode = 1;
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(toggle_count == 1 && (input->processing & INPUT_PROCESS_CONTROLLER));
+    CHECK(controls[0].keyflags == 0 && normal_count == 0);
+    input_update();
+    CHECK(toggle_count == 1 && controls[0].keyflags == 0);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    input_update();
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 1, 1) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_JUMP);
+    CHECK(normal_events[normal_count - 1].type == INPUT_EVENT_CONTROLLER_PRESS);
+
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(toggle_count == 2 && !(input->processing & INPUT_PROCESS_CONTROLLER));
+    CHECK(controls[0].keyflags == 0);
+    before = normal_count;
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    input_update();
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(toggle_count == 3 && (input->processing & INPUT_PROCESS_CONTROLLER));
+    CHECK(controls[0].keyflags == 0 && normal_count == before);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 1, 0) == 0);
+    input_update();
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 1, 1) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_JUMP);
+
+    /* Explicit transitions survive an entire down/up pair in one poll. */
+    before = normal_count;
+    {
+        SDL_Event event = {0};
+        event.type = SDL_JOYBUTTONDOWN;
+        event.jbutton.which = SDL_JoystickInstanceID(joystick[0]);
+        event.jbutton.button = 2;
+        CHECK(SDL_PushEvent(&event) == 1);
+        event.type = SDL_JOYBUTTONUP;
+        CHECK(SDL_PushEvent(&event) == 1);
+    }
+    input_update();
+    CHECK(normal_events[before].type == INPUT_EVENT_CONTROLLER_PRESS && normal_events[before].code == 2);
+    CHECK(normal_events[before + 1].type == INPUT_EVENT_CONTROLLER_RELEASE && normal_events[before + 1].code == 2);
+    input_cleanup();
+}
+
+static void input_cancellation_contract(void)
+{
+    s_player_input *input = &player_inputs[0];
+    input_setup();
+    attach(0, 4, 0);
+    control_init(1);
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, JOY_LIST_FIRST + 1);
+    input_update();
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_GAME | INPUT_PROCESS_CONTROLLER));
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == 0);
+    CHECK(controls[0].cancelledkeyflags == FLAG_ATTACK);
+    controls[0].cancelledkeyflags = 0; /* Engine consumes this at inputrefresh. */
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    input_update();
+
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_DEFAULT));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS));
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == 0 && controls[0].cancelledkeyflags == FLAG_JUMP);
+    controls[0].cancelledkeyflags = 0;
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    input_update();
+
+    /* The same action is held by a fallback keyboard key and controller.
+     * A real release of the surviving route must not be swallowed when the
+     * other route is disabled in the same refresh. Test both directions. */
+    control_setkey(&default_control, FLAG_JUMP, SDL_SCANCODE_C);
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_DEFAULT));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_JUMP);
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_GAME | INPUT_PROCESS_CONTROLLER));
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == 0 && controls[0].cancelledkeyflags == 0);
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    input_update();
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_DEFAULT));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_JUMP);
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS));
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    input_update();
+    CHECK(controls[0].keyflags == 0 && controls[0].cancelledkeyflags == 0);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    input_update();
+
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_DEFAULT));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK);
+    input_test_mode = 5;
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == 0 && controls[0].cancelledkeyflags == FLAG_ATTACK);
+    controls[0].cancelledkeyflags = 0;
+    input_test_mode = 0;
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_JUMP);
+    input_test_mode = 6;
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == 0 && controls[0].cancelledkeyflags == FLAG_JUMP);
+    controls[0].cancelledkeyflags = 0;
+    input_test_mode = 0;
+
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK);
+    CHECK(player_input_set_processing(input, INPUT_PROCESS_GAME | INPUT_PROCESS_CONTROLLER));
+    fixture_update();
+    CHECK(controls[0].cancelledkeyflags == FLAG_ATTACK);
+    fixture_update();
+    input_update();
+    CHECK(controls[0].keyflags == 0 && controls[0].cancelledkeyflags == FLAG_ATTACK);
+    input_cleanup();
+}
+
+static void input_mouse_contract(void)
+{
+    unsigned before;
+    SDL_Event event = {0};
+    input_setup();
+    event.type = SDL_MOUSEBUTTONDOWN;
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = 40;
+    event.button.y = 50;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    CHECK(early_count == 1 && normal_count == 0);
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_MOUSE));
+    input_update();
+    CHECK(normal_count == 0);
+    event.type = SDL_MOUSEBUTTONUP;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    event.type = SDL_MOUSEBUTTONDOWN;
+    CHECK(SDL_PushEvent(&event) == 1);
+    event.type = SDL_MOUSEMOTION;
+    event.motion.x = 80;
+    event.motion.y = 90;
+    event.motion.xrel = 40;
+    event.motion.yrel = 40;
+    event.motion.which = 0;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    CHECK(normal_events[0].type == INPUT_EVENT_MOUSE_BUTTON_PRESS);
+    CHECK(normal_events[0].x == 40 && normal_events[0].y == 50);
+    CHECK(normal_events[1].type == INPUT_EVENT_MOUSE_MOVE && normal_events[1].x == 80);
+    before = early_count;
+    event.motion.which = SDL_TOUCH_MOUSEID;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    /* Only the already-held physical button produces a hold observation. */
+    CHECK(early_count == before + 1);
+    CHECK(control_input_set_cursor(0, 1) && control_input_get_cursor(0));
+    CHECK(!control_input_set_cursor(1, 1));
+    CHECK(control_input_set_owner(INPUT_DEVICE_MOUSE, 1));
+    CHECK(control_input_get_owner(INPUT_DEVICE_MOUSE) == 1);
+    CHECK(!player_inputs[0].mouse_buttons[SDL_BUTTON_LEFT].raw);
+    CHECK(player_input_set_processing(&player_inputs[1], INPUT_PROCESS_MOUSE));
+    event.motion.which = 0;
+    CHECK(SDL_PushEvent(&event) == 1);
+    input_update();
+    CHECK(normal_player == 1);
+    input_cleanup();
+}
+
+static void pointer_contract(void)
+{
+    s_video_scene_rectangle rectangle;
+    double x, y, dx, dy;
+    CHECK(video_scene_rectangle(640, 360, 800, 600, 0, 0, 0, &rectangle));
+    CHECK(rectangle.x == 0 && rectangle.y == 75 && rectangle.width == 800 && rectangle.height == 450);
+    CHECK(video_pointer_coordinates(&rectangle, 640, 360, 400, 300, 800, 600,
+        200, 150, 5, 10, &x, &y, &dx, &dy));
+    CHECK(x == 320 && y == 180 && dx == 8 && dy == 16);
+    CHECK(!video_pointer_coordinates(&rectangle, 640, 360, 400, 300, 800, 600,
+        200, 10, 0, 0, &x, &y, &dx, &dy));
+    CHECK(y < 0);
+    CHECK(video_scene_rectangle(640, 360, 800, 600, 1, 0, 0, &rectangle));
+    CHECK(video_pointer_coordinates(&rectangle, 640, 360, 400, 300, 800, 600,
+        0, 0, 0, 0, &x, &y, &dx, &dy));
+    CHECK(x == 0 && y == 0);
+    CHECK(video_scene_rectangle(640, 360, 1920, 1080, 0, 1, 2, &rectangle));
+    CHECK(rectangle.x == 320 && rectangle.y == 180 && rectangle.width == 1280 && rectangle.height == 720);
+    CHECK(video_pointer_coordinates(&rectangle, 640, 360, 960, 540, 1920, 1080,
+        480, 270, 0, 0, &x, &y, &dx, &dy));
+    CHECK(x == 320 && y == 180);
+    CHECK(video_scene_rectangle(640, 360, 1920, 1080, 0, 1, 4, &rectangle));
+    CHECK(rectangle.x == -320 && rectangle.y == -180);
+    CHECK(video_pointer_coordinates(&rectangle, 640, 360, 960, 540, 1920, 1080,
+        0, 0, 0, 0, &x, &y, &dx, &dy));
+    CHECK(x == 80 && y == 45);
+    CHECK(!video_pointer_coordinates(&rectangle, 640, 360, 960, 540, 1920, 1080,
+        -1, 0, 0, 0, &x, &y, &dx, &dy));
+    CHECK(video_scene_rectangle(640, 360, 801, 601, 0, 0, 0, &rectangle));
+    CHECK(rectangle.y == 76 && rectangle.height == 450);
+    CHECK(601 - rectangle.y - rectangle.height == 75);
 }
 
 static void keyboard_contract(void)
@@ -362,6 +810,8 @@ static void touch_contract(void)
     finger(SDL_FINGERMOTION, 0, SDID_ATTACK);
     fixture_update();
     CHECK(default_control.keyflags == 0);
+    event.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    CHECK(SDL_PushEvent(&event) == 1);
     finger(SDL_FINGERDOWN, 1, SDID_ATTACK);
     fixture_update();
     CHECK(default_control.keyflags == FLAG_ATTACK);
@@ -424,6 +874,11 @@ int main(int argc, char **argv)
     if(strcmp(argv[1], "keyboard") == 0) keyboard_contract();
     else if(strcmp(argv[1], "joysticks") == 0) joystick_contract();
     else if(strcmp(argv[1], "capacity") == 0) capacity_contract();
+    else if(strcmp(argv[1], "input_keyboard") == 0) input_keyboard_contract();
+    else if(strcmp(argv[1], "input_controller") == 0) input_controller_contract();
+    else if(strcmp(argv[1], "input_cancellation") == 0) input_cancellation_contract();
+    else if(strcmp(argv[1], "input_mouse") == 0) input_mouse_contract();
+    else if(strcmp(argv[1], "pointer") == 0) pointer_contract();
 #ifdef ANDROID
     else if(strcmp(argv[1], "touch") == 0) touch_contract();
     else if(strcmp(argv[1], "layout") == 0) layout_contract();

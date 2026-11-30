@@ -15,8 +15,18 @@
 #include "sblaster.h"
 #include "joysticks.h"
 #include "openbor.h"
+#include "video_pointer.h"
 
 #define T_AXIS 7000
+
+/* Named script keys must identify the same physical positions as SDL. */
+typedef char input_key_contract[(PLAYER_INPUT_KEY_COUNT == SDL_NUM_SCANCODES &&
+    (int)INPUT_KEY_A == (int)SDL_SCANCODE_A &&
+    (int)INPUT_KEY_RETURN == (int)SDL_SCANCODE_RETURN &&
+    (int)INPUT_KEY_F10 == (int)SDL_SCANCODE_F10 &&
+    (int)INPUT_KEY_LSHIFT == (int)SDL_SCANCODE_LSHIFT &&
+    (int)INPUT_KEY_RGUI == (int)SDL_SCANCODE_RGUI &&
+    (int)INPUT_KEY_MODE == (int)SDL_SCANCODE_MODE) ? 1 : -1];
 
 #ifdef ANDROID
 #include "jniutils.h"
@@ -28,6 +38,329 @@ static int usejoy;						        // To be or Not to be used?
 static int numjoy;						        // Number of Joy(s) found
 static int lastkey;						        // Last keyboard key Pressed
 static int lastjoy;                             // Last joystick button/axis/hat input
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Device collection never executes creator code. Each registered player owns
+ * its pending records; control_update_input drains them at the engine's safe
+ * input boundary. Ordinary loading polls leave those records pending.
+ */
+static s_player_input *input_players[MAX_PLAYERS];
+static s_playercontrols *input_bindings[MAX_PLAYERS];
+static uint32_t input_previous_processing[MAX_PLAYERS];
+static player_input_callback input_early_callback, input_normal_callback;
+static void *input_callback_context;
+static int input_keyboard_player, input_mouse_player;
+static int input_window_focused = 1;
+static int input_focus_regained;
+static unsigned char input_shortcut_keys[PLAYER_INPUT_KEY_COUNT];
+static uint64_t input_controller_physical[JOY_LIST_TOTAL];
+static unsigned char input_consumed_keys[MAX_PLAYERS][PLAYER_INPUT_KEY_COUNT];
+static uint64_t input_consumed_controllers[MAX_PLAYERS][JOY_LIST_TOTAL];
+
+typedef struct s_input_native_sources
+{
+    s_playercontrols *controls;
+    uint64_t keyboard, controllers[JOY_LIST_TOTAL], touch;
+    int keyboard_codes[JOY_MAX_INPUTS];
+    int controller_codes[JOY_MAX_INPUTS];
+} s_input_native_sources;
+static s_input_native_sources input_native_sources[MAX_PLAYERS];
+
+extern SDL_Window *window;
+extern s_videomodes stored_videomodes;
+extern int stretch;
+
+static void input_append(s_player_input *input, const s_player_input_event *event)
+{
+    if(input && !player_input_enqueue(input, event))
+        borShutdown(1, "Unable to allocate player input event queue.");
+}
+
+void control_set_player_input(int player_index, s_player_input *input)
+{
+    if(player_index < 0 || player_index >= MAX_PLAYERS) return;
+    if(input_players[player_index] == input) return;
+    input_players[player_index] = input;
+    input_previous_processing[player_index] = input ? input->processing : 0;
+    if(input && player_index == input_keyboard_player && !input->text_active)
+        SDL_StopTextInput();
+    if(!input)
+    {
+        input_bindings[player_index] = NULL;
+        memset(&input_native_sources[player_index], 0, sizeof(input_native_sources[player_index]));
+        memset(input_consumed_keys[player_index], 0, sizeof(input_consumed_keys[player_index]));
+        memset(input_consumed_controllers[player_index], 0, sizeof(input_consumed_controllers[player_index]));
+        if(player_index == input_keyboard_player) SDL_StopTextInput();
+        if(player_index == input_mouse_player)
+        {
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+            SDL_ShowCursor(SDL_DISABLE);
+        }
+    }
+}
+
+void control_set_input_callbacks(player_input_callback early,
+                                 player_input_callback normal, void *context)
+{
+    input_early_callback = early;
+    input_normal_callback = normal;
+    input_callback_context = context;
+}
+
+int control_input_get_owner(int device)
+{
+    if(device == INPUT_DEVICE_KEYBOARD) return input_keyboard_player;
+    if(device == INPUT_DEVICE_MOUSE) return input_mouse_player;
+    return -1;
+}
+
+static void input_block_held_keyboard(s_player_input *input)
+{
+    const Uint8 *keys = SDL_GetKeyState(NULL);
+    int code;
+    if(!input) return;
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+        if(keys[code]) input->keys[code].game_blocked = 1;
+}
+
+int control_input_set_owner(int device, int player_index)
+{
+    int previous;
+    if(player_index < -1 || player_index >= MAX_PLAYERS ||
+       (player_index >= 0 && !input_players[player_index])) return 0;
+    if(device != INPUT_DEVICE_KEYBOARD && device != INPUT_DEVICE_MOUSE) return 0;
+    previous = control_input_get_owner(device);
+    if(previous == player_index) return 1;
+    if(previous >= 0 && input_players[previous])
+    {
+        player_input_reset_device(input_players[previous], device, -1);
+        if(device == INPUT_DEVICE_KEYBOARD)
+        {
+            input_players[previous]->text_active = 0;
+            input_block_held_keyboard(input_players[previous]);
+        }
+        else input_players[previous]->mouse_relative = 0;
+    }
+    if(device == INPUT_DEVICE_KEYBOARD)
+    {
+        SDL_StopTextInput();
+        input_keyboard_player = player_index;
+    }
+    else
+    {
+        SDL_SetRelativeMouseMode(SDL_FALSE);
+        input_mouse_player = player_index;
+    }
+    if(player_index >= 0)
+    {
+        player_input_reset_device(input_players[player_index], device, -1);
+        if(device == INPUT_DEVICE_KEYBOARD)
+        {
+            input_players[player_index]->text_active = 0;
+            input_block_held_keyboard(input_players[player_index]);
+        }
+        else
+        {
+            input_players[player_index]->mouse_relative = 0;
+            SDL_ShowCursor(input_players[player_index]->cursor_visible ? SDL_ENABLE : SDL_DISABLE);
+        }
+    }
+    else if(device == INPUT_DEVICE_MOUSE) SDL_ShowCursor(SDL_DISABLE);
+    return 1;
+}
+
+int control_input_set_text(int player_index, int enable)
+{
+    s_player_input *input;
+    if(player_index < 0 || player_index >= MAX_PLAYERS ||
+       player_index != input_keyboard_player || !(input = input_players[player_index])) return 0;
+    input->text_active = enable != 0;
+    if(input->text_active && input_window_focused) SDL_StartTextInput();
+    else SDL_StopTextInput();
+    return 1;
+}
+
+int control_input_get_text(int player_index)
+{
+    return player_index >= 0 && player_index < MAX_PLAYERS &&
+        player_index == input_keyboard_player && input_players[player_index] &&
+        input_players[player_index]->text_active;
+}
+
+int control_input_set_mouse_mode(int player_index, int relative)
+{
+    s_player_input *input;
+    if(player_index < 0 || player_index >= MAX_PLAYERS ||
+       player_index != input_mouse_player || !(input = input_players[player_index])) return 0;
+    if(SDL_SetRelativeMouseMode(relative ? SDL_TRUE : SDL_FALSE) < 0) return 0;
+    player_input_reset_device(input, INPUT_DEVICE_MOUSE, -1);
+    input->mouse_relative = relative != 0;
+    if(!relative) SDL_ShowCursor(input->cursor_visible ? SDL_ENABLE : SDL_DISABLE);
+    return 1;
+}
+
+int control_input_get_mouse_mode(int player_index)
+{
+    return player_index >= 0 && player_index < MAX_PLAYERS &&
+        player_index == input_mouse_player && input_players[player_index] &&
+        input_players[player_index]->mouse_relative;
+}
+
+int control_input_set_cursor(int player_index, int visible)
+{
+    s_player_input *input;
+    if(player_index < 0 || player_index >= MAX_PLAYERS ||
+       player_index != input_mouse_player || !(input = input_players[player_index])) return 0;
+    input->cursor_visible = visible != 0;
+    if(!input->mouse_relative) SDL_ShowCursor(visible ? SDL_ENABLE : SDL_DISABLE);
+    return 1;
+}
+
+int control_input_get_cursor(int player_index)
+{
+    return player_index >= 0 && player_index < MAX_PLAYERS &&
+        player_index == input_mouse_player && input_players[player_index] &&
+        input_players[player_index]->cursor_visible;
+}
+
+/* Controllers follow existing configured device assignments. A player with
+ * keyboard-only bindings may still use its corresponding controller slot in
+ * a custom input script, before assigning any native game actions. */
+static int input_controller_player(int slot, int player_index)
+{
+    int index, has_controller = 0;
+    s_playercontrols *bindings = input_bindings[player_index];
+    if(bindings)
+        for(index = 0; index < JOY_MAX_INPUTS; ++index)
+        {
+            int code = bindings->settings[index];
+            if(code > JOY_LIST_FIRST && code <= JOY_LIST_LAST)
+            {
+                has_controller = 1;
+                if((code - JOY_LIST_FIRST - 1) / JOY_MAX_INPUTS == slot) return 1;
+            }
+        }
+    return !has_controller && slot == player_index;
+}
+
+static void input_controller_change(int slot, uint64_t next, uint64_t ticks)
+{
+    uint64_t changed;
+    int code, player_index;
+    if(slot < 0 || slot >= JOY_LIST_TOTAL) return;
+    changed = input_controller_physical[slot] ^ next;
+    input_controller_physical[slot] = next;
+    if(!input_window_focused) return;
+    for(code = 0; code < JOY_MAX_INPUTS; ++code)
+        if(changed & (UINT64_C(1) << code))
+        {
+            s_player_input_event event = {0};
+            event.device = INPUT_DEVICE_CONTROLLER;
+            event.device_index = slot;
+            event.code = code;
+            event.type = next & (UINT64_C(1) << code) ?
+                INPUT_EVENT_CONTROLLER_PRESS : INPUT_EVENT_CONTROLLER_RELEASE;
+            event.ticks = ticks;
+            for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
+                if(input_controller_player(slot, player_index))
+                    input_append(input_players[player_index], &event);
+        }
+}
+
+static void input_reset_event(int device, int slot, uint64_t ticks)
+{
+    int player_index;
+    s_player_input_event event = {0};
+    event.type = INPUT_EVENT_RESET;
+    event.device = device;
+    event.device_index = slot;
+    event.ticks = ticks;
+    for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
+        if(device != INPUT_DEVICE_CONTROLLER || input_controller_player(slot, player_index))
+            input_append(input_players[player_index], &event);
+}
+
+/* Map absolute coordinates and motion through the same scene rectangle used
+ * to draw the game. SDL positions use window units, which may differ from the
+ * drawable pixels on a HiDPI display. Outside clicks retain their coordinates. */
+static void input_pointer_position(s_player_input_event *event,
+                                   double x, double y, double dx, double dy)
+{
+    int width = 0, height = 0, drawable_width = 0, drawable_height = 0;
+    s_video_scene_rectangle rectangle;
+    event->x = x;
+    event->y = y;
+    event->dx = dx;
+    event->dy = dy;
+    event->inside = 0;
+    if(!window) return;
+    SDL_GetWindowSize(window, &width, &height);
+    SDL_GL_GetDrawableSize(window, &drawable_width, &drawable_height);
+    if(video_scene_rectangle(stored_videomodes.hRes, stored_videomodes.vRes,
+            drawable_width, drawable_height, stretch,
+#ifdef ANDROID
+            1, savedata.hwscale,
+#else
+            0, 0.0,
+#endif
+            &rectangle))
+        event->inside = video_pointer_coordinates(&rectangle,
+            stored_videomodes.hRes, stored_videomodes.vRes, width, height,
+            drawable_width, drawable_height, x, y, dx, dy,
+            &event->x, &event->y, &event->dx, &event->dy);
+}
+
+static int input_native_shortcut(const s_player_input_event *event)
+{
+    if(event->type != INPUT_EVENT_KEY_PRESS) return 0;
+    if(event->code == SDL_SCANCODE_RETURN &&
+       (event->modifiers & (KMOD_LALT | KMOD_RALT)))
+    {
+        input_shortcut_keys[event->code] = 1;
+        video_fullscreen_flip();
+        return 1;
+    }
+    if(event->code == SDL_SCANCODE_F10)
+    {
+        borShutdown(0, DEFAULT_SHUTDOWN_MESSAGE);
+        return 1;
+    }
+    return 0;
+}
+
+static void input_record_consumed(s_player_input *input, const s_player_input_event *event)
+{
+    int index = input->player_index;
+    if(!event->handled || index < 0 || index >= MAX_PLAYERS) return;
+    if(event->type >= INPUT_EVENT_KEY_PRESS && event->type <= INPUT_EVENT_KEY_REPEAT &&
+       event->code >= 0 && event->code < PLAYER_INPUT_KEY_COUNT)
+        input_consumed_keys[index][event->code] = 1;
+    if(event->type >= INPUT_EVENT_CONTROLLER_PRESS && event->type <= INPUT_EVENT_CONTROLLER_HOLD &&
+       event->device_index >= 0 && event->device_index < JOY_LIST_TOTAL &&
+       event->code >= 0 && event->code < JOY_MAX_INPUTS)
+        input_consumed_controllers[index][event->device_index] |= UINT64_C(1) << event->code;
+}
+
+static void input_dispatch_early(s_player_input *input,
+                                s_player_input_event *event, void *context)
+{
+    (void)context;
+    if(input_early_callback) input_early_callback(input, event, input_callback_context);
+    if(!event->handled && event->device == INPUT_DEVICE_KEYBOARD &&
+       player_input_keyboard_allowed(input, event->code) && input_native_shortcut(event))
+        event->handled = 1;
+    input_record_consumed(input, event);
+}
+
+static void input_dispatch_normal(s_player_input *input,
+                                 s_player_input_event *event, void *context)
+{
+    (void)context;
+    if(input_normal_callback) input_normal_callback(input, event, input_callback_context);
+    input_record_consumed(input, event);
+}
 
 /* Damon V. Caskey - 2026-11-29
  * SDL device indices change as pads disconnect; instance IDs identify events.
@@ -46,6 +379,173 @@ static int joystick_slot_for_instance(SDL_JoystickID instance)
 }
 
 static int open_joystick_device(int device_index);
+
+static void input_collect_sdl_event(const SDL_Event *source)
+{
+    s_player_input_event event = {0};
+    s_player_input *owner = NULL;
+    int slot, bit;
+    uint64_t next;
+    event.ticks = source->common.timestamp;
+    if(source->type == SDL_WINDOWEVENT)
+    {
+        if(source->window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+        {
+            input_window_focused = 0;
+            SDL_StopTextInput();
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+            input_reset_event(INPUT_DEVICE_NONE, -1, event.ticks);
+        }
+        else if(source->window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+        {
+            input_window_focused = 1;
+            input_focus_regained = 1;
+            if(control_input_get_text(input_keyboard_player)) SDL_StartTextInput();
+            if(control_input_get_mouse_mode(input_mouse_player))
+                SDL_SetRelativeMouseMode(SDL_TRUE);
+        }
+        return;
+    }
+    switch(source->type)
+    {
+        case SDL_KEYDOWN:
+        case SDL_KEYUP:
+            event.device = INPUT_DEVICE_KEYBOARD;
+            event.code = source->key.keysym.scancode;
+            event.keycode = source->key.keysym.sym;
+            event.modifiers = source->key.keysym.mod;
+            event.type = source->type == SDL_KEYUP ? INPUT_EVENT_KEY_RELEASE :
+                source->key.repeat ? INPUT_EVENT_KEY_REPEAT : INPUT_EVENT_KEY_PRESS;
+            if(event.code < 0 || event.code >= PLAYER_INPUT_KEY_COUNT) return;
+            if(source->type == SDL_KEYUP) input_shortcut_keys[event.code] = 0;
+            if(input_keyboard_player >= 0) owner = input_players[input_keyboard_player];
+            if(!owner) input_native_shortcut(&event);
+            break;
+
+        case SDL_TEXTINPUT:
+        case SDL_TEXTEDITING:
+            if(!control_input_get_text(input_keyboard_player)) return;
+            owner = input_players[input_keyboard_player];
+            event.device = INPUT_DEVICE_KEYBOARD;
+            event.type = source->type == SDL_TEXTINPUT ?
+                INPUT_EVENT_TEXT_INPUT : INPUT_EVENT_TEXT_EDITING;
+            if(source->type == SDL_TEXTINPUT)
+                memcpy(event.text, source->text.text, sizeof(event.text));
+            else
+            {
+                memcpy(event.text, source->edit.text, sizeof(event.text));
+                event.value = source->edit.start;
+                event.length = source->edit.length;
+            }
+            event.text[sizeof(event.text) - 1] = '\0';
+            break;
+
+        case SDL_MOUSEMOTION:
+            if(source->motion.which == SDL_TOUCH_MOUSEID) return;
+            event.device = INPUT_DEVICE_MOUSE;
+            event.type = INPUT_EVENT_MOUSE_MOVE;
+            input_pointer_position(&event, source->motion.x, source->motion.y,
+                                   source->motion.xrel, source->motion.yrel);
+            if(input_mouse_player >= 0) owner = input_players[input_mouse_player];
+            if(owner && owner->mouse_relative)
+            {
+                /* Camera motion uses device units independent of window
+                 * scale; absolute cursor motion uses game-screen units. */
+                event.dx = source->motion.xrel;
+                event.dy = source->motion.yrel;
+            }
+            break;
+
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            if(source->button.which == SDL_TOUCH_MOUSEID) return;
+            event.device = INPUT_DEVICE_MOUSE;
+            event.code = source->button.button;
+            if(event.code < 1 || event.code >= PLAYER_INPUT_MOUSE_BUTTON_COUNT) return;
+            event.type = source->type == SDL_MOUSEBUTTONDOWN ?
+                INPUT_EVENT_MOUSE_BUTTON_PRESS : INPUT_EVENT_MOUSE_BUTTON_RELEASE;
+            event.value = source->button.clicks;
+            input_pointer_position(&event, source->button.x, source->button.y, 0.0, 0.0);
+            if(input_mouse_player >= 0) owner = input_players[input_mouse_player];
+            break;
+
+        case SDL_MOUSEWHEEL:
+        {
+            int x, y;
+            if(source->wheel.which == SDL_TOUCH_MOUSEID) return;
+            event.device = INPUT_DEVICE_MOUSE;
+            event.type = INPUT_EVENT_MOUSE_WHEEL;
+            SDL_GetMouseState(&x, &y);
+#if SDL_VERSION_ATLEAST(2, 26, 0)
+            x = source->wheel.mouseX;
+            y = source->wheel.mouseY;
+#endif
+            input_pointer_position(&event, x, y, 0.0, 0.0);
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+            event.dx = source->wheel.preciseX;
+            event.dy = source->wheel.preciseY;
+#else
+            event.dx = source->wheel.x;
+            event.dy = source->wheel.y;
+#endif
+            if(source->wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
+            {
+                event.dx = -event.dx;
+                event.dy = -event.dy;
+            }
+            if(input_mouse_player >= 0) owner = input_players[input_mouse_player];
+            break;
+        }
+
+        case SDL_JOYBUTTONDOWN:
+        case SDL_JOYBUTTONUP:
+            slot = joystick_slot_for_instance(source->jbutton.which);
+            if(slot < 0 || source->jbutton.button >= joysticks[slot].NumButtons) return;
+            bit = source->jbutton.button;
+            next = input_controller_physical[slot] & ~(UINT64_C(1) << bit);
+            if(source->type == SDL_JOYBUTTONDOWN) next |= UINT64_C(1) << bit;
+            input_controller_change(slot, next, event.ticks);
+            return;
+
+        case SDL_JOYAXISMOTION:
+            slot = joystick_slot_for_instance(source->jaxis.which);
+            if(slot < 0 || source->jaxis.axis >= joysticks[slot].NumAxes) return;
+            bit = joysticks[slot].NumButtons + 2 * source->jaxis.axis;
+            next = input_controller_physical[slot] & ~(UINT64_C(3) << bit);
+            if(source->jaxis.value < -T_AXIS) next |= UINT64_C(1) << bit;
+            if(source->jaxis.value > T_AXIS) next |= UINT64_C(2) << bit;
+            input_controller_change(slot, next, event.ticks);
+            return;
+
+        case SDL_JOYHATMOTION:
+            slot = joystick_slot_for_instance(source->jhat.which);
+            if(slot < 0 || source->jhat.hat >= joysticks[slot].NumHats) return;
+            bit = joysticks[slot].NumButtons + 2 * joysticks[slot].NumAxes + 4 * source->jhat.hat;
+            next = input_controller_physical[slot] & ~(UINT64_C(15) << bit);
+            next |= (uint64_t)(source->jhat.value & 15) << bit;
+            input_controller_change(slot, next, event.ticks);
+            return;
+
+        case SDL_JOYDEVICEREMOVED:
+            slot = joystick_slot_for_instance(source->jdevice.which);
+            if(slot >= 0)
+            {
+                input_reset_event(INPUT_DEVICE_CONTROLLER, slot, event.ticks);
+                input_controller_physical[slot] = 0;
+            }
+            return;
+
+        case SDL_APP_WILLENTERBACKGROUND:
+            input_window_focused = 0;
+            SDL_StopTextInput();
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+            input_reset_event(INPUT_DEVICE_NONE, -1, event.ticks);
+            return;
+        default:
+            return;
+    }
+    if(input_window_focused) input_append(owner, &event);
+}
 
 int sdl_game_started  = 0;
 
@@ -76,6 +576,7 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 	SDL_Event ev;
 	while(SDL_PollEvent(&ev))
 	{
+        input_collect_sdl_event(&ev);
 #ifdef ANDROID
         /* Damon V. Caskey - 2026-11-20
          * Preserve native screen contents on the rendering thread before SDL
@@ -86,13 +587,6 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 		{
 			case SDL_KEYDOWN:
 				lastkey = ev.key.keysym.scancode;
-				if((keystate[SDL_SCANCODE_LALT] || keystate[SDL_SCANCODE_RALT]) && (lastkey == SDL_SCANCODE_RETURN))
-				{
-					video_fullscreen_flip();
-					keystate[SDL_SCANCODE_RETURN] = 0;
-				}
-				if(lastkey != SDL_SCANCODE_F10) break;
-				borShutdown(0, DEFAULT_SHUTDOWN_MESSAGE);
 				break;
 #ifdef ANDROID
 			case SDL_APP_WILLENTERBACKGROUND:
@@ -324,6 +818,11 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 				joysticks[i].Data |= joysticks[i].Axes << joysticks[i].NumButtons;
 			if(joysticks[i].NumHats)
 				joysticks[i].Data |= joysticks[i].Hats << (joysticks[i].NumButtons + 2*joysticks[i].NumAxes);
+
+            /* Startup/virtual-device snapshots can change without a queued
+             * transition. Reconcile after recording every explicit event so
+             * fast down/up pairs retain their original order. */
+            input_controller_change(i, joysticks[i].Data, SDL_GetTicks());
 		}
 	}
 
@@ -465,6 +964,9 @@ Reset single joystick
 void close_joystick(int i)
 {
 	if(i < 0 || i >= JOY_LIST_TOTAL) return;
+	if(input_controller_physical[i])
+        input_reset_event(INPUT_DEVICE_CONTROLLER, i, SDL_GetTicks());
+    input_controller_physical[i] = 0;
 	if(joystick_haptic[i] != NULL) SDL_HapticClose(joystick_haptic[i]);
 	if(joystick[i] != NULL) SDL_JoystickClose(joystick[i]);
 	joystick[i] = NULL;
@@ -840,7 +1342,65 @@ int control_scankey()
 	return 0;
 }
 
-void control_update(s_playercontrols ** playercontrols, int numplayers)
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * A native action may be supported by a fallback key and a controller or
+ * touch button at the same time. Track those contributions separately so
+ * cancelling one source cannot erase another source's genuine release.
+ * Cancellation survives loading polls until inputrefresh consumes it.
+ */
+static void input_finish_native(int player_index, s_playercontrols *controls,
+    s_player_input *input, const s_input_native_sources *next, uint64_t combined,
+    const uint64_t controller_allowed[JOY_LIST_TOTAL])
+{
+    s_input_native_sources *previous = &input_native_sources[player_index];
+    uint64_t valid_releases = 0, old = previous->keyboard | previous->touch;
+    uint64_t cancelled_sources = input ? input->native_cancel_sources : 0;
+    int action, slot;
+    if(previous->controls != controls)
+    {
+        memset(previous, 0, sizeof(*previous));
+        old = 0;
+    }
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot) old |= previous->controllers[slot];
+    for(action = 0; action < JOY_MAX_INPUTS; ++action)
+    {
+        uint64_t flag = UINT64_C(1) << action;
+        int code = previous->keyboard_codes[action];
+        if((previous->keyboard & flag) && !(next->keyboard & flag) &&
+           input_window_focused && !(cancelled_sources & INPUT_NATIVE_SOURCE_KEYBOARD) &&
+           code >= 0 && code < PLAYER_INPUT_KEY_COUNT &&
+           !input_consumed_keys[player_index][code] && !input_shortcut_keys[code] &&
+           (!input || player_input_keyboard_allowed(input, code)))
+            valid_releases |= flag;
+        for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        {
+            code = previous->controller_codes[action] % JOY_MAX_INPUTS;
+            if((previous->controllers[slot] & flag) && !(next->controllers[slot] & flag) &&
+               input_window_focused && usejoy &&
+               !(cancelled_sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot)) &&
+               !(input_consumed_controllers[player_index][slot] & (UINT64_C(1) << code)) &&
+               (controller_allowed[slot] & (UINT64_C(1) << code)))
+                valid_releases |= flag;
+        }
+        if((previous->touch & flag) && !(next->touch & flag) && input_window_focused &&
+           !(cancelled_sources & INPUT_NATIVE_SOURCE_TOUCH) &&
+           (!input || (input->processing & INPUT_PROCESS_GAME)))
+            valid_releases |= flag;
+    }
+    controls->cancelledkeyflags =
+        (controls->cancelledkeyflags | (old & ~combined & ~valid_releases)) &
+        ~combined & ~valid_releases;
+    *previous = *next;
+    previous->controls = controls;
+    memset(input_consumed_keys[player_index], 0, sizeof(input_consumed_keys[player_index]));
+    memset(input_consumed_controllers[player_index], 0, sizeof(input_consumed_controllers[player_index]));
+    if(input) input->native_cancel_sources = 0;
+}
+
+static void control_update_common(s_playercontrols ** playercontrols, int numplayers,
+                                  int dispatch, uint64_t time)
 {
 	u64 k;
 	unsigned i;
@@ -851,20 +1411,82 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
 	Uint8* keystate_def = (Uint8*)SDL_GetKeyState(NULL); // Here retrieve keyboard state for default
 	if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS) return;
 
+    for(player = 0; player < numplayers; ++player)
+    {
+        input_bindings[player] = playercontrols[player];
+    }
+
 	getPads(keystate,keystate_def);
+
+    if(dispatch)
+        for(player = 0; player < MAX_PLAYERS; ++player)
+            if(input_players[player])
+                player_input_dispatch(input_players[player], time, SDL_GetTicks(),
+                    input_dispatch_early, input_dispatch_normal, NULL);
+
+    for(i = 0; i < PLAYER_INPUT_KEY_COUNT; ++i)
+        if(!keystate[i]) input_shortcut_keys[i] = 0;
+
+    /* Native keyboard bindings may belong to several players even though
+     * one player owns the additional raw keyboard/text stream. Keep their
+     * admission baseline current without generating duplicate key callbacks. */
+    for(player = 0; player < MAX_PLAYERS; ++player)
+    {
+        s_player_input *input = input_players[player];
+        int code, slot;
+        uint32_t changed;
+        if(!input) continue;
+        changed = input_previous_processing[player] ^ input->processing;
+        for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+        {
+            if(!keystate[code])
+            {
+                if(player != input_keyboard_player)
+                    input->keys[code].blocked = input->keys[code].game_blocked = 0;
+            }
+            else if((player != input_keyboard_player &&
+                    (changed & (INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS))) ||
+                    (input_focus_regained && (!dispatch || !input->keys[code].raw_pressed)))
+                input->keys[code].game_blocked = 1;
+        }
+        if(input_focus_regained)
+            for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+                for(code = 0; code < JOY_MAX_INPUTS; ++code)
+                    if((joysticks[slot].Data & (UINT64_C(1) << code)) &&
+                       (!dispatch || !input->controllers[slot][code].raw_pressed))
+                        input->controllers[slot][code].game_blocked = 1;
+        input_previous_processing[player] = input->processing;
+    }
+    /* Loading polls cannot retire the focus boundary: a queued RESET will
+     * clear those temporary latches when safe dispatch resumes. */
+    if(dispatch) input_focus_regained = 0;
 
 	for(player = 0; player < numplayers; player++){
 
+        s_player_input *input = input_players[player];
+        uint64_t controller_allowed[JOY_LIST_TOTAL];
+        s_input_native_sources sources = {0};
+        int slot;
+
 		pcontrols = playercontrols[player];
 		if(!pcontrols) continue;
+
+        for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+            controller_allowed[slot] = input ?
+                player_input_controller_allowed(input, slot) : UINT64_MAX;
 
 		k = 0;
 
 		for(i = 0; i < JOY_MAX_INPUTS; i++)
 		{
 			t = pcontrols->settings[i];
-			if(t >= SDLK_FIRST && t < SDLK_LAST){
-                if(keystate[t]) k |= (UINT64_C(1)<<i);
+            if(input_window_focused && t >= SDLK_FIRST && t < SDLK_LAST &&
+               !input_shortcut_keys[t] && (!input || player_input_keyboard_allowed(input, t))){
+                if(keystate[t])
+                {
+                    k |= (UINT64_C(1)<<i);
+                    sources.keyboard_codes[i] = t;
+                }
 			}
 		}
 
@@ -875,13 +1497,19 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
             for(i = 0; i < JOY_MAX_INPUTS; i++)
             {
                 t = default_control.settings[i];
-                if(t >= SDLK_FIRST && t < SDLK_LAST){
-                    if(keystate_def[t]) k |= (UINT64_C(1)<<i);
+                if(input_window_focused && t >= SDLK_FIRST && t < SDLK_LAST &&
+                   !input_shortcut_keys[t] && (!input || player_input_keyboard_allowed(input, t))){
+                    if(keystate_def[t])
+                    {
+                        k |= (UINT64_C(1)<<i);
+                        sources.keyboard_codes[i] = t;
+                    }
                 }
             }
         }
+        sources.keyboard = k;
 
-		if(usejoy)
+		if(usejoy && input_window_focused)
 		{
 			for(i = 0; i < JOY_MAX_INPUTS; i++)
 			{
@@ -892,7 +1520,12 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
 					int shiftby = (t-JOY_LIST_FIRST-1) % JOY_MAX_INPUTS;
 					if(portnum >= 0 && portnum <= JOY_LIST_TOTAL-1)
 					{
-						if((joysticks[portnum].Data >> shiftby) & 1) k |= (UINT64_C(1)<<i);
+                            if(((joysticks[portnum].Data & controller_allowed[portnum]) >> shiftby) & 1)
+                            {
+                                k |= (UINT64_C(1)<<i);
+                                sources.controllers[portnum] |= UINT64_C(1) << i;
+                                sources.controller_codes[i] = portnum * JOY_MAX_INPUTS + shiftby;
+                            }
 					}
 				}
 			}
@@ -900,18 +1533,35 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
 
 #ifdef ANDROID
 		/* Touch actions belong to player 1 and also work with menu defaults. */
-		if(player == 0)
+		if(player == 0 && input_window_focused &&
+           (!input || (input->processing & INPUT_PROCESS_GAME)))
 		{
 			for(i = 0; i < MAXTOUCHB && i < JOY_MAX_INPUTS; ++i)
-				if(touchstates[i]) k |= UINT64_C(1) << i;
+				if(touchstates[i])
+                {
+                    k |= UINT64_C(1) << i;
+                    sources.touch |= UINT64_C(1) << i;
+                }
 		}
 #endif
+        input_finish_native(player, pcontrols, input, &sources, k, controller_allowed);
 		pcontrols->kb_break = 0;
 		pcontrols->newkeyflags = k & (~pcontrols->keyflags);
 		pcontrols->keyflags = k;
 
 		//if (player <= 0) debug_printf("hats: %d, axes: %d, data: %d",joysticks[0].Hats,joysticks[0].Axes,joysticks[0].Data);
 	}
+}
+
+void control_update(s_playercontrols **playercontrols, int numplayers)
+{
+    control_update_common(playercontrols, numplayers, 0, 0);
+}
+
+void control_update_input(s_playercontrols **playercontrols, int numplayers,
+                         uint64_t time)
+{
+    control_update_common(playercontrols, numplayers, 1, time);
 }
 
 void control_rumble(int port, int ratio, int msec)
