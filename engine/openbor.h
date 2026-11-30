@@ -366,13 +366,14 @@ typedef struct PlayRecStatus {
   int begin;
   uint64_t starttime;
   uint64_t endtime;
-  uint64_t synctime; // used to sync rec time with game time
-  uint64_t totsynctime;
+  uint64_t synctime; // Next playback record; equals count while recording.
+  uint64_t totsynctime; // Number of initialized records, never a last index.
   uint64_t cseed;
   uint64_t seed;
   unsigned ticks;
   FILE *handle;
   RecKeys *buffer;
+  size_t buffer_capacity; // Allocated records, independent of count/cursor.
 } a_playrecstatus;
 
 extern a_playrecstatus *playrecstatus;
@@ -5081,6 +5082,7 @@ int64_t getValidInt(const char *text, const char *file, const char *cmd);
 float getValidFloat(const char *text, const char *file, const char *cmd);
 int dograb(entity *attacker, entity *target, e_dograb_adjustcheck adjustcheck);
 int stopRecordInputs(void);
+int startRecordInputs(a_recstatus status, const char *path, const char *filename);
 int recordInputs(void);
 int playRecordedInputs(void);
 int freeRecordedInputs(void);

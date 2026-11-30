@@ -379,6 +379,10 @@ static void constant_contract(void)
         {"flag_attack5", FLAG_ATTACK5}, {"flag_attack6", FLAG_ATTACK6},
         {"FLAG_CONTROLKEYS", FLAG_CONTROLKEYS}, {"SDID_ESC", SDID_ESC},
         {"flag_controlkeys", FLAG_CONTROLKEYS}, {"sdid_esc", SDID_ESC},
+        {"A_REC_STOP", A_REC_STOP}, {"A_REC_REC", A_REC_REC},
+        {"A_REC_PLAY", A_REC_PLAY}, {"A_REC_FREE", A_REC_FREE},
+        {"a_rec_stop", A_REC_STOP}, {"a_rec_rec", A_REC_REC},
+        {"a_rec_play", A_REC_PLAY}, {"a_rec_free", A_REC_FREE},
         {"FLAG_ATTACK4", FLAG_ATTACK4}, {"SDID_JUMP", SDID_JUMP},
         {"AJSPECIAL_KEY_ATTACK4", AJSPECIAL_KEY_ATTACK4}
     };

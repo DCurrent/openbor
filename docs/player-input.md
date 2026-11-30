@@ -218,3 +218,50 @@ event stream. This implementation does not add rollback networking.
 Focus loss clears transient device state and cancels held interactions through
 the early reset event. Ownership transfers discard pending events for the old
 owner rather than redirecting earlier input into a new field or player.
+
+## Native recorder lifecycle
+
+The first recorder stabilization step repairs the existing native-action
+recorder. It does not extend its data to the new keyboard, text, or mouse
+events yet. Deterministic input delivery and a new recording format are
+subsequent work; the current playback path still uses the existing input
+scripts and physical-control composition.
+
+Use named commands with `recordinputs()`:
+
+| Command | Behavior |
+| --- | --- |
+| `A_REC_REC` | Finalize the previous session and arm recording to the supplied path and filename. |
+| `A_REC_PLAY` | Finalize the previous session and arm playback from the supplied path and filename. |
+| `A_REC_STOP` | Save a recording, or end playback, then release its resources. Repeated stops succeed. |
+| `A_REC_FREE` | Discard the current session and release its resources without saving it. |
+
+```c
+recordinputs(openborconstant("A_REC_REC"), "", "input-test.inp");
+// Capture gameplay through the normal engine update path.
+recordinputs(openborconstant("A_REC_STOP"));
+```
+
+An empty directory selects the existing Saves directory. A start command
+does not capture or apply a sample from inside the calling script. The
+normal update path owns the first sample. Argument validation happens
+before replacing the current session, and the previous recording keeps its
+own destination while it is finalized. Command validation and finalization
+failures report a script error; a later playback-open/read failure is logged
+and ends playback.
+
+New INP10 files contain exactly their declared number of initialized records.
+Stopping an armed recording before its first sample produces a valid empty
+recording. Playback honors every declared record, including the final one,
+and ends on the following input refresh. The loader also accepts the single
+extra complete trailing record emitted by historical INP10 writers, while
+honoring their declared count. It validates the complete header, payload
+size, and record sequence before applying input.
+
+Playback stops and logs the first unexpected simulation-time mismatch. It
+does not attempt to repair a mismatch by moving the clock without restoring
+world state. The current format still has its existing 32-bit header fields
+and native record representation; out-of-range values fail explicitly.
+The old absolute ten-minute cutoff has been removed. Recordings are still
+buffered in memory until stop, and normal shutdown finalizes an active
+recording.

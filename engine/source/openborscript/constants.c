@@ -516,6 +516,12 @@ bool mapstrings_transconst(ScriptVariant **varlist, int paramCount)
         ICMPCONST(BIND_PROPERTY_TARGET)
         ICMPCONST(BIND_PROPERTY_END)
 
+        /* Recorder commands are exposed by name, including explicit discard. */
+        ICMPCONST(A_REC_STOP)
+        ICMPCONST(A_REC_REC)
+        ICMPCONST(A_REC_PLAY)
+        ICMPCONST(A_REC_FREE)
+
         /* Damon V. Caskey - 2026-11-30
          * Player input uses named flags, physical keys and event properties.
          */

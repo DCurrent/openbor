@@ -17545,61 +17545,64 @@ pg_error:
     return E_FAIL;
 }
 
-//getrecordingstatus() it returns 0 = stop, 1 = rec, 2 = play, 4 = free buffer
-HRESULT openbor_getrecordingstatus(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount) {
+/*
+ * Caskey, Damon V.
+ * 2026-11-30
+ *
+ * Recorder commands use the named A_REC_* constants. A start command arms
+ * the selected mode; the normal update boundary captures or applies its
+ * first sample. Report validation/finalization failures to the script
+ * instead of continuing with a partially replaced session.
+ */
+HRESULT openbor_getrecordingstatus(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+{
     ScriptVariant_Clear(*pretvar);
     ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
-    (*pretvar)->lVal = (LONG)playrecstatus->status;
+    (*pretvar)->lVal = playrecstatus ? playrecstatus->status : A_REC_STOP;
     return S_OK;
 }
 
-//recordinputs(value) -> 0 = stop, 1 = rec, 2 = play, 4 = free buffer
-HRESULT openbor_recordinputs(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
+HRESULT openbor_recordinputs(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
-    int ltemp;
+    int success;
 
     *pretvar = NULL;
-    if( paramCount < 1 && varlist[0]->vt != VT_INTEGER )
+    if(paramCount < 1 || !varlist || !varlist[0] || varlist[0]->vt != VT_INTEGER)
     {
+        printf("Function recordinputs requires a valid recorder command.\n");
         return E_FAIL;
     }
 
-    ltemp = (int)varlist[0]->lVal;
-    switch(ltemp)
+    switch(varlist[0]->lVal)
     {
         case A_REC_STOP:
-            stopRecordInputs();
+            success = stopRecordInputs();
             break;
         case A_REC_REC:
-            if( paramCount < 3 || varlist[1]->vt != VT_STR || varlist[2]->vt != VT_STR )
-            {
-                printf("Function recordinputs requires a pathname and filename parameters.\n");
-                return E_FAIL;
-            }
-            strcpy(playrecstatus->path,(char*)StrCache_Get(varlist[1]->strVal));
-            strcpy(playrecstatus->filename,(char*)StrCache_Get(varlist[2]->strVal));
-            //debug_printf("%s/%s",(char*)StrCache_Get(varlist[1]->strVal),(char*)StrCache_Get(varlist[2]->strVal));
-            stopRecordInputs();
-            playrecstatus->status = A_REC_REC;
-            recordInputs();
-            break;
         case A_REC_PLAY:
-            if( paramCount < 3 || varlist[1]->vt != VT_STR || varlist[2]->vt != VT_STR )
+            if(paramCount < 3 || !varlist[1] || !varlist[2]
+               || varlist[1]->vt != VT_STR || varlist[2]->vt != VT_STR)
             {
-                printf("Function recordinputs requires a pathname and filename parameters.\n");
+                printf("Function recordinputs requires path and filename strings.\n");
                 return E_FAIL;
             }
-            strcpy(playrecstatus->path,(char*)StrCache_Get(varlist[1]->strVal));
-            strcpy(playrecstatus->filename,(char*)StrCache_Get(varlist[2]->strVal));
-            stopRecordInputs();
-            playrecstatus->status = A_REC_PLAY;
-            playRecordedInputs();
+            success = startRecordInputs((a_recstatus)varlist[0]->lVal,
+                                        StrCache_Get(varlist[1]->strVal),
+                                        StrCache_Get(varlist[2]->strVal));
             break;
         case A_REC_FREE:
-            freeRecordedInputs();
+            success = freeRecordedInputs();
             break;
+        default:
+            printf("Function recordinputs received an unknown recorder command.\n");
+            return E_FAIL;
     }
 
+    if(!success)
+    {
+        printf("Function recordinputs could not complete the recorder command.\n");
+        return E_FAIL;
+    }
     return S_OK;
 }
 

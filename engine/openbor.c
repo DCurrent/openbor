@@ -51827,338 +51827,506 @@ void draw_textobjs()
     }
 }
 
-int recordInputs()
+/* INPUT_RECORDER_IMPLEMENTATION_BEGIN */
+/*
+ * Caskey, Damon V.
+ * 2026-11-30
+ *
+ * Keep ownership, valid record count, and playback cursor separate. These
+ * storage helpers deliberately do not poll devices or execute input hooks;
+ * the existing update boundary still captures and applies native actions.
+ * A later input provider can replace that boundary without changing the
+ * recorder's close, allocation, or file validation rules.
+ */
+enum
 {
-    int p = 0;
-    RecKeys reckey;
-    uint64_t window = 4096;
-    u32 max_rec_time = global_config.game_speed*60*10; // protection
+    INPUT_RECORDER_GROWTH = 4096,
+    INPUT_RECORDER_HEADER_U32_COUNT = 4
+};
 
-    if(playrecstatus->status != A_REC_REC) return 0;
-    if ( !playrecstatus->begin )
+static const char input_recorder_magic[] = "INP10";
+
+static int input_recorder_close(a_playrecstatus *recorder)
+{
+    FILE *handle;
+
+    if(!recorder || !recorder->handle)
     {
-        playrecstatus->starttime = _time;
-        playrecstatus->synctime = 0;
-        if (playrecstatus->buffer)
-        {
-            free(playrecstatus->buffer);
-            playrecstatus->buffer = NULL;
-        }
-        playrecstatus->buffer = (RecKeys*)calloc(window+playrecstatus->synctime*sizeof(RecKeys),sizeof(RecKeys));
-        if (playrecstatus->buffer == NULL)
-        {
-            printf("Error to allocate buffer in record inputs mode.\n");
-            return 0;
-        }
-        playrecstatus->begin = 1;
-        playrecstatus->seed = getseed();
-        playrecstatus->cseed = _time;
-        srand(_time);
-        playrecstatus->ticks = timer_gettick();
-    }
-    else
-    {
-        if ( playrecstatus->synctime%window >= window-2 ) // last is NULL bytes
-        {
-            playrecstatus->buffer = (RecKeys*)realloc(playrecstatus->buffer,sizeof(RecKeys)*((playrecstatus->synctime/window+1)*window+window));
-            if (playrecstatus->buffer == NULL)
-            {
-                printf("Error to allocate buffer in record inputs mode.\n");
-                return 0;
-            } else memset(playrecstatus->buffer+(playrecstatus->synctime+1),0,(playrecstatus->synctime/window+1)*window+window-(playrecstatus->synctime+1)-1); // -2 because -1 is to 0 to size-1
-        }
+        return 1;
     }
 
-    // now rec!
-    if(playrecstatus->buffer && playrecstatus->begin)
-    {
-        for ( p = 0; p < MAX_PLAYERS; p++ )
-        {
-            reckey.keys[p]        = player[p].keys;
-            reckey.newkeys[p]     = player[p].newkeys;
-            reckey.releasekeys[p] = player[p].releasekeys;
-            reckey.playkeys[p]    = player[p].playkeys;
-        }
-        reckey.time     = _time;
-        reckey.interval = interval;
-        reckey.synctime = playrecstatus->synctime;
-        //reckey.seed     = getseed();
-        memcpy( &playrecstatus->buffer[playrecstatus->synctime], &reckey, sizeof(reckey) );
-    }
-
-    if ( _time >= max_rec_time ) stopRecordInputs(); // safe
-    if(playrecstatus->status == A_REC_REC) ++playrecstatus->synctime;
-
-    //debug_printf("time: %d sync: %d",(u32)time,(u32)playrecstatus->synctime);
-    //debug_printf("keys: %d",player[0].releasekeys&FLAG_ATTACK);
-
-    return 1;
+    /* Relinquish ownership before closing, including a failed close. */
+    handle = recorder->handle;
+    recorder->handle = NULL;
+    return fclose(handle) == 0;
 }
 
-/*
-* Caskey, Damon V.
-* 2026-11-30
-* 
-* Read and write 32-bit unsigned integers to/from a file.
-*/
-static int replay_read_u32(FILE *file, uint64_t *value) {
-    uint32_t stored;
+static int input_recorder_clear(a_playrecstatus *recorder)
+{
+    int success;
 
-    if (fread(&stored, sizeof(stored), 1, file) != 1) {
+    if(!recorder)
+    {
+        return 1;
+    }
+
+    success = input_recorder_close(recorder);
+    free(recorder->buffer);
+    recorder->buffer = NULL;
+    recorder->buffer_capacity = 0;
+    recorder->status = A_REC_STOP;
+    recorder->begin = 0;
+    recorder->synctime = 0;
+    recorder->totsynctime = 0;
+    recorder->starttime = 0;
+    recorder->endtime = 0;
+    recorder->cseed = 0;
+    recorder->seed = 0;
+    recorder->ticks = 0;
+    return success;
+}
+
+static int input_recorder_path(const a_playrecstatus *recorder,
+                               char *path, size_t capacity)
+{
+    char default_path[MAX_BUFFER_LEN];
+    const char *directory;
+    const char *separator = "";
+    size_t length;
+    int written;
+
+    if(!recorder || !recorder->filename[0] || !path || !capacity)
+    {
         return 0;
     }
 
+    directory = recorder->path;
+    if(!directory[0])
+    {
+        getBasePath(default_path, "Saves", 0);
+        directory = default_path;
+    }
+
+    length = strlen(directory);
+    if(length && directory[length - 1] != '/' && directory[length - 1] != '\\')
+    {
+        separator = "/";
+    }
+
+    /* Both input strings can approach MAX_ARG_LEN independently. */
+    written = snprintf(path, capacity, "%s%s%s",
+                       directory, separator, recorder->filename);
+    return written >= 0 && (size_t)written < capacity;
+}
+
+static int input_recorder_reserve(a_playrecstatus *recorder, size_t required)
+{
+    size_t blocks, capacity;
+    RecKeys *grown;
+
+    if(required <= recorder->buffer_capacity)
+    {
+        return 1;
+    }
+    if(required > SIZE_MAX / sizeof(*grown))
+    {
+        return 0;
+    }
+
+    blocks = (required - 1) / INPUT_RECORDER_GROWTH + 1;
+    if(blocks > SIZE_MAX / INPUT_RECORDER_GROWTH)
+    {
+        return 0;
+    }
+    capacity = blocks * INPUT_RECORDER_GROWTH;
+    if(capacity > SIZE_MAX / sizeof(*grown))
+    {
+        return 0;
+    }
+
+    /* The engine's allocation macros terminate on failure. This owner can
+     * retain/finalize its valid prefix and report failure instead. */
+    grown = (realloc)(recorder->buffer, capacity * sizeof(*grown));
+    if(!grown)
+    {
+        return 0;
+    }
+
+    /* Only initialized records are ever read or written. Unused capacity
+     * needs neither sentinel records nor a partial byte-count memset. */
+    recorder->buffer = grown;
+    recorder->buffer_capacity = capacity;
+    return 1;
+}
+
+/* Preserve the current INP10 header representation while converting its
+ * 32-bit stored values explicitly to/from the wider runtime members. */
+static int replay_read_u32(FILE *file, uint64_t *value)
+{
+    uint32_t stored;
+
+    if(fread(&stored, sizeof(stored), 1, file) != 1)
+    {
+        return 0;
+    }
     *value = stored;
     return 1;
 }
 
-static int replay_write_u32(FILE *file, uint64_t value) {
+static int replay_write_u32(FILE *file, uint64_t value)
+{
     uint32_t stored;
 
-    if (value > UINT32_MAX) {
+    if(value > UINT32_MAX)
+    {
         return 0;
     }
-
     stored = (uint32_t)value;
     return fwrite(&stored, sizeof(stored), 1, file) == 1;
 }
 
+static int input_recorder_write(a_playrecstatus *recorder)
+{
+    char path[MAX_BUFFER_LEN + MAX_ARG_LEN + 2];
+    size_t count;
+    int success;
+
+    /* Validate before opening/truncating the destination. INP10 still has
+     * four 32-bit header fields; the future format can widen that contract. */
+    if(recorder->starttime > UINT32_MAX || recorder->endtime > UINT32_MAX
+       || recorder->totsynctime > UINT32_MAX || recorder->cseed > UINT32_MAX
+       || recorder->totsynctime > recorder->buffer_capacity
+       || (recorder->totsynctime && !recorder->buffer)
+       || !input_recorder_path(recorder, path, sizeof(path)))
+    {
+        printf("Unable to save recorded inputs: invalid destination or INP10 values.\n");
+        return 0;
+    }
+
+    recorder->handle = fopen(path, "wb");
+    if(!recorder->handle)
+    {
+        printf("Unable to open recorded inputs for writing: %s\n", path);
+        return 0;
+    }
+
+    count = (size_t)recorder->totsynctime;
+    success = fwrite(input_recorder_magic, sizeof(input_recorder_magic), 1,
+                     recorder->handle) == 1
+        && replay_write_u32(recorder->handle, recorder->starttime)
+        && replay_write_u32(recorder->handle, recorder->endtime)
+        && replay_write_u32(recorder->handle, recorder->totsynctime)
+        && replay_write_u32(recorder->handle, recorder->cseed)
+        && fwrite(&recorder->seed, sizeof(recorder->seed), 1, recorder->handle) == 1
+        && fwrite(&recorder->ticks, sizeof(recorder->ticks), 1, recorder->handle) == 1;
+    if(success && count)
+    {
+        success = fwrite(recorder->buffer, sizeof(*recorder->buffer),
+                         count, recorder->handle) == count;
+    }
+    if(fflush(recorder->handle) != 0)
+    {
+        success = 0;
+    }
+    if(!input_recorder_close(recorder))
+    {
+        success = 0;
+    }
+    if(!success)
+    {
+        printf("Unable to finish writing recorded inputs: %s\n", path);
+    }
+    return success;
+}
+
+static int input_recorder_read(a_playrecstatus *recorder)
+{
+    a_playrecstatus loaded = {0};
+    char path[MAX_BUFFER_LEN + MAX_ARG_LEN + 2];
+    char magic[sizeof(input_recorder_magic)];
+    const size_t header_size = sizeof(input_recorder_magic)
+        + INPUT_RECORDER_HEADER_U32_COUNT * sizeof(uint32_t)
+        + sizeof(loaded.seed) + sizeof(loaded.ticks);
+    long length;
+    uint64_t payload_size, payload_count;
+    size_t count, index;
+
+    if(!input_recorder_path(recorder, path, sizeof(path)))
+    {
+        printf("Unable to load recorded inputs: invalid destination.\n");
+        return 0;
+    }
+    loaded.handle = fopen(path, "rb");
+    if(!loaded.handle)
+    {
+        printf("Unable to open recorded inputs for reading: %s\n", path);
+        return 0;
+    }
+
+    /* Validate the complete file size before using any declared frame
+     * count for allocation. World time is never an allocation dimension. */
+    if(fseek(loaded.handle, 0, SEEK_END) != 0
+       || (length = ftell(loaded.handle)) < 0
+       || (uint64_t)length < header_size
+       || fseek(loaded.handle, 0, SEEK_SET) != 0
+       || fread(magic, sizeof(magic), 1, loaded.handle) != 1
+       || memcmp(magic, input_recorder_magic, sizeof(magic)) != 0
+       || !replay_read_u32(loaded.handle, &loaded.starttime)
+       || !replay_read_u32(loaded.handle, &loaded.endtime)
+       || !replay_read_u32(loaded.handle, &loaded.totsynctime)
+       || !replay_read_u32(loaded.handle, &loaded.cseed)
+       || fread(&loaded.seed, sizeof(loaded.seed), 1, loaded.handle) != 1
+       || fread(&loaded.ticks, sizeof(loaded.ticks), 1, loaded.handle) != 1)
+    {
+        goto invalid;
+    }
+
+    payload_size = (uint64_t)length - header_size;
+    if(payload_size % sizeof(RecKeys))
+    {
+        goto invalid;
+    }
+    payload_count = payload_size / sizeof(RecKeys);
+
+    /* Historical INP10 writers saved one extra complete trailing record.
+     * Honor their declared count while accepting that specific layout.
+     * New recordings have exactly count initialized records, including zero. */
+    if((payload_count != loaded.totsynctime
+        && payload_count != loaded.totsynctime + 1)
+       || loaded.totsynctime > SIZE_MAX / sizeof(RecKeys))
+    {
+        goto invalid;
+    }
+
+    count = (size_t)loaded.totsynctime;
+    if(count)
+    {
+        loaded.buffer = (malloc)(count * sizeof(*loaded.buffer));
+        if(!loaded.buffer
+           || fread(loaded.buffer, sizeof(*loaded.buffer), count,
+                    loaded.handle) != count)
+        {
+            goto invalid;
+        }
+    }
+    loaded.buffer_capacity = count;
+
+    for(index = 0; index < count; ++index)
+    {
+        if(loaded.buffer[index].synctime != index
+           || loaded.buffer[index].interval > UINT32_MAX
+           || (!index && loaded.buffer[index].time != loaded.starttime))
+        {
+            goto invalid;
+        }
+    }
+    if(!input_recorder_close(&loaded))
+    {
+        goto invalid;
+    }
+
+    /* Publish only a completely validated session. Keep the selected
+     * destination while transferring ownership of the validated buffer. */
+    memcpy(loaded.path, recorder->path, sizeof(loaded.path));
+    memcpy(loaded.filename, recorder->filename, sizeof(loaded.filename));
+    loaded.status = A_REC_PLAY;
+    loaded.begin = 1;
+    if(!input_recorder_clear(recorder))
+    {
+        goto invalid;
+    }
+    *recorder = loaded;
+    return 1;
+
+invalid:
+    printf("Unable to load recorded inputs: incomplete or invalid INP10 file: %s\n", path);
+    input_recorder_clear(&loaded);
+    return 0;
+}
+
+/*
+ * Caskey, Damon V.
+ * 2026-11-30
+ *
+ * Validate a replacement before finalizing the previous session. In
+ * particular, stopping must still use the previous session's filename.
+ * Starting only arms the mode; update() owns the first capture/application.
+ */
+int startRecordInputs(a_recstatus status, const char *path, const char *filename)
+{
+    a_playrecstatus requested = {0};
+    char full_path[MAX_BUFFER_LEN + MAX_ARG_LEN + 2];
+
+    if(!playrecstatus || (status != A_REC_REC && status != A_REC_PLAY)
+       || !filename || !filename[0] || strlen(filename) >= sizeof(requested.filename)
+       || (path && strlen(path) >= sizeof(requested.path)))
+    {
+        return 0;
+    }
+
+    if(path)
+    {
+        memcpy(requested.path, path, strlen(path) + 1);
+    }
+    memcpy(requested.filename, filename, strlen(filename) + 1);
+    if(!input_recorder_path(&requested, full_path, sizeof(full_path)))
+    {
+        return 0;
+    }
+    if(!stopRecordInputs())
+    {
+        return 0;
+    }
+
+    memcpy(playrecstatus->path, requested.path, sizeof(playrecstatus->path));
+    memcpy(playrecstatus->filename, requested.filename, sizeof(playrecstatus->filename));
+    playrecstatus->status = status;
+    return 1;
+}
+
+int recordInputs()
+{
+    RecKeys record = {0};
+    size_t index;
+    int p;
+
+    if(!playrecstatus || playrecstatus->status != A_REC_REC)
+    {
+        return 0;
+    }
+    if(playrecstatus->totsynctime >= UINT32_MAX
+       || playrecstatus->totsynctime >= SIZE_MAX / sizeof(RecKeys)
+       || !input_recorder_reserve(playrecstatus,
+                                  (size_t)playrecstatus->totsynctime + 1))
+    {
+        printf("Unable to extend recorded inputs.\n");
+        return 0;
+    }
+
+    if(!playrecstatus->begin)
+    {
+        playrecstatus->starttime = _time;
+        playrecstatus->seed = getseed();
+        playrecstatus->cseed = _time;
+        playrecstatus->ticks = timer_gettick();
+        playrecstatus->begin = 1;
+        srand((unsigned)playrecstatus->cseed);
+    }
+
+    for(p = 0; p < MAX_PLAYERS; ++p)
+    {
+        record.keys[p] = player[p].keys;
+        record.newkeys[p] = player[p].newkeys;
+        record.releasekeys[p] = player[p].releasekeys;
+        record.playkeys[p] = player[p].playkeys;
+    }
+    record.time = _time;
+    record.interval = interval;
+    record.synctime = playrecstatus->totsynctime;
+    index = (size_t)playrecstatus->totsynctime;
+    playrecstatus->buffer[index] = record;
+    ++playrecstatus->totsynctime;
+    playrecstatus->synctime = playrecstatus->totsynctime;
+    return 1;
+}
+
 int playRecordedInputs()
 {
-    int p = 0;
-    RecKeys reckey;
-    char path[MAX_ARG_LEN + 1];
-    size_t filesize = 0;
-    char header[6];
+    const RecKeys *record;
+    int p;
 
-    if(playrecstatus->status != A_REC_PLAY) return 0;
-    if ( !playrecstatus->begin ) //time >= playrecstatus->starttime &&
+    if(!playrecstatus || playrecstatus->status != A_REC_PLAY)
     {
-        if ( strlen(playrecstatus->path) <= 0 ) getBasePath(path, "Saves", 0);
-        else strcpy(path,playrecstatus->path);
-        if ( path[strlen(path)-1] != '/' ) strcpy(path,"/");
-
-        if (playrecstatus->buffer)
-        {
-            free(playrecstatus->buffer);
-            playrecstatus->buffer = NULL;
-        }
-        if(playrecstatus->handle)
-        {
-            fclose(playrecstatus->handle);
-        }
-
-        playrecstatus->handle = fopen(strcat(path,playrecstatus->filename), "rb+");
-        if(playrecstatus->handle)
-        {
-            fseek(playrecstatus->handle, 0L, SEEK_END);
-            filesize = ftell(playrecstatus->handle);
-            fseek(playrecstatus->handle, 0L, SEEK_SET); // or rewind(playrecstatus->handle)
-
-            if (filesize <= 0)
-            {
-                printf("Empty recorded inputs file.\n");
-                return 0;
-            }
-            playrecstatus->buffer = (RecKeys*)calloc(1,filesize+1);
-            if(!playrecstatus->buffer)
-            {
-                printf("Error to allocate buffer for recorded inputs.\n");
-                return 0;
-            }
-        } else
-        {
-            printf("Error to open recorded inputs file.\n");
-            return 0;
-        }
-        fread(&header, 6, 1, playrecstatus->handle);
-        
-        if (!replay_read_u32(playrecstatus->handle, &playrecstatus->starttime)
-            || !replay_read_u32(playrecstatus->handle, &playrecstatus->endtime)
-            || !replay_read_u32(playrecstatus->handle, &playrecstatus->totsynctime)
-            || !replay_read_u32(playrecstatus->handle, &playrecstatus->cseed)) {
-            printf("Error reading recorded inputs header.\n");
-            return 0;
-        }
-
-        fread(&playrecstatus->seed, sizeof(uint64_t), 1, playrecstatus->handle);
-        fread(&playrecstatus->ticks, sizeof(unsigned), 1, playrecstatus->handle);
-        fread(playrecstatus->buffer, sizeof(RecKeys)*(playrecstatus->endtime+1), 1, playrecstatus->handle);
-
-        // sync at start time
-        _time = playrecstatus->starttime;
-        playrecstatus->synctime = 0;
-        playrecstatus->begin = 1;
-        srand(playrecstatus->cseed);
-        srand32(playrecstatus->seed);
-        //set_ticks(timer_gettick()-playrecstatus->ticks);
+        return 0;
     }
-
-    // now play!
-    if(playrecstatus->buffer && playrecstatus->begin && playrecstatus->synctime < playrecstatus->totsynctime)
+    if(!playrecstatus->begin)
     {
-        memcpy( &reckey, &playrecstatus->buffer[playrecstatus->synctime], sizeof(reckey) );
-
-        if( _time != reckey.time )
+        if(!input_recorder_read(playrecstatus))
         {
-            u32 nextsynctime = reckey.synctime;
-
-            //time = (u32)reckey.time;
-            printf("Play recorded inputs: Out of sync! Time: %d, RecTime: %d\n",time,reckey.time);
-            /*if ( interval != reckey.interval )
-            {
-                //interval = (u32)reckey.interval;
-                printf("Play recorded inputs: Out of sync! Interval: %d, RecInterval: %d\n",interval,reckey.interval);
-            }*/
-
-            while( _time > reckey.time && nextsynctime > 0 ) {
-                memcpy( &reckey, &playrecstatus->buffer[--nextsynctime], sizeof(reckey) );
-            }
-            _time = reckey.time;
-
-            while( _time < reckey.time && nextsynctime < playrecstatus->totsynctime ) {
-                memcpy( &reckey, &playrecstatus->buffer[++nextsynctime], sizeof(reckey) );
-            }
-            _time = reckey.time;
+            freeRecordedInputs();
+            return 0;
         }
-
-        if ( _time == reckey.time )
+        if(playrecstatus->totsynctime)
         {
-            if ( playrecstatus->synctime != reckey.synctime )
-            {
-                u32 nextsynctime = reckey.synctime;
-
-                printf("Play recorded inputs: Out of sync! SyncTime: %d, RecSyncTime: %d\n",playrecstatus->synctime,reckey.synctime);
-
-                while( playrecstatus->synctime > reckey.synctime && nextsynctime > 0 ) {
-                    memcpy( &reckey, &playrecstatus->buffer[--nextsynctime], sizeof(reckey) );
-                }
-                playrecstatus->synctime = reckey.synctime;
-
-                while( playrecstatus->synctime < reckey.synctime && nextsynctime < playrecstatus->totsynctime ) {
-                    memcpy( &reckey, &playrecstatus->buffer[++nextsynctime], sizeof(reckey) );
-                }
-                playrecstatus->synctime = reckey.synctime;
-            }
-
-            if ( interval != reckey.interval ) interval = reckey.interval;
-            //srand32(reckey.seed);
-            for ( p = 0; p < MAX_PLAYERS; p++ )
-            {
-                player[p].keys        = reckey.keys[p];
-                player[p].newkeys     = reckey.newkeys[p];
-                player[p].releasekeys = reckey.releasekeys[p];
-                player[p].playkeys    = reckey.playkeys[p];
-            }
-            //inputrefresh(playrecstatus->status);
+            _time = playrecstatus->starttime;
+            srand((unsigned)playrecstatus->cseed);
+            srand32(playrecstatus->seed);
         }
     }
 
-    //debug_printf("synctim: %d totsync: %d status:%d",playrecstatus->synctime,playrecstatus->totsynctime,playrecstatus->status);
-    if(playrecstatus->status == A_REC_PLAY) ++playrecstatus->synctime;
-    if ( playrecstatus->synctime >= playrecstatus->totsynctime || _time >= playrecstatus->endtime ) stopRecordInputs();
+    /* Exhaustion is observed on the NEXT input refresh. A call that applies
+     * the final record must remain in PLAY through inputrefresh/simulation. */
+    if(playrecstatus->synctime >= playrecstatus->totsynctime)
+    {
+        stopRecordInputs();
+        return 0;
+    }
 
-    //debug_printf("time: %d sync: %d",(u32)time,(u32)playrecstatus->synctime);
-    //debug_printf("keys: %d",player[0].releasekeys&FLAG_ATTACK);
+    record = &playrecstatus->buffer[(size_t)playrecstatus->synctime];
+    if(_time != record->time)
+    {
+        /* Changing the clock cannot restore entities or script state.
+         * Stop at the first disagreement instead of pretending to rewind. */
+        printf("Recorded inputs stopped at record %llu: engine time %llu, recorded time %llu.\n",
+               (unsigned long long)playrecstatus->synctime,
+               (unsigned long long)_time, (unsigned long long)record->time);
+        freeRecordedInputs();
+        return 0;
+    }
 
+    interval = record->interval;
+    for(p = 0; p < MAX_PLAYERS; ++p)
+    {
+        player[p].keys = record->keys[p];
+        player[p].newkeys = record->newkeys[p];
+        player[p].releasekeys = record->releasekeys[p];
+        player[p].playkeys = record->playkeys[p];
+    }
+    ++playrecstatus->synctime;
     return 1;
 }
 
 int stopRecordInputs()
 {
-    if(playrecstatus)
+    int success = 1;
+
+    if(!playrecstatus)
     {
-        switch(playrecstatus->status)
+        return 1;
+    }
+    if(playrecstatus->status == A_REC_REC)
+    {
+        if(!playrecstatus->begin)
         {
-            case A_REC_REC:
-            {
-                char path[MAX_ARG_LEN + 1];
-                char header[6] = "INP10";
-
-                if ( strlen(playrecstatus->path) <= 0 ) getBasePath(path, "Saves", 0);
-                else strcpy(path,playrecstatus->path);
-                if ( path[strlen(path)-1] != '/' ) strcpy(path,"/");
-
-                if (playrecstatus->buffer)
-                {
-                    playrecstatus->handle = fopen(strcat(path,playrecstatus->filename), "wb+");
-                    if(playrecstatus->handle)
-                    {
-                        playrecstatus->endtime = _time;
-                        if (playrecstatus->synctime < 2) playrecstatus->synctime = 2;
-                        else playrecstatus->synctime -= 2;
-
-                        fwrite(header, 6, 1, playrecstatus->handle);
-                        
-                        if (!replay_write_u32(playrecstatus->handle, playrecstatus->starttime)
-                            || !replay_write_u32(playrecstatus->handle, playrecstatus->endtime)
-                            || !replay_write_u32(playrecstatus->handle, playrecstatus->synctime)
-                            || !replay_write_u32(playrecstatus->handle, playrecstatus->cseed)) {
-                            printf("Error writing recorded inputs header: value out of range or write failed.\n");
-                            fclose(playrecstatus->handle);
-                            playrecstatus->handle = NULL;
-                            return 0;
-                        }
-
-                        fwrite(&playrecstatus->seed, sizeof(uint64_t), 1, playrecstatus->handle);
-                        fwrite(&playrecstatus->ticks, sizeof(unsigned), 1, playrecstatus->handle);
-                        fwrite(playrecstatus->buffer, sizeof(RecKeys)*(playrecstatus->synctime+1), 1, playrecstatus->handle);
-                        fflush(playrecstatus->handle); // safe
-                        fclose(playrecstatus->handle);
-                    } else return 0;
-
-                    free(playrecstatus->buffer);
-                    playrecstatus->buffer = NULL;
-                } else return 0;
-                break;
-            }
-            case A_REC_PLAY:
-            {
-                if(playrecstatus->handle)
-                {
-                    if (playrecstatus->handle) fclose(playrecstatus->handle);
-                    else return 0;
-                }
-                break;
-            }
-            case A_REC_STOP:
-            {
-                if(playrecstatus->handle)
-                {
-                    if (playrecstatus->handle) fclose(playrecstatus->handle);
-                    else return 0;
-                }
-                break;
-            }
+            /* An armed session can be stopped before its first refresh.
+             * Save a valid empty recording without fabricating input frames. */
+            playrecstatus->starttime = _time;
+            playrecstatus->cseed = _time;
+            playrecstatus->seed = getseed();
+            playrecstatus->ticks = timer_gettick();
         }
-
-        playrecstatus->status = A_REC_STOP;
-        playrecstatus->begin = 0;
-        playrecstatus->synctime = 0;
-        freeRecordedInputs();
-    } return 0;
-
-    return 1;
+        playrecstatus->endtime = _time;
+        success = input_recorder_write(playrecstatus);
+    }
+    if(!input_recorder_clear(playrecstatus))
+    {
+        success = 0;
+    }
+    return success;
 }
 
 int freeRecordedInputs()
 {
-    playrecstatus->status = A_REC_STOP;
-    if(playrecstatus->handle) fclose(playrecstatus->handle);
-    if(playrecstatus->buffer)
-    {
-        free(playrecstatus->buffer);
-        playrecstatus->buffer = NULL;
-        return 1;
-    }
-
-    return 0;
+    /* Explicit discard, including an already stopped or absent recorder. */
+    return input_recorder_clear(playrecstatus);
 }
 
 a_playrecstatus* init_input_recorder()
 {
-    playrecstatus = (a_playrecstatus*)calloc(1,sizeof(*playrecstatus));
-
+    if(!playrecstatus)
+    {
+        playrecstatus = (calloc)(1, sizeof(*playrecstatus));
+    }
     return playrecstatus;
 }
 
@@ -52166,16 +52334,15 @@ void free_input_recorder()
 {
     if(playrecstatus)
     {
-        if(playrecstatus->buffer)
+        if(!stopRecordInputs())
         {
-            if(playrecstatus->handle) fclose(playrecstatus->handle);
-            free(playrecstatus->buffer);
-            playrecstatus->buffer = NULL;
+            printf("Unable to finalize recorded inputs during shutdown.\n");
         }
         free(playrecstatus);
         playrecstatus = NULL;
     }
 }
+/* INPUT_RECORDER_IMPLEMENTATION_END */
 
 /*
  * Damon V. Caskey
@@ -52752,6 +52919,13 @@ void borShutdown(int status, const char *msg, ...)
     getRamStatus(BYTES);
     savesettings();
 
+    /* Finalize while the world clock, default paths, and timer services
+     * still exist. Keep the stopped recorder until teardown callbacks end. */
+    if(!stopRecordInputs())
+    {
+        printf("Unable to finalize recorded inputs before shutdown.\n");
+    }
+
     /* entry point for the engine credits screen. */
     //screen_status |= IN_SCREEN_ENGINE_CREDIT;		
 
@@ -53063,7 +53237,10 @@ void startup()
     }
 
     // init. input recorder
-    init_input_recorder();
+    if(!init_input_recorder())
+    {
+        borShutdown(1, "Unable to allocate input recorder.");
+    }
 
     printf("Loading fonts................\t");
     load_all_fonts();
