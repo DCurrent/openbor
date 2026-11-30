@@ -3607,6 +3607,27 @@ int mapstrings_entityproperty(ScriptVariant **varlist, int paramCount)
     return 1;
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Native property getters may return 64-bit animation IDs. Accept each
+ * concrete integer type while retaining the legacy rejection of decimals.
+ * Check the full value against the collection before narrowing its index.
+ */
+static int script_legacy_index_value(ScriptVariant *argument, int64_t count, LONG *index)
+{
+    int64_t value;
+    if(!argument || (argument->vt != VT_INTEGER
+        && argument->vt != VT_INTEGER64 && argument->vt != VT_UINTEGER64)
+        || FAILED(ScriptVariant_Integer64Value(argument, &value))
+        || value < 0 || value >= count || value > INT32_MAX)
+    {
+        return 0;
+    }
+    *index = (LONG)value;
+    return 1;
+}
+
 //getentityproperty(pentity, propname);
 HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
@@ -3920,8 +3941,11 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
             tempint	= ent->animpos;
         }
         else if(paramCount < 4
-                || varlist[2]->vt != VT_INTEGER
-                || varlist[3]->vt != VT_INTEGER)
+                || !ent->modeldata.animation
+                || !script_legacy_index_value(varlist[2], max_animations, &ltemp)
+                || !validanim(ent, ltemp)
+                || !ent->modeldata.animation[ltemp]->vulnerable
+                || !script_legacy_index_value(varlist[3], ent->modeldata.animation[ltemp]->numframes, &ltemp2))
         {
             printf("\n Error, getentityproperty({ent}, \"vulnerable\", {animation}, {frame}): parameters missing or invalid. \n");
             *pretvar = NULL;
@@ -3929,8 +3953,8 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
         }
         else
         {
-            i		= varlist[2]->lVal;												//Animation parameter.
-            tempint	= varlist[3]->lVal;												//Frame parameter.
+            i		= ltemp;												//Animation parameter.
+            tempint	= ltemp2;												//Frame parameter.
         }
         ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
         (*pretvar)->lVal = (LONG)ent->modeldata.animation[i]->vulnerable[tempint];
@@ -4727,19 +4751,21 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
         }
 
         if(varlist[2]->vt != VT_INTEGER
-                || varlist[3]->vt != VT_INTEGER)
+                || !varlist[3] || (varlist[3]->vt != VT_INTEGER
+                && varlist[3]->vt != VT_INTEGER64 && varlist[3]->vt != VT_UINTEGER64))
         {
             printf("\n Error, getentityproperty({ent}, 'landframe', {sub property}, {animation}): {Sub property} or {Animation} parameter is missing or invalid. \n");
             *pretvar = NULL;
             return E_FAIL;
         }
-        ltemp	= varlist[2]->lVal;												//Subproperty.
-        i		= varlist[3]->lVal;												//Animation.
-
-        if(!validanim(ent, i))													//Verify animation.
+        /* Preserve the empty result for an absent numeric animation slot. */
+        if(!script_legacy_index_value(varlist[3], max_animations, &ltemp2)
+                || !ent->modeldata.animation || !validanim(ent, ltemp2))
         {
             break;
         }
+        ltemp	= varlist[2]->lVal;												//Subproperty.
+        i		= ltemp2;												//Animation.
 
         switch(ltemp)
         {
@@ -5196,19 +5222,21 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
         }
 
         if(varlist[2]->vt != VT_INTEGER
-                || varlist[3]->vt != VT_INTEGER)
+                || !varlist[3] || (varlist[3]->vt != VT_INTEGER
+                && varlist[3]->vt != VT_INTEGER64 && varlist[3]->vt != VT_UINTEGER64))
         {
             printf("\n Error, getentityproperty({ent}, 'range', {sub property}, {animation}): {Sub property} or {Animation} parameter is missing or invalid. \n");
             *pretvar = NULL;
             return E_FAIL;
         }
-        ltemp	= varlist[2]->lVal;												//Subproperty.
-        i		= varlist[3]->lVal;												//Animation.
-
-        if(!validanim(ent, i))													//Verify animation.
+        /* Preserve the empty result for an absent numeric animation slot. */
+        if(!script_legacy_index_value(varlist[3], max_animations, &ltemp2)
+                || !ent->modeldata.animation || !validanim(ent, ltemp2))
         {
             break;
         }
+        ltemp	= varlist[2]->lVal;												//Subproperty.
+        i		= ltemp2;												//Animation.
 
         switch(ltemp)
         {

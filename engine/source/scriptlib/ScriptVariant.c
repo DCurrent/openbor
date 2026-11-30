@@ -444,6 +444,11 @@ HRESULT ScriptVariant_ParseStringLiteral(
 * Reworked 2026-06-02 to safely fail on overflow
 * so script can support 64-bit integers.
 *
+* Damon V. Caskey
+* 2026-11-29
+* LONG is a fixed 32-bit script value, even where the host's long is 64-bit.
+* Check that storage range before narrowing a wider integer.
+*
 * Get a 32-bit integer value from a variant. 
 * Will attempt to convert if possible. 
 */
@@ -468,7 +473,7 @@ HRESULT ScriptVariant_IntegerValue(ScriptVariant *var, LONG *pVal) {
         case VT_INTEGER64:
             temp = var->llVal;
 
-            if (temp < (int64_t)LONG_MIN || temp > (int64_t)LONG_MAX) {
+            if (temp < INT32_MIN || temp > INT32_MAX) {
                 return E_FAIL;
             }
 
@@ -476,7 +481,7 @@ HRESULT ScriptVariant_IntegerValue(ScriptVariant *var, LONG *pVal) {
             return S_OK;
 
         case VT_UINTEGER64:
-            if (var->ullVal > (uint64_t)LONG_MAX) {
+            if (var->ullVal > (uint64_t)INT32_MAX) {
                 return E_FAIL;
             }
 

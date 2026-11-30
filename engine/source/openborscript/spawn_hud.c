@@ -9,6 +9,31 @@
 #include "scriptcommon.h"
 
 /*
+ * Damon V. Caskey
+ * 2026-11-29
+ * MODEL_PROPERTY_SPAWN_HUD returns the model's inline HUD array, so index
+ * its structures directly. Entity player indices use the native signed
+ * 64-bit script representation.
+ * Accept each integer variant and validate its full value before narrowing to
+ * an array index. Decimal values retain the existing integer-only contract.
+ */
+static int spawn_hud_player_index(ScriptVariant *argument, int *index)
+{
+    int64_t value;
+
+    if(!argument || (argument->vt != VT_INTEGER
+        && argument->vt != VT_INTEGER64 && argument->vt != VT_UINTEGER64)
+        || FAILED(ScriptVariant_Integer64Value(argument, &value))
+        || value < 0 || value >= MAX_PLAYERS)
+    {
+        return 0;
+    }
+
+    *index = (int)value;
+    return 1;
+}
+
+/*
 * Caskey, Damon  V.
 * 2023-03-13
 *
@@ -24,7 +49,7 @@ HRESULT openbor_get_spawn_hud_property(ScriptVariant **varlist , ScriptVariant *
     #define ARG_INDEX       1   // Element to access.
     #define ARG_PROPERTY    2   // Property to access.
 
-    s_spawn_hud**              handle;      
+    s_spawn_hud*               handle;
     e_spawn_hud_properties	   property;
     int                        index;       
 
@@ -42,7 +67,7 @@ HRESULT openbor_get_spawn_hud_property(ScriptVariant **varlist , ScriptVariant *
     */
     if(paramCount < ARG_MINIMUM
        || varlist[ARG_OBJECT]->vt != VT_PTR
-       || varlist[ARG_INDEX]->vt != VT_INTEGER
+       || !spawn_hud_player_index(varlist[ARG_INDEX], &index)
        || varlist[ARG_PROPERTY]->vt != VT_INTEGER)
     {
         *pretvar = NULL;
@@ -53,40 +78,29 @@ HRESULT openbor_get_spawn_hud_property(ScriptVariant **varlist , ScriptVariant *
     * Populate local vars for readability.
     */
 
-    handle      = (s_spawn_hud **)varlist[ARG_OBJECT]->ptrVal;
-    index       = (LONG)varlist[ARG_INDEX]->lVal;
+    handle      = (s_spawn_hud *)varlist[ARG_OBJECT]->ptrVal;
     property    = (LONG)varlist[ARG_PROPERTY]->lVal;
-    
-    /*
-    * Catch out of bounds indexes.
-    */
 
-    if (index < 0 || index > (MAX_PLAYERS - 1))
-    {
-        printf("\n Index (%d) out of bounds (min 0, max %d).\n", index, MAX_PLAYERS - 1);
-        goto error_local;
-    }
-	
     switch(property)
     {
         case SPAWN_HUD_PROPERTY_POSITION_X:
 
             ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
-            (*pretvar)->lVal = (LONG)handle[index]->position.x;
+            (*pretvar)->lVal = (LONG)handle[index].position.x;
 
             break;
 
         case SPAWN_HUD_PROPERTY_POSITION_Y:
 
             ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
-            (*pretvar)->lVal = (LONG)handle[index]->position.y;
+            (*pretvar)->lVal = (LONG)handle[index].position.y;
 
             break;
 
         case SPAWN_HUD_PROPERTY_SPRITE:
 
             ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
-            (*pretvar)->lVal = (LONG)handle[index]->sprite;
+            (*pretvar)->lVal = (LONG)handle[index].sprite;
 
             break;
         default:
@@ -131,7 +145,7 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
     #define ARG_VALUE       3   // New value to apply.
 
     int                     result = S_OK; // Success or error?
-    s_spawn_hud**           handle;
+    s_spawn_hud*            handle;
     e_spawn_hud_properties  property;
     int                     index;
 
@@ -155,7 +169,7 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
     */
     if (paramCount < ARG_MINIMUM
         || varlist[ARG_OBJECT]->vt != VT_PTR
-        || varlist[ARG_INDEX]->vt != VT_INTEGER
+        || !spawn_hud_player_index(varlist[ARG_INDEX], &index)
         || varlist[ARG_PROPERTY]->vt != VT_INTEGER)
     {
         *pretvar = NULL;
@@ -166,19 +180,8 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
     * Populate local vars for readability.
     */
 
-    handle = (s_spawn_hud**)varlist[ARG_OBJECT]->ptrVal;
-    index = (LONG)varlist[ARG_INDEX]->lVal;
+    handle = (s_spawn_hud*)varlist[ARG_OBJECT]->ptrVal;
     property = (LONG)varlist[ARG_PROPERTY]->lVal;
-
-    /*
-    * Catch out of bounds indexes.
-    */
-
-    if (index < 0 || index > (MAX_PLAYERS - 1))
-    {
-        printf("\n Index (%d) out of bounds (min 0, max %d).\n", index, MAX_PLAYERS - 1);
-        goto error_local;
-    }
 
     // Which property to modify?
     switch(property)
@@ -187,7 +190,7 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
-                handle[index]->position.x = temp_int;
+                handle[index].position.x = temp_int;
             }
 
             break;
@@ -196,7 +199,7 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
-                handle[index]->position.y = temp_int;
+                handle[index].position.y = temp_int;
             }
 
             break;
@@ -205,7 +208,7 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
-                handle[index]->sprite = temp_int;
+                handle[index].sprite = temp_int;
             }
 
             break;

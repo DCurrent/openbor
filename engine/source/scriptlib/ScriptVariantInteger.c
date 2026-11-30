@@ -8,6 +8,11 @@
 * Set the result of a SIGNED integer math
 * operation. Handles overflow and type
 * promotion to 64-bit integers when necessary.
+*
+* Damon V. Caskey
+* 2026-11-29
+* Script LONG storage is always 32-bit. Host long limits must not suppress
+* promotion on LP64 platforms.
 */
 HRESULT ScriptVariant_SetSignedIntegerResult(ScriptVariant *retvar, int64_t value, int force64)
 {
@@ -15,7 +20,7 @@ HRESULT ScriptVariant_SetSignedIntegerResult(ScriptVariant *retvar, int64_t valu
         return E_FAIL;
     }
 
-    if (!force64 && value >= (int64_t)LONG_MIN && value <= (int64_t)LONG_MAX) {
+    if (!force64 && value >= INT32_MIN && value <= INT32_MAX) {
         ScriptVariant_ChangeType(retvar, VT_INTEGER);
         retvar->lVal = (LONG)value;
 
@@ -34,6 +39,10 @@ HRESULT ScriptVariant_SetSignedIntegerResult(ScriptVariant *retvar, int64_t valu
 * Set the result of an UNSIGNED integer math
 * operation. Handles overflow and type
 * promotion to 64-bit integers when necessary.
+*
+* Damon V. Caskey
+* 2026-11-29
+* Narrow only values representable by the signed 32-bit script integer.
 */
 HRESULT ScriptVariant_SetUnsignedIntegerResult(ScriptVariant *retvar, uint64_t value, int force64)
 {
@@ -41,7 +50,7 @@ HRESULT ScriptVariant_SetUnsignedIntegerResult(ScriptVariant *retvar, uint64_t v
         return E_FAIL;
     }
 
-    if (!force64 && value <= (uint64_t)LONG_MAX) {
+    if (!force64 && value <= (uint64_t)INT32_MAX) {
         ScriptVariant_ChangeType(retvar, VT_INTEGER);
         retvar->lVal = (LONG)value;
 

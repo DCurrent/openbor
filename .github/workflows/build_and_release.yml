@@ -57,6 +57,14 @@ jobs:
         ${{ matrix.platform.source_cmd }}
         cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
         ${{ matrix.platform.cmake }}
+    - name: Native script property regression tests
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        bash tests/run_entity_property_script_tests.sh
+        bash tests/run_property_storage_script_tests.sh
+        bash tests/run_spawn_hud_script_tests.sh
+        bash tests/run_script_integer_consumer_tests.sh
     - name: Native GPU regression tests
       if: runner.os == 'Linux'
       env:
