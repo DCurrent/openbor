@@ -75,7 +75,10 @@ PY
 
 for test_mode in desktop android; do
     test_mode_flags=()
-    test_cases=(keyboard joysticks capacity input_keyboard input_controller input_cancellation input_mouse pointer)
+    test_cases=(keyboard joysticks capacity input_keyboard input_controller
+        input_snapshot_collect input_snapshot_apply input_snapshot_owner input_snapshot_nested
+        input_snapshot_later_player
+        input_cancellation input_mouse pointer)
     if [[ $test_mode == android ]]; then
         test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)
         test_cases+=(touch layout)

@@ -77,6 +77,31 @@ typedef enum e_input_state
     INPUT_STATE_RELEASED
 } e_input_state;
 
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Value snapshot of the device collection used by native game bindings.
+ * Keyboard state is shared: several players may bind the same physical key
+ * even though only one player owns its additional keyboard/text callbacks.
+ * Controller slots retain their normalized digital layout, and touch already
+ * supplies logical actions. No platform-owned memory or handles belong here.
+ *
+ * Ordered device events remain in the owning players' queues. Those records
+ * and this snapshot form the source of an input refresh; the snapshot alone
+ * is not a complete recording. Processing config and callback results remain
+ * application state, so an early hook can still change the current route.
+ */
+typedef struct s_input_device_state
+{
+    unsigned char keyboard[PLAYER_INPUT_KEY_COUNT];
+    uint64_t controllers[PLAYER_INPUT_CONTROLLER_COUNT];
+    uint64_t touch;
+    uint64_t ticks;
+    int focused;
+    int focus_regained;
+    int controllers_enabled;
+} s_input_device_state;
+
 /* Values are copied into the queue, including UTF-8 text. No SDL-owned
  * strings or device handles survive collection. Code is a physical key,
  * mouse button (1-5), or normalized controller bitmap position (0-63).
@@ -165,6 +190,11 @@ int player_input_enqueue(s_player_input *input,
     const s_player_input_event *event);
 void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,
     player_input_callback early, player_input_callback normal, void *context);
+/* An exclusive queue cutoff captured before any player's callbacks run keeps
+ * input collected by a nested loading poll out of this application batch. */
+void player_input_dispatch_until(s_player_input *input, uint64_t boundary,
+    uint64_t time, uint64_t ticks, player_input_callback early,
+    player_input_callback normal, void *context);
 int player_input_keyboard_allowed(const s_player_input *input, int code);
 uint64_t player_input_controller_allowed(const s_player_input *input, int slot);
 int player_input_event_is_current(const s_player_input *input,

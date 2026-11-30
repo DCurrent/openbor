@@ -503,10 +503,17 @@ static void dispatch_holds(s_player_input *input, s_player_input_button *buttons
     }
 }
 
-void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,
-    player_input_callback early, player_input_callback normal, void *context)
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * The backend captures every player's exclusive queue boundary before running
+ * the first hook. New input from a nested loading poll must wait for the next
+ * batch, including when its recipient is a player not yet visited this time.
+ */
+void player_input_dispatch_until(s_player_input *input, uint64_t boundary,
+    uint64_t time, uint64_t ticks, player_input_callback early,
+    player_input_callback normal, void *context)
 {
-    uint64_t boundary;
     int slot;
     if(!input || !input->initialized || input->dispatching) return;
     input->dispatching = 1;
@@ -520,7 +527,6 @@ void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,
 
     /* A callback may reset/filter the remaining queue or append new input.
      * Its new events belong to the next delivery boundary. */
-    boundary = input->next_queued_sequence;
     while(input->event_count
         && input->events[input->event_head].queued_sequence < boundary)
     {
@@ -544,6 +550,14 @@ void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,
     }
     input->current_event = NULL;
     input->dispatching = 0;
+}
+
+void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,
+    player_input_callback early, player_input_callback normal, void *context)
+{
+    if(!input) return;
+    player_input_dispatch_until(input, input->next_queued_sequence, time, ticks,
+        early, normal, context);
 }
 
 int player_input_keyboard_allowed(const s_player_input *input, int code)

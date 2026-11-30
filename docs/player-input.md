@@ -4,11 +4,48 @@ This initial implementation adds a player-owned device input interface alongside
 the existing mapped game controls. Existing modules keep their keyboard and
 controller bindings. The new keyboard/text and mouse event routes are opt-in.
 
-## Dispatch order
+## Device collection and application
 
 Device collection copies events into an ordered player queue. Script execution
 happens at the engine input refresh boundary, before mapped game controls are
 composed. Loading-time polls append events without executing these scripts.
+
+Physical collection and input application have separate engine entry points.
+`control_collect_input()` polls the platform, queues normalized events for
+their original player recipients, and copies held device state into an
+`s_input_device_state`. `control_apply_input()` dispatches those queued events
+and composes native controls using the supplied snapshot. The normal live
+input path calls both in order.
+
+The snapshot contains shared keyboard state, normalized controller masks,
+logical touch actions, focus state, controller enablement, and one timestamp
+for hold delivery. Native mapping and ownership changes use the same frozen
+keyboard state, including changes requested from an input hook. Several
+players can continue using shared keyboard bindings while only the keyboard
+owner receives raw keyboard and text callbacks.
+
+Changing physical device state while hooks execute cannot change the native
+snapshot already being applied. The next collection supplies the new held
+values. Processing config and bindings are still evaluated after the hooks,
+so creators retain control over admission of the current input. Loading-time
+polls apply native controls without running these hooks, and preserve focus
+recovery cancellation until safe event dispatch resumes.
+
+If a hook triggers a loading-time poll, that poll stages its new events without
+applying another native refresh inside the current one. Every player's queue
+cutoff is captured before the first hook, so those newer events wait until the
+next refresh even when their recipient has not yet run this time.
+
+This is a source boundary for virtual input. Ordered events are still staged
+separately in each player's queue, so the held-device snapshot alone is not a
+complete replay frame. The legacy recorder format is unchanged. Host effects
+such as fullscreen, cursor, and relative-mouse requests still need a separate
+policy before rollback resimulation can safely repeat arbitrary input hooks.
+Engine callers must pair collection and application in order; collecting two
+snapshots into shared event queues does not create two independently replayable
+batches.
+
+## Hook order
 
 1. Update the event's physical input state.
 2. Run the optional `data/scripts/inputearly.c` hook.

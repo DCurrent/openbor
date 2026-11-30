@@ -27,6 +27,9 @@ typedef char input_key_contract[(PLAYER_INPUT_KEY_COUNT == SDL_NUM_SCANCODES &&
     (int)INPUT_KEY_LSHIFT == (int)SDL_SCANCODE_LSHIFT &&
     (int)INPUT_KEY_RGUI == (int)SDL_SCANCODE_RGUI &&
     (int)INPUT_KEY_MODE == (int)SDL_SCANCODE_MODE) ? 1 : -1];
+typedef char input_device_layout_contract[
+    (PLAYER_INPUT_CONTROLLER_COUNT == JOY_LIST_TOTAL &&
+     PLAYER_INPUT_CONTROLLER_BUTTON_COUNT == JOY_MAX_INPUTS) ? 1 : -1];
 
 #ifdef ANDROID
 #include "jniutils.h"
@@ -54,6 +57,13 @@ static void *input_callback_context;
 static int input_keyboard_player, input_mouse_player;
 static int input_window_focused = 1;
 static int input_focus_regained;
+/* Device observation and application have separate ownership. Loading polls
+ * may collect another snapshot while a previous focus reset awaits dispatch.
+ * Ownership changes use the active snapshot, including inside creator hooks,
+ * rather than asking the platform for a newer keyboard state. */
+static int input_pending_focus_regained;
+static s_input_device_state input_last_devices;
+static const s_input_device_state *input_active_devices;
 static unsigned char input_shortcut_keys[PLAYER_INPUT_KEY_COUNT];
 static uint64_t input_controller_physical[JOY_LIST_TOTAL];
 static unsigned char input_consumed_keys[MAX_PLAYERS][PLAYER_INPUT_KEY_COUNT];
@@ -67,6 +77,12 @@ typedef struct s_input_native_sources
     int controller_codes[JOY_MAX_INPUTS];
 } s_input_native_sources;
 static s_input_native_sources input_native_sources[MAX_PLAYERS];
+
+typedef struct s_input_dispatch_target
+{
+    s_player_input *input;
+    uint64_t boundary;
+} s_input_dispatch_target;
 
 extern SDL_Window *window;
 extern s_videomodes stored_videomodes;
@@ -118,11 +134,12 @@ int control_input_get_owner(int device)
 
 static void input_block_held_keyboard(s_player_input *input)
 {
-    const Uint8 *keys = SDL_GetKeyState(NULL);
+    const s_input_device_state *devices = input_active_devices ?
+        input_active_devices : &input_last_devices;
     int code;
     if(!input) return;
     for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
-        if(keys[code]) input->keys[code].game_blocked = 1;
+        if(devices->keyboard[code]) input->keys[code].game_blocked = 1;
 }
 
 int control_input_set_owner(int device, int player_index)
@@ -347,6 +364,9 @@ static void input_dispatch_early(s_player_input *input,
                                 s_player_input_event *event, void *context)
 {
     (void)context;
+    if(event->type == INPUT_EVENT_KEY_RELEASE &&
+       event->code >= 0 && event->code < PLAYER_INPUT_KEY_COUNT)
+        input_shortcut_keys[event->code] = 0;
     if(input_early_callback) input_early_callback(input, event, input_callback_context);
     if(!event->handled && event->device == INPUT_DEVICE_KEYBOARD &&
        player_input_keyboard_allowed(input, event->code) && input_native_shortcut(event))
@@ -417,7 +437,6 @@ static void input_collect_sdl_event(const SDL_Event *source)
             event.type = source->type == SDL_KEYUP ? INPUT_EVENT_KEY_RELEASE :
                 source->key.repeat ? INPUT_EVENT_KEY_REPEAT : INPUT_EVENT_KEY_PRESS;
             if(event.code < 0 || event.code >= PLAYER_INPUT_KEY_COUNT) return;
-            if(source->type == SDL_KEYUP) input_shortcut_keys[event.code] = 0;
             if(input_keyboard_player >= 0) owner = input_players[input_keyboard_player];
             if(!owner) input_native_shortcut(&event);
             break;
@@ -570,7 +589,7 @@ Here is where we aquiring all joystick events
 and map them to BOR's layout.  Currently support
 up to 4 controllers.
 */
-void getPads(Uint8* keystate, Uint8* keystate_def)
+static void getPads(void)
 {
 	int i, j, x, axis;
 	SDL_Event ev;
@@ -617,7 +636,7 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 						break;
 					}
 				}
-				control_update_android_touch(&touch_info, MAX_POINTERS, keystate, keystate_def);
+				control_update_android_touch(&touch_info, MAX_POINTERS, NULL, NULL);
 			}
 				break;
 			case SDL_FINGERUP:
@@ -631,7 +650,7 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 						break;
 					}
 				}
-				control_update_android_touch(&touch_info, MAX_POINTERS, keystate, keystate_def);
+				control_update_android_touch(&touch_info, MAX_POINTERS, NULL, NULL);
 			}
 				break;
 			case SDL_FINGERMOTION:
@@ -647,7 +666,7 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 						break;
 					}
 				}
-				control_update_android_touch(&touch_info, MAX_POINTERS, keystate, keystate_def);
+				control_update_android_touch(&touch_info, MAX_POINTERS, NULL, NULL);
 			}
 				break;
 #endif
@@ -1352,7 +1371,8 @@ int control_scankey()
  */
 static void input_finish_native(int player_index, s_playercontrols *controls,
     s_player_input *input, const s_input_native_sources *next, uint64_t combined,
-    const uint64_t controller_allowed[JOY_LIST_TOTAL])
+    const uint64_t controller_allowed[JOY_LIST_TOTAL],
+    const s_input_device_state *devices)
 {
     s_input_native_sources *previous = &input_native_sources[player_index];
     uint64_t valid_releases = 0, old = previous->keyboard | previous->touch;
@@ -1369,7 +1389,7 @@ static void input_finish_native(int player_index, s_playercontrols *controls,
         uint64_t flag = UINT64_C(1) << action;
         int code = previous->keyboard_codes[action];
         if((previous->keyboard & flag) && !(next->keyboard & flag) &&
-           input_window_focused && !(cancelled_sources & INPUT_NATIVE_SOURCE_KEYBOARD) &&
+           devices->focused && !(cancelled_sources & INPUT_NATIVE_SOURCE_KEYBOARD) &&
            code >= 0 && code < PLAYER_INPUT_KEY_COUNT &&
            !input_consumed_keys[player_index][code] && !input_shortcut_keys[code] &&
            (!input || player_input_keyboard_allowed(input, code)))
@@ -1378,13 +1398,13 @@ static void input_finish_native(int player_index, s_playercontrols *controls,
         {
             code = previous->controller_codes[action] % JOY_MAX_INPUTS;
             if((previous->controllers[slot] & flag) && !(next->controllers[slot] & flag) &&
-               input_window_focused && usejoy &&
+               devices->focused && devices->controllers_enabled &&
                !(cancelled_sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot)) &&
                !(input_consumed_controllers[player_index][slot] & (UINT64_C(1) << code)) &&
                (controller_allowed[slot] & (UINT64_C(1) << code)))
                 valid_releases |= flag;
         }
-        if((previous->touch & flag) && !(next->touch & flag) && input_window_focused &&
+        if((previous->touch & flag) && !(next->touch & flag) && devices->focused &&
            !(cancelled_sources & INPUT_NATIVE_SOURCE_TOUCH) &&
            (!input || (input->processing & INPUT_PROCESS_GAME)))
             valid_releases |= flag;
@@ -1399,33 +1419,112 @@ static void input_finish_native(int player_index, s_playercontrols *controls,
     if(input) input->native_cancel_sources = 0;
 }
 
-static void control_update_common(s_playercontrols ** playercontrols, int numplayers,
-                                  int dispatch, uint64_t time)
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Freeze platform state after pumping all pending events and before creator
+ * code can run. SDL's keyboard pointer aliases mutable platform storage; even
+ * a callback which causes another poll must not change the native device state
+ * being applied. Normalized pointer/text/controller events keep their existing
+ * copied player queues and collection-time routing.
+ */
+int control_collect_input(s_playercontrols **playercontrols, int numplayers,
+                          s_input_device_state *devices)
+{
+    const Uint8 *keyboard;
+    int player, slot, count = 0;
+    if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS || !devices)
+        return 0;
+
+    for(player = 0; player < numplayers; ++player)
+        input_bindings[player] = playercontrols[player];
+
+    getPads();
+    memset(devices, 0, sizeof(*devices));
+    keyboard = SDL_GetKeyboardState(&count);
+    if(keyboard && count > 0)
+    {
+        if(count > PLAYER_INPUT_KEY_COUNT) count = PLAYER_INPUT_KEY_COUNT;
+        memcpy(devices->keyboard, keyboard, (size_t)count);
+    }
+    for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
+        devices->controllers[slot] = joysticks[slot].Data;
+#ifdef ANDROID
+    for(slot = 0; slot < MAXTOUCHB && slot < JOY_MAX_INPUTS; ++slot)
+        if(touchstates[slot]) devices->touch |= UINT64_C(1) << slot;
+#endif
+    devices->ticks = SDL_GetTicks();
+    devices->focused = input_window_focused;
+    devices->focus_regained = input_focus_regained;
+    devices->controllers_enabled = usejoy;
+
+    /* Transfer this observation to the snapshot. Native-only loading applies
+     * preserve it separately until queued RESET events can safely dispatch. */
+    input_focus_regained = 0;
+    return 1;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * One application path serves collected or supplied virtual device state.
+ * This function never polls SDL or consults live joystick/touch storage.
+ * Admission config and bindings are intentionally resolved after the hooks,
+ * preserving their ability to change handling of the current event.
+ *
+ * Keep a local value copy through callbacks. Ownership setters then observe
+ * the same keyboard state as native bindings. Nested loading polls may stage
+ * new events, but cannot compose a second native refresh inside this one.
+ */
+static void control_apply_input_common(s_playercontrols **playercontrols,
+    int numplayers, const s_input_device_state *devices, int dispatch,
+    uint64_t time)
 {
 	u64 k;
 	unsigned i;
 	int player;
 	int t;
 	s_playercontrols * pcontrols;
-	Uint8* keystate = (Uint8*)SDL_GetKeyState(NULL); // Here retrieve keyboard state
-	Uint8* keystate_def = (Uint8*)SDL_GetKeyState(NULL); // Here retrieve keyboard state for default
-	if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS) return;
-
-    for(player = 0; player < numplayers; ++player)
+    s_input_device_state current;
+    s_input_dispatch_target targets[MAX_PLAYERS];
+    if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS || !devices)
+        return;
+    if(input_active_devices)
     {
-        input_bindings[player] = playercontrols[player];
+        /* Loading from a callback still pumps host events. Defer applying
+         * those newer values so an intervening release cannot turn the outer
+         * snapshot's held action into another press, or consume cancellation.
+         * Its queued records and focus observation belong to the next batch. */
+        input_pending_focus_regained |= devices->focus_regained;
+        return;
     }
-
-	getPads(keystate,keystate_def);
+    current = *devices;
+    input_pending_focus_regained |= current.focus_regained;
+    current.focus_regained = input_pending_focus_regained;
+    /* Retire only the focus observation entering this safe dispatch. Hooks
+     * may trigger a loading poll which queues a newer RESET; that observation
+     * must remain pending for the next boundary instead of being cleared when
+     * this older application returns. Native-only polls keep the latch. */
+    if(dispatch) input_pending_focus_regained = 0;
+    input_active_devices = &current;
 
     if(dispatch)
+    {
         for(player = 0; player < MAX_PLAYERS; ++player)
-            if(input_players[player])
-                player_input_dispatch(input_players[player], time, SDL_GetTicks(),
+        {
+            targets[player].input = input_players[player];
+            targets[player].boundary = input_players[player] ?
+                input_players[player]->next_queued_sequence : 0;
+        }
+        for(player = 0; player < MAX_PLAYERS; ++player)
+            if(targets[player].input && input_players[player] == targets[player].input)
+                player_input_dispatch_until(targets[player].input,
+                    targets[player].boundary, time, current.ticks,
                     input_dispatch_early, input_dispatch_normal, NULL);
+    }
 
     for(i = 0; i < PLAYER_INPUT_KEY_COUNT; ++i)
-        if(!keystate[i]) input_shortcut_keys[i] = 0;
+        if(!current.keyboard[i]) input_shortcut_keys[i] = 0;
 
     /* Native keyboard bindings may belong to several players even though
      * one player owns the additional raw keyboard/text stream. Keep their
@@ -1439,28 +1538,24 @@ static void control_update_common(s_playercontrols ** playercontrols, int numpla
         changed = input_previous_processing[player] ^ input->processing;
         for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
         {
-            if(!keystate[code])
+            if(!current.keyboard[code])
             {
                 if(player != input_keyboard_player)
                     input->keys[code].blocked = input->keys[code].game_blocked = 0;
             }
             else if((player != input_keyboard_player &&
                     (changed & (INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS))) ||
-                    (input_focus_regained && (!dispatch || !input->keys[code].raw_pressed)))
+                    (current.focus_regained && (!dispatch || !input->keys[code].raw_pressed)))
                 input->keys[code].game_blocked = 1;
         }
-        if(input_focus_regained)
+        if(current.focus_regained)
             for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
                 for(code = 0; code < JOY_MAX_INPUTS; ++code)
-                    if((joysticks[slot].Data & (UINT64_C(1) << code)) &&
+                    if((current.controllers[slot] & (UINT64_C(1) << code)) &&
                        (!dispatch || !input->controllers[slot][code].raw_pressed))
                         input->controllers[slot][code].game_blocked = 1;
         input_previous_processing[player] = input->processing;
     }
-    /* Loading polls cannot retire the focus boundary: a queued RESET will
-     * clear those temporary latches when safe dispatch resumes. */
-    if(dispatch) input_focus_regained = 0;
-
 	for(player = 0; player < numplayers; player++){
 
         s_player_input *input = input_players[player];
@@ -1480,9 +1575,9 @@ static void control_update_common(s_playercontrols ** playercontrols, int numpla
 		for(i = 0; i < JOY_MAX_INPUTS; i++)
 		{
 			t = pcontrols->settings[i];
-            if(input_window_focused && t >= SDLK_FIRST && t < SDLK_LAST &&
+            if(current.focused && t >= SDLK_FIRST && t < SDLK_LAST &&
                !input_shortcut_keys[t] && (!input || player_input_keyboard_allowed(input, t))){
-                if(keystate[t])
+                if(current.keyboard[t])
                 {
                     k |= (UINT64_C(1)<<i);
                     sources.keyboard_codes[i] = t;
@@ -1497,9 +1592,9 @@ static void control_update_common(s_playercontrols ** playercontrols, int numpla
             for(i = 0; i < JOY_MAX_INPUTS; i++)
             {
                 t = default_control.settings[i];
-                if(input_window_focused && t >= SDLK_FIRST && t < SDLK_LAST &&
+                if(current.focused && t >= SDLK_FIRST && t < SDLK_LAST &&
                    !input_shortcut_keys[t] && (!input || player_input_keyboard_allowed(input, t))){
-                    if(keystate_def[t])
+                    if(current.keyboard[t])
                     {
                         k |= (UINT64_C(1)<<i);
                         sources.keyboard_codes[i] = t;
@@ -1509,7 +1604,7 @@ static void control_update_common(s_playercontrols ** playercontrols, int numpla
         }
         sources.keyboard = k;
 
-		if(usejoy && input_window_focused)
+		if(current.controllers_enabled && current.focused)
 		{
 			for(i = 0; i < JOY_MAX_INPUTS; i++)
 			{
@@ -1520,7 +1615,7 @@ static void control_update_common(s_playercontrols ** playercontrols, int numpla
 					int shiftby = (t-JOY_LIST_FIRST-1) % JOY_MAX_INPUTS;
 					if(portnum >= 0 && portnum <= JOY_LIST_TOTAL-1)
 					{
-                            if(((joysticks[portnum].Data & controller_allowed[portnum]) >> shiftby) & 1)
+                            if(((current.controllers[portnum] & controller_allowed[portnum]) >> shiftby) & 1)
                             {
                                 k |= (UINT64_C(1)<<i);
                                 sources.controllers[portnum] |= UINT64_C(1) << i;
@@ -1531,37 +1626,45 @@ static void control_update_common(s_playercontrols ** playercontrols, int numpla
 			}
 		}
 
-#ifdef ANDROID
-		/* Touch actions belong to player 1 and also work with menu defaults. */
-		if(player == 0 && input_window_focused &&
+        /* Collection translates Android touch into logical actions. Applying
+         * that value is platform independent, including for virtual sources. */
+		if(player == 0 && current.focused &&
            (!input || (input->processing & INPUT_PROCESS_GAME)))
 		{
-			for(i = 0; i < MAXTOUCHB && i < JOY_MAX_INPUTS; ++i)
-				if(touchstates[i])
-                {
-                    k |= UINT64_C(1) << i;
-                    sources.touch |= UINT64_C(1) << i;
-                }
+			k |= current.touch;
+            sources.touch = current.touch;
 		}
-#endif
-        input_finish_native(player, pcontrols, input, &sources, k, controller_allowed);
+        input_finish_native(player, pcontrols, input, &sources, k, controller_allowed,
+                            &current);
 		pcontrols->kb_break = 0;
 		pcontrols->newkeyflags = k & (~pcontrols->keyflags);
 		pcontrols->keyflags = k;
 
 		//if (player <= 0) debug_printf("hats: %d, axes: %d, data: %d",joysticks[0].Hats,joysticks[0].Axes,joysticks[0].Data);
 	}
+    input_last_devices = current;
+    input_active_devices = NULL;
+}
+
+void control_apply_input(s_playercontrols **playercontrols, int numplayers,
+                         const s_input_device_state *devices, uint64_t time)
+{
+    control_apply_input_common(playercontrols, numplayers, devices, 1, time);
 }
 
 void control_update(s_playercontrols **playercontrols, int numplayers)
 {
-    control_update_common(playercontrols, numplayers, 0, 0);
+    s_input_device_state devices;
+    if(control_collect_input(playercontrols, numplayers, &devices))
+        control_apply_input_common(playercontrols, numplayers, &devices, 0, 0);
 }
 
 void control_update_input(s_playercontrols **playercontrols, int numplayers,
                          uint64_t time)
 {
-    control_update_common(playercontrols, numplayers, 1, time);
+    s_input_device_state devices;
+    if(control_collect_input(playercontrols, numplayers, &devices))
+        control_apply_input(playercontrols, numplayers, &devices, time);
 }
 
 void control_rumble(int port, int ratio, int msec)

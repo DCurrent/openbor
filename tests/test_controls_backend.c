@@ -14,14 +14,37 @@
 #include "openbor.h"
 
 static Uint8 keyboard[SDL_NUM_SCANCODES];
+static unsigned keyboard_reads, event_polls, joystick_polls, tick_reads;
 static const Uint8 *fixture_keyboard(int *count)
 {
+    ++keyboard_reads;
     if(count) *count = SDL_NUM_SCANCODES;
     return keyboard;
 }
+static int fixture_poll_event(SDL_Event *event)
+{
+    ++event_polls;
+    return SDL_PollEvent(event);
+}
+static void fixture_joystick_update(void)
+{
+    ++joystick_polls;
+    SDL_JoystickUpdate();
+}
+static Uint32 fixture_ticks(void)
+{
+    ++tick_reads;
+    return SDL_GetTicks();
+}
 #define SDL_GetKeyboardState fixture_keyboard
+#define SDL_PollEvent fixture_poll_event
+#define SDL_JoystickUpdate fixture_joystick_update
+#define SDL_GetTicks fixture_ticks
 #include "../engine/sdl/control.c"
 #undef SDL_GetKeyboardState
+#undef SDL_PollEvent
+#undef SDL_JoystickUpdate
+#undef SDL_GetTicks
 #undef main
 
 int default_keys[MAX_BTN_NUM];
@@ -93,6 +116,7 @@ static void key_event(Uint32 type, SDL_Scancode key)
 static s_player_input player_inputs[MAX_PLAYERS];
 static s_player_input_event normal_events[256];
 static unsigned early_count, normal_count, toggle_count;
+static unsigned normal_per_player[MAX_PLAYERS];
 static int input_test_mode, normal_player;
 
 static void early_input(s_player_input *input, s_player_input_event *event, void *context)
@@ -118,6 +142,39 @@ static void early_input(s_player_input *input, s_player_input_event *event, void
         input_test_mode = 0;
         key_event(SDL_KEYDOWN, SDL_SCANCODE_Y);
     }
+    if(input_test_mode == 7 && event->type == INPUT_EVENT_KEY_PRESS && event->code == SDL_SCANCODE_A)
+    {
+        /* Damon V. Caskey - 2026-11-30
+         * Ownership changes during dispatch must block the accepted snapshot's
+         * held keys, even if the physical keyboard changes inside this hook. */
+        input_test_mode = 0;
+        keyboard[SDL_SCANCODE_A] = 0;
+        keyboard[SDL_SCANCODE_B] = 1;
+        CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    }
+    if(input_test_mode == 8 && event->type == INPUT_EVENT_KEY_HOLD && event->code == SDL_SCANCODE_A)
+    {
+        input_test_mode = 0;
+        key_event(SDL_KEYUP, SDL_SCANCODE_A);
+        fixture_update();
+    }
+    if(input_test_mode == 9 && event->type == INPUT_EVENT_KEY_PRESS && event->code == SDL_SCANCODE_X)
+    {
+        SDL_Event focus = {0};
+        input_test_mode = 0;
+        focus.type = SDL_WINDOWEVENT;
+        focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+        CHECK(SDL_PushEvent(&focus) == 1);
+        focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+        CHECK(SDL_PushEvent(&focus) == 1);
+        fixture_update();
+    }
+    if(input_test_mode == 10 && input->player_index == 0 && event->type == INPUT_EVENT_CONTROLLER_PRESS)
+    {
+        input_test_mode = 0;
+        key_event(SDL_KEYDOWN, SDL_SCANCODE_Y);
+        fixture_update();
+    }
 }
 
 static void normal_input(s_player_input *input, s_player_input_event *event, void *context)
@@ -126,6 +183,7 @@ static void normal_input(s_player_input *input, s_player_input_event *event, voi
     CHECK(normal_count < sizeof(normal_events) / sizeof(normal_events[0]));
     normal_events[normal_count++] = *event;
     normal_player = input->player_index;
+    ++normal_per_player[input->player_index];
 }
 
 static void input_setup(void)
@@ -239,15 +297,19 @@ static void input_keyboard_contract(void)
     key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
     input_update();
 
-    /* Dispatch follows SDL polling. An event injected by the creator hook
-     * remains in SDL until the next input boundary. */
+    /* Damon V. Caskey - 2026-11-30
+     * Dispatch follows collection. Both the event and its native binding
+     * remain deferred when a creator injects a key during the callback. */
+    control_setkey(&controls[0], FLAG_ATTACK2, SDL_SCANCODE_Y);
     input_test_mode = 3;
     key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
     input_update();
     CHECK(SDL_HasEvent(SDL_KEYDOWN));
     CHECK(!input->keys[SDL_SCANCODE_Y].raw);
+    CHECK(!(controls[0].keyflags & FLAG_ATTACK2));
     input_update();
     CHECK(input->keys[SDL_SCANCODE_Y].raw);
+    CHECK(controls[0].keyflags & FLAG_ATTACK2);
 
     memset(&event, 0, sizeof(event));
     event.type = SDL_WINDOWEVENT;
@@ -358,6 +420,257 @@ static void input_controller_contract(void)
     input_update();
     CHECK(normal_events[before].type == INPUT_EVENT_CONTROLLER_PRESS && normal_events[before].code == 2);
     CHECK(normal_events[before + 1].type == INPUT_EVENT_CONTROLLER_RELEASE && normal_events[before + 1].code == 2);
+    input_cleanup();
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Applying accepted values must not read host input again. Count the platform
+ * entry points so native mapping and callback-driven config changes both use
+ * the supplied snapshot and timestamp.
+ */
+static void apply_devices(const s_input_device_state *devices, uint64_t time)
+{
+    unsigned reads = keyboard_reads, polls = event_polls;
+    unsigned joys = joystick_polls, ticks = tick_reads;
+    s_input_device_state before;
+    memcpy(&before, devices, sizeof(before));
+    control_apply_input(pointers, MAX_PLAYERS, devices, time);
+    CHECK(keyboard_reads == reads);
+    CHECK(event_polls == polls && joystick_polls == joys);
+    CHECK(tick_reads == ticks);
+    CHECK(memcmp(devices, &before, sizeof(before)) == 0);
+}
+
+static void input_snapshot_collect_contract(void)
+{
+    s_input_device_state devices;
+    uint64_t expected = FLAG_ATTACK | FLAG_JUMP;
+    input_setup();
+    attach(0, 4, 0);
+    control_init(1);
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    CHECK(player_input_set_processing(&player_inputs[1], INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, JOY_LIST_FIRST + 1);
+    control_setkey(&controls[1], FLAG_ATTACK2, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+#ifdef ANDROID
+    touchstates[SDID_ATTACK5] = 1;
+    expected |= FLAG_ATTACK5;
+#endif
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &devices));
+    CHECK(devices.keyboard[SDL_SCANCODE_A] && !devices.keyboard[SDL_SCANCODE_B]);
+    CHECK(devices.controllers_enabled && devices.controllers[0] == UINT64_C(1));
+    CHECK(devices.focused && !devices.focus_regained);
+    CHECK(devices.touch == (expected & FLAG_ATTACK5));
+    CHECK(early_count == 0 && normal_count == 0);
+    CHECK(controls[0].keyflags == 0 && controls[1].keyflags == 0);
+
+    /* Change every live source after collection. The stored keyboard must
+     * also serve another player's native bindings without duplicating the
+     * owner's raw key callbacks. */
+    keyboard[SDL_SCANCODE_A] = 0;
+    keyboard[SDL_SCANCODE_B] = 1;
+    control_usejoy(0);
+    joysticks[0].Data = UINT64_C(2);
+#ifdef ANDROID
+    touchstates[SDID_ATTACK5] = 0;
+    touchstates[SDID_ATTACK6] = 1;
+#endif
+    apply_devices(&devices, 900);
+    CHECK(controls[0].keyflags == expected && controls[0].newkeyflags == expected);
+    CHECK(controls[1].keyflags == FLAG_ATTACK2);
+    CHECK(normal_per_player[0] == 2 && normal_per_player[1] == 0);
+    CHECK(player_inputs[0].keys[SDL_SCANCODE_A].raw);
+    CHECK(!player_inputs[1].keys[SDL_SCANCODE_A].raw);
+    CHECK(!player_inputs[0].keys[SDL_SCANCODE_B].raw);
+    input_cleanup();
+}
+
+static void input_snapshot_apply_contract(void)
+{
+    s_input_device_state devices = {0};
+    s_player_input_event event = {0};
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_Q);
+    control_setkey(&controls[1], FLAG_SPECIAL, JOY_LIST_FIRST + JOY_MAX_INPUTS + 1);
+    devices.focused = devices.controllers_enabled = 1;
+    devices.keyboard[SDL_SCANCODE_Q] = 1;
+    devices.controllers[1] = UINT64_C(1);
+    devices.touch = FLAG_ATTACK5;
+    devices.ticks = 1000;
+
+    /* Device values do not include ordered events. Stage this transition
+     * explicitly, then use the supplied timestamp for its press and hold.
+     * Unrelated SDL events remain queued throughout application. */
+    event.type = INPUT_EVENT_KEY_PRESS;
+    event.device = INPUT_DEVICE_KEYBOARD;
+    event.code = SDL_SCANCODE_Q;
+    CHECK(player_input_enqueue(&player_inputs[0], &event));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_W);
+    apply_devices(&devices, 91);
+    CHECK(SDL_HasEvent(SDL_KEYDOWN));
+    CHECK(controls[0].keyflags == (FLAG_ATTACK | FLAG_ATTACK5));
+    CHECK(controls[1].keyflags == FLAG_SPECIAL);
+    CHECK(normal_count == 1 && normal_events[0].ticks == 1000 && normal_events[0].time == 91);
+    CHECK(!player_inputs[0].keys[SDL_SCANCODE_W].raw);
+
+    devices.ticks = 1250;
+    apply_devices(&devices, 92);
+    CHECK(normal_count == 2 && normal_events[1].type == INPUT_EVENT_KEY_HOLD);
+    CHECK(normal_events[1].held_ticks == 250 && normal_events[1].ticks == 1250);
+    CHECK(normal_events[1].time == 92 && controls[0].newkeyflags == 0);
+
+    /* Physical release remains release even when host controller use is
+     * disabled. Cancellation follows the accepted snapshot's config. */
+    devices.keyboard[SDL_SCANCODE_Q] = 0;
+    devices.controllers[1] = devices.touch = 0;
+    devices.ticks = 1300;
+    event.type = INPUT_EVENT_KEY_RELEASE;
+    CHECK(player_input_enqueue(&player_inputs[0], &event));
+    apply_devices(&devices, 93);
+    CHECK(controls[0].keyflags == 0 && controls[1].keyflags == 0);
+    CHECK(controls[0].cancelledkeyflags == 0 && controls[1].cancelledkeyflags == 0);
+    CHECK(normal_count == 3 && normal_events[2].held_ticks == 300);
+
+    control_usejoy(1);
+    joysticks[1].Data = UINT64_C(1);
+    devices.controllers[1] = UINT64_C(1);
+    devices.controllers_enabled = 0;
+    devices.keyboard[SDL_SCANCODE_Q] = 1;
+    devices.touch = FLAG_ATTACK5;
+    apply_devices(&devices, 94);
+    CHECK(controls[0].keyflags == (FLAG_ATTACK | FLAG_ATTACK5) && controls[1].keyflags == 0);
+    devices.focused = 0;
+    apply_devices(&devices, 95);
+    CHECK(controls[0].keyflags == 0 && controls[1].keyflags == 0);
+    CHECK(SDL_HasEvent(SDL_KEYDOWN));
+    input_cleanup();
+}
+
+static void input_snapshot_owner_contract(void)
+{
+    s_input_device_state devices;
+    s_player_input_event release = {0};
+    unsigned reads;
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    CHECK(player_input_set_processing(&player_inputs[1], INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_A);
+    input_test_mode = 7;
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &devices));
+    apply_devices(&devices, 501);
+    CHECK(control_input_get_owner(INPUT_DEVICE_KEYBOARD) == 1);
+    CHECK(controls[0].keyflags == 0 && controls[1].keyflags == 0);
+    CHECK(normal_count == 0);
+    CHECK(!player_input_keyboard_allowed(&player_inputs[0], SDL_SCANCODE_A));
+    CHECK(!player_input_keyboard_allowed(&player_inputs[1], SDL_SCANCODE_A));
+    CHECK(player_input_keyboard_allowed(&player_inputs[0], SDL_SCANCODE_B));
+    CHECK(player_input_keyboard_allowed(&player_inputs[1], SDL_SCANCODE_B));
+
+    /* Outside dispatch, ownership follows the last applied observation.
+     * The caller may already have prepared a different future snapshot. */
+    devices.keyboard[SDL_SCANCODE_A] = 0;
+    devices.keyboard[SDL_SCANCODE_B] = 1;
+    reads = keyboard_reads;
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 0));
+    CHECK(keyboard_reads == reads);
+    CHECK(!player_input_keyboard_allowed(&player_inputs[0], SDL_SCANCODE_A));
+    CHECK(player_input_keyboard_allowed(&player_inputs[0], SDL_SCANCODE_B));
+
+    devices.keyboard[SDL_SCANCODE_B] = 0;
+    release.type = INPUT_EVENT_KEY_RELEASE;
+    release.device = INPUT_DEVICE_KEYBOARD;
+    release.code = SDL_SCANCODE_A;
+    CHECK(player_input_enqueue(&player_inputs[0], &release));
+    apply_devices(&devices, 502);
+    CHECK(player_input_keyboard_allowed(&player_inputs[0], SDL_SCANCODE_A));
+    CHECK(player_input_keyboard_allowed(&player_inputs[1], SDL_SCANCODE_A));
+    keyboard[SDL_SCANCODE_B] = 0;
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &devices));
+    apply_devices(&devices, 503);
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[1].keyflags == FLAG_JUMP);
+    CHECK(normal_per_player[0] == 1 && normal_per_player[1] == 0);
+    input_cleanup();
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Loading polls reached from an input callback may collect future input,
+ * but must not replace the action history of the enclosing application.
+ * Focus regained during that poll survives until its queued reset is applied.
+ */
+static void input_snapshot_nested_contract(void)
+{
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+
+    input_test_mode = 8;
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == 0);
+    CHECK(player_inputs[0].event_count == 1);
+    input_update();
+    CHECK(controls[0].keyflags == 0 && controls[0].cancelledkeyflags == 0);
+    CHECK(!player_inputs[0].keys[SDL_SCANCODE_A].raw);
+
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK);
+    input_test_mode = 9;
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
+    input_update();
+    CHECK(player_inputs[0].event_count > 0);
+    input_update();
+    CHECK(controls[0].keyflags == 0);
+    CHECK(!player_input_keyboard_allowed(&player_inputs[0], SDL_SCANCODE_A));
+    input_update();
+    CHECK(controls[0].keyflags == 0);
+    CHECK(!player_input_keyboard_allowed(&player_inputs[0], SDL_SCANCODE_A));
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_X);
+    input_update();
+    CHECK(player_input_keyboard_allowed(&player_inputs[0], SDL_SCANCODE_A));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    input_cleanup();
+}
+
+/* Damon V. Caskey - 2026-11-30
+ * One player's callback cannot deliver freshly collected events to a later
+ * player in the same application, even when that player has not run yet. */
+static void input_snapshot_later_player_contract(void)
+{
+    input_setup();
+    attach(0, 4, 0);
+    control_init(1);
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    CHECK(player_input_set_processing(&player_inputs[1], INPUT_PROCESS_ALL));
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    control_setkey(&controls[0], FLAG_ATTACK, JOY_LIST_FIRST + 1);
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_Y);
+    input_test_mode = 10;
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[1].keyflags == 0);
+    CHECK(normal_per_player[0] == 1 && normal_per_player[1] == 0);
+    CHECK(!player_inputs[1].keys[SDL_SCANCODE_Y].raw);
+    CHECK(player_inputs[1].event_count == 1);
+    input_update();
+    CHECK(controls[1].keyflags == FLAG_JUMP && controls[1].newkeyflags == FLAG_JUMP);
+    CHECK(normal_per_player[1] == 1 && player_inputs[1].keys[SDL_SCANCODE_Y].raw);
     input_cleanup();
 }
 
@@ -876,6 +1189,11 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "capacity") == 0) capacity_contract();
     else if(strcmp(argv[1], "input_keyboard") == 0) input_keyboard_contract();
     else if(strcmp(argv[1], "input_controller") == 0) input_controller_contract();
+    else if(strcmp(argv[1], "input_snapshot_collect") == 0) input_snapshot_collect_contract();
+    else if(strcmp(argv[1], "input_snapshot_apply") == 0) input_snapshot_apply_contract();
+    else if(strcmp(argv[1], "input_snapshot_owner") == 0) input_snapshot_owner_contract();
+    else if(strcmp(argv[1], "input_snapshot_nested") == 0) input_snapshot_nested_contract();
+    else if(strcmp(argv[1], "input_snapshot_later_player") == 0) input_snapshot_later_player_contract();
     else if(strcmp(argv[1], "input_cancellation") == 0) input_cancellation_contract();
     else if(strcmp(argv[1], "input_mouse") == 0) input_mouse_contract();
     else if(strcmp(argv[1], "pointer") == 0) pointer_contract();
