@@ -8052,10 +8052,46 @@ int mapstrings_playerproperty(ScriptVariant **varlist, int paramCount)
     return 1;
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-29
+ * Validate player slots before accessing the shared player array. Preserve
+ * legacy decimal truncation and the player-zero default for nonnumeric
+ * variants, but never turn an out-of-range numeric index into player zero.
+ * Check decimals before conversion so nonfinite or oversized values cannot
+ * reach a C integer cast.
+ */
+static int script_player_index_value(ScriptVariant *argument, int *index)
+{
+    LONG value;
+
+    if(!argument || (argument->vt == VT_DECIMAL &&
+       (!isfinite(argument->dblVal) || argument->dblVal <= -1.0 ||
+        argument->dblVal >= MAX_PLAYERS)))
+    {
+        return 0;
+    }
+
+    if(FAILED(ScriptVariant_IntegerValue(argument, &value)))
+    {
+        if(argument->vt == VT_INTEGER64 || argument->vt == VT_UINTEGER64)
+        {
+            return 0;
+        }
+        value = 0;
+    }
+
+    if(value < 0 || value >= MAX_PLAYERS)
+    {
+        return 0;
+    }
+    *index = (int)value;
+    return 1;
+}
+
 //getplayerproperty(index, propname);
 HRESULT openbor_getplayerproperty(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
-    LONG ltemp;
     int index;
     entity *ent = NULL;
     int prop = -1;
@@ -8071,13 +8107,10 @@ HRESULT openbor_getplayerproperty(ScriptVariant **varlist , ScriptVariant **pret
     ScriptVariant_Clear(*pretvar);
 
     arg = varlist[0];
-    if(FAILED(ScriptVariant_IntegerValue(arg, &ltemp)))
+    if(!script_player_index_value(arg, &index))
     {
-        index = 0;
-    }
-    else
-    {
-        index = (LONG)ltemp;
+        *pretvar = NULL;
+        return E_FAIL;
     }
 
 
@@ -8352,13 +8385,9 @@ HRESULT openbor_changeplayerproperty(ScriptVariant **varlist , ScriptVariant **p
     mapstrings_playerproperty(varlist, paramCount);
     arg = varlist[0];
 
-    if(FAILED(ScriptVariant_IntegerValue(arg, &ltemp)))
+    if(!script_player_index_value(arg, &index))
     {
-        index = 0;
-    }
-    else
-    {
-        index = (LONG)ltemp;
+        return E_FAIL;
     }
 
     ent = player[index].ent;
@@ -12595,13 +12624,10 @@ HRESULT openbor_playerkeys(ScriptVariant **varlist , ScriptVariant **pretvar, in
 
     mapstrings_playerkeys(varlist, paramCount);
 
-    if(FAILED(ScriptVariant_IntegerValue((varlist[0]), &ltemp)))
+    if(!script_player_index_value(varlist[0], &index))
     {
-        index = 0;
-    }
-    else
-    {
-        index = (LONG)ltemp;
+        *pretvar = NULL;
+        return E_FAIL;
     }
 
     if(SUCCEEDED(ScriptVariant_IntegerValue((varlist[1]), &ltemp)))

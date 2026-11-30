@@ -51209,15 +51209,16 @@ u32 getinterval()
 void execute_input_scripts(int player_index)
 {
 	s_player *player_obj = NULL;
-		
-	player_obj = player + player_index;
 
-	if (!player_obj)
+	/* Damon V. Caskey, 2026-11-29: each callback belongs to the player's
+	 * own input state, including held and released inputs. */
+	if (player_index < 0 || player_index >= MAX_PLAYERS)
 	{
 		return;
 	}
+	player_obj = player + player_index;
 	
-	if (player_obj->newkeys || (keyscriptrate && player->keys) || player->releasekeys)
+	if (player_obj->newkeys || (keyscriptrate && player_obj->keys) || player_obj->releasekeys)
 	{
 		// 2019-04-22 Don't exist yet
 		//if (level)

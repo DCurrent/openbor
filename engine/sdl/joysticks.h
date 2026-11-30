@@ -35,9 +35,9 @@ typedef struct{
 	int NumHats;
 	int NumAxes;
 	int NumButtons;
-	u32 Hats;
-	u32 Axes;
-	u32 Buttons;
+	u64 Hats;
+	u64 Axes;
+	u64 Buttons;
 	u64 Data;
 }s_joysticks;
 extern s_joysticks joysticks[JOY_LIST_TOTAL];

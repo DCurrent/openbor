@@ -65,6 +65,12 @@ jobs:
         bash tests/run_property_storage_script_tests.sh
         bash tests/run_spawn_hud_script_tests.sh
         bash tests/run_script_integer_consumer_tests.sh
+    - name: Native controls regression tests
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        bash tests/run_controls_script_tests.sh
+        bash tests/run_controls_backend_tests.sh
     - name: Native GPU regression tests
       if: runner.os == 'Linux'
       env:

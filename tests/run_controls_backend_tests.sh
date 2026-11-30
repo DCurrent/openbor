@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Damon V. Caskey
+# 2026-11-29
+# Test SDL event/device handling and Android action composition without hardware.
+set -euo pipefail
+test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$test_root"
+test_build_dir=${OPENBOR_TEST_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/openbor-controls.XXXXXX")}
+mkdir -p "$test_build_dir/include"
+test_compiler=${CC:-cc}
+test_flags=(-std=gnu99 -O1 -g -Wall -Werror -DPP_TEST -D_DEFAULT_SOURCE -DSDL=1 -DLINUX=1
+    -ffunction-sections -fdata-sections -Iengine -Iengine/sdl -Iengine/source
+    -Iengine/source/gamelib -Iengine/source/gfxlib -Iengine/source/openborscript
+    -Iengine/source/pnglib -Iengine/source/preprocessorlib -Iengine/source/ramlib
+    -Iengine/source/randlib -Iengine/source/scriptlib -Iengine/source/webmlib
+    -Iengine/source/webmlib/halloc -Iengine/source/webmlib/nestegg)
+if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
+    read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
+    test_flags+=("${test_extra_flags[@]}")
+fi
+if [[ -n ${OPENBOR_TEST_SDL_CFLAGS:-} ]]; then
+    read -r -a test_sdl_flags <<< "$OPENBOR_TEST_SDL_CFLAGS"
+    read -r -a test_sdl_libs <<< "$OPENBOR_TEST_SDL_LIBS"
+elif command -v sdl2-config >/dev/null 2>&1; then
+    read -r -a test_sdl_flags <<< "$(sdl2-config --cflags)"
+    read -r -a test_sdl_libs <<< "$(sdl2-config --libs)"
+else
+    read -r -a test_sdl_flags <<< "$(pkg-config --cflags sdl2)"
+    read -r -a test_sdl_libs <<< "$(pkg-config --libs sdl2)"
+fi
+test_link_flags=(-Wl,--gc-sections -lm)
+if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
+    read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
+    test_link_flags+=("${test_extra_links[@]}")
+fi
+test_flags+=("${test_sdl_flags[@]}" -UNDEBUG)
+if [[ ! -f engine/version.h ]]; then
+    cat > "$test_build_dir/include/version.h" <<'HEADER'
+#define VERSION "control-test"
+#define VERSION_NAME "OpenBOR"
+#define VERSION_MAJOR "4"
+#define VERSION_MINOR "0"
+#define VERSION_BUILD "0"
+#define VERSION_BUILD_INT 0
+#define VERSION_COMMIT "control-test"
+HEADER
+    test_flags+=("-I$test_build_dir/include")
+fi
+for test_mode in desktop android; do
+    test_mode_flags=()
+    test_cases=(keyboard joysticks capacity)
+    if [[ $test_mode == android ]]; then
+        test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)
+        test_cases+=(touch)
+    fi
+    "$test_compiler" "${test_flags[@]}" "${test_mode_flags[@]}" \
+        tests/test_controls_backend.c engine/sdl/joysticks.c "${test_sdl_libs[@]}" \
+        "${test_link_flags[@]}" -o "$test_build_dir/test_controls_$test_mode"
+    for test_case in "${test_cases[@]}"; do
+        test_log="$test_build_dir/${test_mode}_${test_case}.log"
+        if "$test_build_dir/test_controls_$test_mode" "$test_case" > "$test_log" 2>&1; then
+            tail -n 1 "$test_log"
+        else
+            test_status=$?
+            cat "$test_log"
+            exit "$test_status"
+        fi
+    done
+done

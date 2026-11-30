@@ -93,7 +93,7 @@ void control_init(int joy_enable);
 int control_usejoy(int enable);
 int control_getjoyenabled();
 
-void control_setkey(s_playercontrols * pcontrols, unsigned int flag, int key);
+void control_setkey(s_playercontrols * pcontrols, u64 flag, int key);
 int control_scankey();
 
 void set_default_joystick_keynames(int i);

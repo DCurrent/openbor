@@ -29,6 +29,24 @@ static int numjoy;						        // Number of Joy(s) found
 static int lastkey;						        // Last keyboard key Pressed
 static int lastjoy;                             // Last joystick button/axis/hat input
 
+/* Damon V. Caskey - 2026-11-29
+ * SDL device indices change as pads disconnect; instance IDs identify events.
+ * Keep connected pads in their existing OpenBOR slots and reuse only free slots.
+ */
+static int joystick_slot_for_instance(SDL_JoystickID instance)
+{
+    int slot;
+    if(instance < 0) return -1;
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+    {
+        if(joystick[slot] && SDL_JoystickInstanceID(joystick[slot]) == instance)
+            return slot;
+    }
+    return -1;
+}
+
+static int open_joystick_device(int device_index);
+
 int sdl_game_started  = 0;
 
 extern int default_keys[MAX_BTN_NUM];
@@ -38,6 +56,13 @@ extern s_playercontrols default_control;
 extern int nativeWidth;
 extern int nativeHeight;
 static TouchStatus touch_info;
+extern unsigned touchstates[MAXTOUCHB];
+
+static void clear_android_touch(void)
+{
+    memset(&touch_info, 0, sizeof(touch_info));
+    memset(touchstates, 0, sizeof(unsigned) * MAXTOUCHB);
+}
 #endif
 
 /*
@@ -67,7 +92,16 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 					keystate[SDL_SCANCODE_RETURN] = 0;
 				}
 				if(lastkey != SDL_SCANCODE_F10) break;
+				borShutdown(0, DEFAULT_SHUTDOWN_MESSAGE);
+				break;
 #ifdef ANDROID
+			case SDL_APP_WILLENTERBACKGROUND:
+				clear_android_touch();
+				break;
+			case SDL_WINDOWEVENT:
+				if(ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+					clear_android_touch();
+				break;
 			case SDL_FINGERDOWN:
 			{
 				for(i=0; i<MAX_POINTERS; i++)
@@ -96,7 +130,8 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 			{
 				for(i=0; i<MAX_POINTERS; i++)
 				{
-					if(touch_info.pid[i] == ev.tfinger.fingerId)
+					if(touch_info.pstatus[i] == TOUCH_STATUS_DOWN
+					   && touch_info.pid[i] == ev.tfinger.fingerId)
 					{
 						touch_info.pstatus[i] = TOUCH_STATUS_UP;
 						break;
@@ -109,7 +144,8 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 			{
 				for(i=0; i<MAX_POINTERS; i++)
 				{
-					if(touch_info.pid[i] == ev.tfinger.fingerId)
+					if(touch_info.pstatus[i] == TOUCH_STATUS_DOWN
+					   && touch_info.pid[i] == ev.tfinger.fingerId)
 					{
 						touch_info.px[i] = ev.tfinger.x*nativeWidth;
 						touch_info.py[i] = ev.tfinger.y*nativeHeight;
@@ -128,7 +164,7 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 			case SDL_JOYBUTTONUP:
 				for(i=0; i<JOY_LIST_TOTAL; i++)
 				{
-					if(ev.jbutton.which == i)
+					if(joystick[i] && SDL_JoystickInstanceID(joystick[i]) == ev.jbutton.which)
 					{
 						if(joysticks[i].Type == JOY_TYPE_GAMEPARK)
 						{
@@ -152,7 +188,8 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 			case SDL_JOYBUTTONDOWN:
 				for(i=0; i<JOY_LIST_TOTAL; i++)
 				{
-					if (SDL_JoystickInstanceID(joystick[i]) == ev.jbutton.which)
+					if (joystick[i] && SDL_JoystickInstanceID(joystick[i]) == ev.jbutton.which
+					    && ev.jbutton.button < joysticks[i].NumButtons)
 					{
 						//printf("Button down: controller %i, button %i\n", i, ev.jbutton.button);
 						lastjoy = 1 + i * JOY_MAX_INPUTS + ev.jbutton.button;
@@ -168,7 +205,8 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 			case SDL_JOYHATMOTION:
 				for(i=0; i<JOY_LIST_TOTAL; i++)
 				{
-					if (SDL_JoystickInstanceID(joystick[i]) == ev.jhat.which)
+					if (joystick[i] && SDL_JoystickInstanceID(joystick[i]) == ev.jhat.which
+					    && ev.jhat.hat < joysticks[i].NumHats)
 					{
 						int hatfirst = 1 + i * JOY_MAX_INPUTS + joysticks[i].NumButtons + 2*joysticks[i].NumAxes + 4*ev.jhat.hat;
 						x = (joysticks[i].Hats >> (4*ev.jhat.hat)) & 0x0F; // hat's previous state
@@ -180,10 +218,10 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 
 						// add key flag from event (0x01 0x02 0x04 0x08)
 						#ifdef ANDROID
-						if(ev.jhat.value & SDL_HAT_UP)      joysticks[i].Hats |= SDL_HAT_UP         << (ev.jhat.hat*4);
-						if(ev.jhat.value & SDL_HAT_RIGHT)   joysticks[i].Hats |= SDL_HAT_RIGHT      << (ev.jhat.hat*4);
-						if(ev.jhat.value & SDL_HAT_DOWN)    joysticks[i].Hats |= SDL_HAT_DOWN       << (ev.jhat.hat*4);
-						if(ev.jhat.value & SDL_HAT_LEFT)    joysticks[i].Hats |= SDL_HAT_LEFT       << (ev.jhat.hat*4);
+						if(ev.jhat.value & SDL_HAT_UP)      joysticks[i].Hats |= (u64)SDL_HAT_UP         << (ev.jhat.hat*4);
+						if(ev.jhat.value & SDL_HAT_RIGHT)   joysticks[i].Hats |= (u64)SDL_HAT_RIGHT      << (ev.jhat.hat*4);
+						if(ev.jhat.value & SDL_HAT_DOWN)    joysticks[i].Hats |= (u64)SDL_HAT_DOWN       << (ev.jhat.hat*4);
+						if(ev.jhat.value & SDL_HAT_LEFT)    joysticks[i].Hats |= (u64)SDL_HAT_LEFT       << (ev.jhat.hat*4);
 						#endif
 					}
 				}
@@ -192,7 +230,8 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 			case SDL_JOYAXISMOTION:
 				for(i=0; i<JOY_LIST_TOTAL; i++)
 				{
-					if (SDL_JoystickInstanceID(joystick[i]) == ev.jaxis.which)
+					if (joystick[i] && SDL_JoystickInstanceID(joystick[i]) == ev.jaxis.which
+					    && ev.jaxis.axis < joysticks[i].NumAxes)
 					{
 						int axisfirst = 1 + i * JOY_MAX_INPUTS + joysticks[i].NumButtons + 2*ev.jaxis.axis;
 						x = (joysticks[i].Axes >> (2*ev.jaxis.axis)) & 0x03; // previous state of axis
@@ -202,8 +241,8 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 
 						// add key flag from event
 						#ifdef ANDROID
-                        if(ev.jaxis.value < -1*T_AXIS)  { joysticks[i].Axes |= 0x01 << (ev.jaxis.axis*2); }
-                        if(ev.jaxis.value >    T_AXIS)  { joysticks[i].Axes |= 0x02 << (ev.jaxis.axis*2); }
+                        if(ev.jaxis.value < -1*T_AXIS)  { joysticks[i].Axes |= UINT64_C(1) << (ev.jaxis.axis*2); }
+                        if(ev.jaxis.value >    T_AXIS)  { joysticks[i].Axes |= UINT64_C(2) << (ev.jaxis.axis*2); }
                         #endif
 					}
 				}
@@ -211,33 +250,28 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 
             // PLUG AND PLAY
             case SDL_JOYDEVICEADDED:
-                if (ev.jdevice.which < JOY_LIST_TOTAL)
                 {
-                    int i = ev.jdevice.which;
+                    int slot = open_joystick_device(ev.jdevice.which);
                     char buffer[MAX_BUFFER_LEN];
-                    char joy_name[MAX_BUFFER_LEN];
-                    open_joystick(i);
-                    //get_time_string(buffer, MAX_BUFFER_LEN, (time_t)ev.jdevice.timestamp, TIMESTAMP_PATTERN);
+                    if(slot < 0) break;
                     get_now_string(buffer, MAX_BUFFER_LEN, TIMESTAMP_PATTERN);
                     numjoy = SDL_NumJoysticks();
-                    strcpy(joy_name,get_joystick_name(joysticks[i].Name));
-                    printf("Joystick: \"%s\" connected at port: %d at %s\n",joy_name,i,buffer);
+                    printf("Joystick: \"%s\" connected at port: %d at %s\n",
+                           get_joystick_name(joysticks[slot].Name), slot, buffer);
                 }
                 break;
 
             case SDL_JOYDEVICEREMOVED:
-                if (ev.jdevice.which < JOY_LIST_TOTAL)
                 {
-                    int i = ev.jdevice.which;
-                    if(joystick[i])
+                    int slot = joystick_slot_for_instance(ev.jdevice.which);
+                    if(slot >= 0)
                     {
                         char buffer[MAX_BUFFER_LEN];
-                        char joy_name[MAX_BUFFER_LEN];
                         get_now_string(buffer, MAX_BUFFER_LEN, TIMESTAMP_PATTERN);
-                        //close_joystick(i); //Kratus (20-04-21) disable the entire code to maintain joystick IDs
+                        printf("Joystick: \"%s\" disconnected from port: %d at %s\n",
+                               get_joystick_name(joysticks[slot].Name), slot, buffer);
+                        close_joystick(slot);
                         numjoy = SDL_NumJoysticks();
-                        strcpy(joy_name,get_joystick_name(joysticks[i].Name));
-                        printf("Joystick: \"%s\" disconnected from port: %d at %s\n",joy_name,i,buffer);
                     }
                 }
                 break;
@@ -261,15 +295,15 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
 			// check buttons
 			for(j = 0; j < joysticks[i].NumButtons; j++)
             {
-                joysticks[i].Buttons |= SDL_JoystickGetButton(joystick[i], j) << j;
+                joysticks[i].Buttons |= (u64)SDL_JoystickGetButton(joystick[i], j) << j;
             }
 
 			// check axes
 			for(j = 0; j < joysticks[i].NumAxes; j++)
 			{
 				axis = SDL_JoystickGetAxis(joystick[i], j);
-				if(axis < -1*T_AXIS)  { joysticks[i].Axes |= 0x01 << (j*2); }
-				if(axis >    T_AXIS)  { joysticks[i].Axes |= 0x02 << (j*2); }
+				if(axis < -1*T_AXIS)  { joysticks[i].Axes |= UINT64_C(1) << (j*2); }
+				if(axis >    T_AXIS)  { joysticks[i].Axes |= UINT64_C(2) << (j*2); }
 			}
 
 			// check hats
@@ -278,16 +312,18 @@ void getPads(Uint8* keystate, Uint8* keystate_def)
                 //joysticks[i].Hats |= SDL_JoystickGetHat(joystick[i], j) << (j*4);
 
                 Uint8 hat_value = SDL_JoystickGetHat(joystick[i], j);
-                if(hat_value & SDL_HAT_UP)      joysticks[i].Hats |= SDL_HAT_UP     << (j*4);
-                if(hat_value & SDL_HAT_RIGHT)   joysticks[i].Hats |= SDL_HAT_RIGHT  << (j*4);
-                if(hat_value & SDL_HAT_DOWN)    joysticks[i].Hats |= SDL_HAT_DOWN   << (j*4);
-                if(hat_value & SDL_HAT_LEFT)    joysticks[i].Hats |= SDL_HAT_LEFT   << (j*4);
+                if(hat_value & SDL_HAT_UP)      joysticks[i].Hats |= (u64)SDL_HAT_UP     << (j*4);
+                if(hat_value & SDL_HAT_RIGHT)   joysticks[i].Hats |= (u64)SDL_HAT_RIGHT  << (j*4);
+                if(hat_value & SDL_HAT_DOWN)    joysticks[i].Hats |= (u64)SDL_HAT_DOWN   << (j*4);
+                if(hat_value & SDL_HAT_LEFT)    joysticks[i].Hats |= (u64)SDL_HAT_LEFT   << (j*4);
             }
 
 			// combine axis, hat, and button state into a single value
 			joysticks[i].Data = joysticks[i].Buttons;
-			joysticks[i].Data |= joysticks[i].Axes << joysticks[i].NumButtons;
-			joysticks[i].Data |= joysticks[i].Hats << (joysticks[i].NumButtons + 2*joysticks[i].NumAxes);
+			if(joysticks[i].NumAxes)
+				joysticks[i].Data |= joysticks[i].Axes << joysticks[i].NumButtons;
+			if(joysticks[i].NumHats)
+				joysticks[i].Data |= joysticks[i].Hats << (joysticks[i].NumButtons + 2*joysticks[i].NumAxes);
 		}
 	}
 
@@ -306,127 +342,88 @@ static int flag_to_index(u64 flag)
 
 char* get_joystick_name(const char* name)
 {
-    char lname[strlen(name) + 1];
-
-    if (strlen(name) <= 0) return JOY_UNKNOWN_NAME;
-    strcpy(lname,name);
-    for(int i = 0; lname[i]; i++)
-    {
-        lname[i] = tolower(lname[i]);
-    }
-    if ( strstr(lname, "null") == NULL ) return JOY_UNKNOWN_NAME;
-    return ( (char*)name );
+    if(!name || !*name) return JOY_UNKNOWN_NAME;
+    return (char*)name;
 }
 
 /*
-Search for usb joysticks. Set
-types, defaults and keynames.
-*/
+ * Damon V. Caskey
+ * 2026-11-29
+ * Open a device index in a free logical slot. SDL startup events can repeat
+ * a device already opened by a scan, so identify it before acquiring handles.
+ * The packed input bank contains at most 64 bits: buttons, axes, then hats.
+ */
+static int open_joystick_device(int device_index)
+{
+    int slot, j, remaining;
+    const char *name;
+    SDL_Joystick *handle;
+    SDL_JoystickID instance;
+
+    if(device_index < 0 || device_index >= SDL_NumJoysticks()) return -1;
+    name = SDL_JoystickNameForIndex(device_index);
+    if(name && strcmp(name, "Android Accelerometer") == 0) return -1;
+    instance = SDL_JoystickGetDeviceInstanceID(device_index);
+    if(instance < 0 || joystick_slot_for_instance(instance) >= 0) return -1;
+    for(slot = 0; slot < JOY_LIST_TOTAL && joystick[slot]; ++slot) {}
+    if(slot == JOY_LIST_TOTAL) return -1;
+
+    handle = SDL_JoystickOpen(device_index);
+    if(!handle)
+    {
+        printf("\nWarning: Unable to initialize joystick device %d! SDL Error: %s\n",
+               device_index, SDL_GetError());
+        return -1;
+    }
+    joystick[slot] = handle;
+    reset_joystick_map(slot);
+    joysticks[slot].NumButtons = MIN(MAX(SDL_JoystickNumButtons(handle), 0), JOY_MAX_INPUTS);
+    remaining = JOY_MAX_INPUTS - joysticks[slot].NumButtons;
+    joysticks[slot].NumAxes = MIN(MAX(SDL_JoystickNumAxes(handle), 0), remaining / 2);
+    remaining -= 2 * joysticks[slot].NumAxes;
+    joysticks[slot].NumHats = MIN(MAX(SDL_JoystickNumHats(handle), 0), remaining / 4);
+    snprintf(joysticks[slot].Name, sizeof(joysticks[slot].Name), "%s", get_joystick_name(name));
+
+    joystick_haptic[slot] = SDL_HapticOpenFromJoystick(handle);
+    if(joystick_haptic[slot] && SDL_HapticRumbleInit(joystick_haptic[slot]) < 0)
+    {
+        printf("\nWarning: Unable to initialize rumble for joystick: %s in port: %d! SDL Error: %s\n",
+               joysticks[slot].Name, slot, SDL_GetError());
+    }
+    for(j = 1; j <= JOY_MAX_INPUTS; ++j)
+    {
+        snprintf(joysticks[slot].KeyName[j], sizeof(joysticks[slot].KeyName[j]),
+                 "%s", PC_GetJoystickKeyName(slot, j));
+    }
+    return slot;
+}
+
+void open_joystick(int device_index)
+{
+    open_joystick_device(device_index);
+}
+
+/* Scan physical indices without using them as logical player slots. */
 void joystick_scan(int scan)
 {
-	//Kratus (20-04-21) new joystick scan, avoid accelerometer detection as buttons in Android
-	int i;
-	int numjoyNoAcc = 0;
-
-	if(!scan) return;
-
-	numjoy = SDL_NumJoysticks();
-	numjoyNoAcc = numjoy;
-
-	if (scan != 2)
+    int device_index, count = 0;
+    if(!scan) return;
+    numjoy = SDL_NumJoysticks();
+    for(device_index = 0; device_index < numjoy; ++device_index)
     {
-        for(i = 0; i < numjoy; i++)
-        {
-            char real_joy_name[MAX_BUFFER_LEN];
-
-            strcpy(real_joy_name,SDL_JoystickNameForIndex(i));
-            if (strcmp(real_joy_name, "Android Accelerometer") == 0)
-            {
-                --numjoyNoAcc;
-            }
-        }
-        if(numjoyNoAcc <= 0)
-        {
-            printf("No Joystick(s) Found!\n");
-            return;
-        }
-        else
-        {
-            printf("\n%d joystick(s) found!\n", numjoyNoAcc);
-        }
-    }
-
-	if (numjoyNoAcc > JOY_LIST_TOTAL) numjoy = JOY_LIST_TOTAL; // avoid overflow bug
-
-	for(i = 0; i < numjoy; i++)
-	{
-	    int joy_idx = i;
-        char real_joy_name[MAX_BUFFER_LEN];
-
-        strcpy(real_joy_name,SDL_JoystickNameForIndex(i));
-
-        if (strcmp(real_joy_name, "Android Accelerometer") == 0)
-        {
-            continue;
-        }
-
-        open_joystick(joy_idx);
-
+        int slot = open_joystick_device(device_index);
+        if(slot < 0) continue;
+        ++count;
         if(scan != 2)
         {
-            int is_rumble_support = (joystick_haptic[i] != NULL && SDL_HapticRumbleSupported(joystick_haptic[i])) ? 1 : 0;
-            char* rumble_support = (is_rumble_support) ? "yes" : "no";
-
-            // print JOY_MAX_INPUTS (64) spaces for alignment
-            if(numjoy == 1)
-            {
-                printf("%s (%s) - %d axes, %d buttons, %d hat(s), rumble support: %s\n",
-                        get_joystick_name(joysticks[joy_idx].Name), SDL_JoystickName(i), joysticks[joy_idx].NumAxes, joysticks[joy_idx].NumButtons, joysticks[joy_idx].NumHats, rumble_support);
-            }
-            else if(numjoy > 1)
-            {
-                if(joy_idx) printf("\n");
-                printf("%d. %s (%s) - %d axes, %d buttons, %d hat(s), rumble support: %s\n", i + 1,
-                        get_joystick_name(joysticks[joy_idx].Name), SDL_JoystickName(i), joysticks[joy_idx].NumAxes, joysticks[joy_idx].NumButtons, joysticks[joy_idx].NumHats, rumble_support);
-            }
-        }
-	}
-}
-
-/*
-Open a single joystick
-*/
-void open_joystick(int i)
-{
-    int j;
-
-    if ( ( joystick[i] = SDL_JoystickOpen(i) ) == NULL )
-    {
-       printf("\nWarning: Unable to initialize joystick in port: %d! SDL Error: %s\n", i, SDL_GetError());
-       return;
-    }
-    joysticks[i].NumHats = SDL_JoystickNumHats(joystick[i]);
-    joysticks[i].NumAxes = SDL_JoystickNumAxes(joystick[i]);
-    joysticks[i].NumButtons = SDL_JoystickNumButtons(joystick[i]);
-
-    strcpy(joysticks[i].Name, SDL_JoystickName(i));
-
-    joystick_haptic[i] = SDL_HapticOpenFromJoystick(joystick[i]);
-    if (joystick_haptic[i] != NULL)
-    {
-        //Get initialize rumble
-        if( SDL_HapticRumbleInit( joystick_haptic[i] ) < 0 )
-        {
-            printf("\nWarning: Unable to initialize rumble for joystick: %s in port: %d! SDL Error: %s\n", joysticks[i].Name, i, SDL_GetError());
+            int rumble = joystick_haptic[slot] && SDL_HapticRumbleSupported(joystick_haptic[slot]);
+            printf("%d. %s - %d axes, %d buttons, %d hat(s), rumble support: %s\n",
+                   slot + 1, get_joystick_name(joysticks[slot].Name),
+                   joysticks[slot].NumAxes, joysticks[slot].NumButtons,
+                   joysticks[slot].NumHats, rumble ? "yes" : "no");
         }
     }
-
-    for(j = 1; j < JOY_MAX_INPUTS + 1; j++)
-    {
-        strcpy(joysticks[i].KeyName[j], PC_GetJoystickKeyName(i, j));
-    }
-
-    return;
+    if(scan != 2 && !count) printf("No Joystick(s) Found!\n");
 }
 
 void reset_joystick_map(int i)
@@ -451,11 +448,15 @@ destroy all SDL Joystick data.
 void control_exit()
 {
 	int i;
-	for(i = 0; i < numjoy; i++)
+	for(i = 0; i < JOY_LIST_TOTAL; i++)
     {
 		close_joystick(i);
 	}
 	usejoy = 0;
+	numjoy = 0;
+#ifdef ANDROID
+	clear_android_touch();
+#endif
 }
 
 /*
@@ -463,8 +464,9 @@ Reset single joystick
 */
 void close_joystick(int i)
 {
-	if(joystick[i] != NULL) SDL_JoystickClose(joystick[i]);
+	if(i < 0 || i >= JOY_LIST_TOTAL) return;
 	if(joystick_haptic[i] != NULL) SDL_HapticClose(joystick_haptic[i]);
+	if(joystick[i] != NULL) SDL_JoystickClose(joystick[i]);
 	joystick[i] = NULL;
 	joystick_haptic[i] = NULL;
 	reset_joystick_map(i);
@@ -478,6 +480,7 @@ void control_init(int joy_enable)
 {
 	int i;
 
+	control_exit();
 	usejoy = joy_enable;
 
 	//memset(joysticks, 0, sizeof(s_joysticks) * JOY_LIST_TOTAL);
@@ -490,10 +493,7 @@ void control_init(int joy_enable)
 	joystick_scan(usejoy);
 
 #ifdef ANDROID
-	for(i = 0; i < MAX_POINTERS; i++)
-    {
-        touch_info.pstatus[i] = TOUCH_STATUS_UP;
-    }
+	clear_android_touch();
 #endif
 }
 
@@ -556,9 +556,10 @@ int control_getjoyenabled()
 }
 
 
-void control_setkey(s_playercontrols * pcontrols, unsigned int flag, int key)
+void control_setkey(s_playercontrols * pcontrols, u64 flag, int key)
 {
-	if(!pcontrols) return;
+	/* Damon V. Caskey - 2026-11-29: one binding addresses one logical bit. */
+	if(!pcontrols || !flag || (flag & (flag - 1))) return;
 	pcontrols->settings[flag_to_index(flag)] = key;
 	pcontrols->keyflags = pcontrols->newkeyflags = 0;
 }
@@ -579,6 +580,14 @@ void control_update_android_touch(TouchStatus *touch_info, int maxp, Uint8* keys
 	float tx, ty, tr;
 	float r[MAXTOUCHB];
 	float dirx, diry, circlea, circleb, tan;
+
+	/* Touch input is composed as logical actions below, independently of
+	 * saved keyboard/joystick bindings and SDL's read-only keyboard state.
+	 * Damon V. Caskey - 2026-11-29 */
+	(void)keystate;
+	(void)keystate_def;
+	if(!touch_info) return;
+	maxp = MIN(MAX(maxp, 0), MAX_POINTERS);
 
 	memset(touchstates, 0, sizeof(touchstates));
 
@@ -683,38 +692,6 @@ void control_update_android_touch(TouchStatus *touch_info, int maxp, Uint8* keys
 
 	hide_t = timer_gettick() + 5000;
 
-	//map to current user settings
-	extern s_savedata savedata;
-	#define pc(x) savedata.keys[0][x]
-	keystate[pc(SDID_MOVEUP)] = touchstates[SDID_MOVEUP];
-	keystate[pc(SDID_MOVEDOWN)] = touchstates[SDID_MOVEDOWN];
-	keystate[pc(SDID_MOVELEFT)] = touchstates[SDID_MOVELEFT];
-	keystate[pc(SDID_MOVERIGHT)] = touchstates[SDID_MOVERIGHT];
-	keystate[pc(SDID_ATTACK)] = touchstates[SDID_ATTACK];
-	keystate[pc(SDID_ATTACK2)] = touchstates[SDID_ATTACK2];
-	keystate[pc(SDID_ATTACK3)] = touchstates[SDID_ATTACK3];
-	keystate[pc(SDID_ATTACK4)] = touchstates[SDID_ATTACK4];
-	keystate[pc(SDID_JUMP)] = touchstates[SDID_JUMP];
-	keystate[pc(SDID_SPECIAL)] = touchstates[SDID_SPECIAL];
-	keystate[pc(SDID_START)] = touchstates[SDID_START];
-	keystate[pc(SDID_SCREENSHOT)] = touchstates[SDID_SCREENSHOT];
-	#undef pc
-
-	//use default value for touch key mapping
-    keystate_def[default_keys[SDID_MOVEUP]]    = touchstates[SDID_MOVEUP];
-    keystate_def[default_keys[SDID_MOVEDOWN]]  = touchstates[SDID_MOVEDOWN];
-    keystate_def[default_keys[SDID_MOVELEFT]]  = touchstates[SDID_MOVELEFT];
-    keystate_def[default_keys[SDID_MOVERIGHT]] = touchstates[SDID_MOVERIGHT];
-    keystate_def[default_keys[SDID_ATTACK]]    = touchstates[SDID_ATTACK];
-    keystate_def[default_keys[SDID_ATTACK2]]   = touchstates[SDID_ATTACK2];
-    keystate_def[default_keys[SDID_ATTACK3]]   = touchstates[SDID_ATTACK3];
-    keystate_def[default_keys[SDID_ATTACK4]]   = touchstates[SDID_ATTACK4];
-    keystate_def[default_keys[SDID_JUMP]]      = touchstates[SDID_JUMP];
-    keystate_def[default_keys[SDID_SPECIAL]]   = touchstates[SDID_SPECIAL];
-    keystate_def[default_keys[SDID_START]]     = touchstates[SDID_START];
-    keystate_def[default_keys[SDID_SCREENSHOT]] = touchstates[SDID_SCREENSHOT];
-
-    keystate[CONTROL_ESC] = keystate_def[CONTROL_ESC] = touchstates[SDID_ESC];
 
     return;
 }
@@ -868,12 +845,14 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
 	s_playercontrols * pcontrols;
 	Uint8* keystate = (Uint8*)SDL_GetKeyState(NULL); // Here retrieve keyboard state
 	Uint8* keystate_def = (Uint8*)SDL_GetKeyState(NULL); // Here retrieve keyboard state for default
+	if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS) return;
 
 	getPads(keystate,keystate_def);
 
 	for(player = 0; player < numplayers; player++){
 
 		pcontrols = playercontrols[player];
+		if(!pcontrols) continue;
 
 		k = 0;
 
@@ -881,7 +860,7 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
 		{
 			t = pcontrols->settings[i];
 			if(t >= SDLK_FIRST && t < SDLK_LAST){
-                if(keystate[t]) k |= (1<<i);
+                if(keystate[t]) k |= (UINT64_C(1)<<i);
 			}
 		}
 
@@ -893,7 +872,7 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
             {
                 t = default_control.settings[i];
                 if(t >= SDLK_FIRST && t < SDLK_LAST){
-                    if(keystate_def[t]) k |= (1<<i);
+                    if(keystate_def[t]) k |= (UINT64_C(1)<<i);
                 }
             }
         }
@@ -903,17 +882,26 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
 			for(i = 0; i < JOY_MAX_INPUTS; i++)
 			{
 				t = pcontrols->settings[i];
-				if(t >= JOY_LIST_FIRST && t <= JOY_LIST_LAST)
+				if(t > JOY_LIST_FIRST && t <= JOY_LIST_LAST)
 				{
 					int portnum = (t-JOY_LIST_FIRST-1) / JOY_MAX_INPUTS;
 					int shiftby = (t-JOY_LIST_FIRST-1) % JOY_MAX_INPUTS;
 					if(portnum >= 0 && portnum <= JOY_LIST_TOTAL-1)
 					{
-						if((joysticks[portnum].Data >> shiftby) & 1) k |= (1<<i);
+						if((joysticks[portnum].Data >> shiftby) & 1) k |= (UINT64_C(1)<<i);
 					}
 				}
 			}
 		}
+
+#ifdef ANDROID
+		/* Touch actions belong to player 1 and also work with menu defaults. */
+		if(player == 0)
+		{
+			for(i = 0; i < MAXTOUCHB && i < JOY_MAX_INPUTS; ++i)
+				if(touchstates[i]) k |= UINT64_C(1) << i;
+		}
+#endif
 		pcontrols->kb_break = 0;
 		pcontrols->newkeyflags = k & (~pcontrols->keyflags);
 		pcontrols->keyflags = k;
@@ -925,6 +913,7 @@ void control_update(s_playercontrols ** playercontrols, int numplayers)
 void control_rumble(int port, int ratio, int msec)
 {
     #if SDL
+    if(port < 0 || port >= JOY_LIST_TOTAL) return;
     if (joystick[port] != NULL && joystick_haptic[port] != NULL) {
         if(SDL_HapticRumblePlay(joystick_haptic[port], ratio, msec) != 0)
         {
