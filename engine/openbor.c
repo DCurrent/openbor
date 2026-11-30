@@ -51895,6 +51895,34 @@ int recordInputs()
     return 1;
 }
 
+/*
+* Caskey, Damon V.
+* 2026-11-30
+* 
+* Read and write 32-bit unsigned integers to/from a file.
+*/
+static int replay_read_u32(FILE *file, uint64_t *value) {
+    uint32_t stored;
+
+    if (fread(&stored, sizeof(stored), 1, file) != 1) {
+        return 0;
+    }
+
+    *value = stored;
+    return 1;
+}
+
+static int replay_write_u32(FILE *file, uint64_t value) {
+    uint32_t stored;
+
+    if (value > UINT32_MAX) {
+        return 0;
+    }
+
+    stored = (uint32_t)value;
+    return fwrite(&stored, sizeof(stored), 1, file) == 1;
+}
+
 int playRecordedInputs()
 {
     int p = 0;
@@ -51944,10 +51972,15 @@ int playRecordedInputs()
             return 0;
         }
         fread(&header, 6, 1, playrecstatus->handle);
-        fread(&playrecstatus->starttime, sizeof(u32), 1, playrecstatus->handle);
-        fread(&playrecstatus->endtime, sizeof(u32), 1, playrecstatus->handle);
-        fread(&playrecstatus->totsynctime, sizeof(u32), 1, playrecstatus->handle);
-        fread(&playrecstatus->cseed, sizeof(u32), 1, playrecstatus->handle);
+        
+        if (!replay_read_u32(playrecstatus->handle, &playrecstatus->starttime)
+            || !replay_read_u32(playrecstatus->handle, &playrecstatus->endtime)
+            || !replay_read_u32(playrecstatus->handle, &playrecstatus->totsynctime)
+            || !replay_read_u32(playrecstatus->handle, &playrecstatus->cseed)) {
+            printf("Error reading recorded inputs header.\n");
+            return 0;
+        }
+
         fread(&playrecstatus->seed, sizeof(uint64_t), 1, playrecstatus->handle);
         fread(&playrecstatus->ticks, sizeof(unsigned), 1, playrecstatus->handle);
         fread(playrecstatus->buffer, sizeof(RecKeys)*(playrecstatus->endtime+1), 1, playrecstatus->handle);
@@ -52056,10 +52089,17 @@ int stopRecordInputs()
                         else playrecstatus->synctime -= 2;
 
                         fwrite(header, 6, 1, playrecstatus->handle);
-                        fwrite(&playrecstatus->starttime, sizeof(u32), 1, playrecstatus->handle);
-                        fwrite(&playrecstatus->endtime, sizeof(u32), 1, playrecstatus->handle);
-                        fwrite(&playrecstatus->synctime, sizeof(u32), 1, playrecstatus->handle);
-                        fwrite(&playrecstatus->cseed, sizeof(u32), 1, playrecstatus->handle);
+                        
+                        if (!replay_write_u32(playrecstatus->handle, playrecstatus->starttime)
+                            || !replay_write_u32(playrecstatus->handle, playrecstatus->endtime)
+                            || !replay_write_u32(playrecstatus->handle, playrecstatus->synctime)
+                            || !replay_write_u32(playrecstatus->handle, playrecstatus->cseed)) {
+                            printf("Error writing recorded inputs header: value out of range or write failed.\n");
+                            fclose(playrecstatus->handle);
+                            playrecstatus->handle = NULL;
+                            return 0;
+                        }
+
                         fwrite(&playrecstatus->seed, sizeof(uint64_t), 1, playrecstatus->handle);
                         fwrite(&playrecstatus->ticks, sizeof(unsigned), 1, playrecstatus->handle);
                         fwrite(playrecstatus->buffer, sizeof(RecKeys)*(playrecstatus->synctime+1), 1, playrecstatus->handle);
