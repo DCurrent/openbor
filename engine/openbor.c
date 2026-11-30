@@ -5719,7 +5719,7 @@ int load_palette(unsigned char *palette, char *filename)
 {
     char *fileext;
     int file_id, i;
-    uint64_t *acting_palette;
+    uint32_t *acting_palette;
     unsigned char rgb_temp[COLOR_COMPONENT_RGB];
 
     //printf("\n\nfileext: %s", filename);
@@ -5742,7 +5742,7 @@ int load_palette(unsigned char *palette, char *filename)
         memset(palette, 0, MAX_PAL_SIZE);
 
 
-        acting_palette = (uint64_t*)palette;
+        acting_palette = (uint32_t*)palette;
 
         
         for(i = 0; i < MAX_PAL_SIZE / 4; i++)
