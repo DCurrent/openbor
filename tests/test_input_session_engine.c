@@ -25,11 +25,20 @@ static entity fixture_entity;
 static a_playrecstatus fixture_recorder;
 a_playrecstatus *playrecstatus = &fixture_recorder;
 uint64_t _time;
+e_screen_status screen_status;
+char *currentScene;
 key_mask_t bothkeys, bothnewkeys;
 int _pause, endgame, goto_mainmenu_flag;
 static Script input_session_script;
 static Script other_script;
 Script *pcurrentscript;
+static s_savelevel fixture_save;
+s_savelevel *savelevel = &fixture_save;
+s_savedata savedata;
+s_global_sample global_sample_list;
+int saveslot, num_difficulties, noshare;
+static key_mask_t fixture_menu_button;
+static unsigned menu_updates;
 
 /* Test-owned placeholder: bridge adapters may pass but never dereference an
  * opaque session. Real session lifecycle is tested by its separate fixture. */
@@ -41,7 +50,7 @@ static s_input_recording_session fixture_session;
 static s_input_source_status fixture_source;
 static e_input_replay_result prepare_result;
 static e_input_recording_session_result command_result;
-static int fixture_context, fixture_screen, fail_context, fail_finish;
+static int fixture_context, fail_context, fail_finish;
 static int eof_on_finish, detach_on_stop_failure;
 static unsigned checks, callbacks, timers, preparations, live_captures;
 static unsigned applications, native_calls, key_calls, commits;
@@ -68,6 +77,17 @@ u32 getinterval(void);
 void execute_keyscripts(void);
 int playRecordedInputs(void);
 int stopRecordInputs(void);
+static void fixture_menu_text(int font, int column, int line,
+    const char *format, ...);
+
+/* Keep the real load-menu control flow and state lifetime. Its text layout
+ * and sound output are unrelated to gameplay admission in this fixture. */
+#undef _menutext
+#undef _menutextm
+#undef Tr
+#define Tr(text) (text)
+#define _menutext(...) fixture_menu_text(__VA_ARGS__)
+#define _menutextm(font, line, shift, ...) fixture_menu_text(font, shift, line, __VA_ARGS__)
 
 #include "input_session_engine.inc"
 
@@ -80,13 +100,22 @@ static void fixture_reset(void)
     memset(&input_session_control, 0, sizeof(input_session_control));
     memset(&callback_locals, 0, sizeof(callback_locals));
     memset(&fixture_recorder, 0, sizeof(fixture_recorder));
+    memset(&fixture_save, 0, sizeof(fixture_save));
+    fixture_save.flag = 1;
+    fixture_save.level = 1;
+    num_difficulties = 1;
+    saveslot = noshare = 0;
+    fixture_menu_button = FLAG_ATTACK;
+    menu_updates = 0;
     for(index = 0; index < MAX_PLAYERS; ++index)
     {
         playercontrolpointers[index] = &fixture_controls[index];
     }
     level = &fixture_level;
     _time = 100;
-    _pause = endgame = goto_mainmenu_flag = fixture_screen = 0;
+    _pause = endgame = goto_mainmenu_flag = 0;
+    screen_status = IN_SCREEN_NONE;
+    currentScene = NULL;
     fixture_context = fail_context = fail_finish = 0;
     eof_on_finish = detach_on_stop_failure = 0;
     fixture_source.idle = 1;
@@ -152,11 +181,6 @@ static void player_input_system_init(void)
 {
 }
 
-int check_in_screen(void)
-{
-    return fixture_screen;
-}
-
 u32 getinterval(void)
 {
     ++timers;
@@ -166,6 +190,48 @@ u32 getinterval(void)
 void spriteq_clear(void)
 {
     ++clears;
+}
+
+static void fixture_menu_text(int font, int column, int line,
+    const char *format, ...)
+{
+    (void)font;
+    (void)column;
+    (void)line;
+    (void)format;
+}
+
+int loadGameFile(void)
+{
+    return 1;
+}
+
+void getPakName(char *name, int type)
+{
+    CHECK(type == 0);
+    strcpy(name, "fixture-save");
+}
+
+int sound_play_sample(int sample, unsigned int priority, int left,
+    int right, unsigned int speed)
+{
+    (void)sample;
+    (void)priority;
+    (void)left;
+    (void)right;
+    (void)speed;
+    return 1;
+}
+
+void update(int ingame, int usevwait)
+{
+    s_player_input_update input_update;
+    CHECK(ingame == 0 && usevwait == 0);
+    CHECK(screen_status & IN_SCREEN_LOAD_GAME_MENU);
+    CHECK(++menu_updates == 1);
+    CHECK(player_input_session_prepare_update(&input_update, ingame));
+    CHECK(!input_update.tick_driven && !callback_locals.can_start);
+    bothnewkeys = fixture_menu_button;
 }
 
 void borShutdown(int status, const char *message, ...)
@@ -344,6 +410,76 @@ static void reset_blocked_action(void)
     {
         CHECK(input_recording_script_reset_live(&fixture_session, 0) == command_result);
     }
+}
+
+static void reset_and_record_action(void)
+{
+    CHECK(callback_locals.can_start);
+    CHECK(input_recording_script_reset_live(&fixture_session, 0) == INPUT_SESSION_OK);
+    CHECK(input_recording_script_start_recording(&fixture_session) == INPUT_SESSION_OK);
+}
+
+static void test_real_screen_flags_allow_gameplay_start(void)
+{
+    const e_screen_status gameplay_screens[] =
+    {
+        IN_SCREEN_MENU | IN_SCREEN_GAME_START_MENU,
+        IN_SCREEN_MENU,
+        IN_SCREEN_TITLE,
+        IN_SCREEN_SHOW_GO_ARROW
+    };
+    s_player_input_update update;
+    size_t index;
+
+    for(index = 0; index < sizeof(gameplay_screens) / sizeof(gameplay_screens[0]); ++index)
+    {
+        fixture_reset();
+        screen_status = gameplay_screens[index];
+        CHECK(check_in_screen());
+        control_action = reset_and_record_action;
+        CHECK(player_input_session_prepare_update(&update, 1));
+        CHECK(callback_locals.can_start && callback_locals.in_game);
+        CHECK(reset_calls == 1 && record_calls == 1 && live_captures == 1);
+        CHECK(update.tick_driven && !native_calls && !input_session_control.blocked);
+        CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
+        CHECK(player_input_tick_context_valid() && applications == 1);
+        ++_time;
+        CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
+    }
+
+    fixture_reset();
+    screen_status = IN_SCREEN_MENU | IN_SCREEN_GAME_START_MENU;
+    CHECK(player_input_session_prepare_update(&update, 0));
+    CHECK(!callback_locals.can_start && !callback_locals.in_game);
+    CHECK(!update.tick_driven && !reset_calls && !record_calls && !applications);
+
+    /* This script-opened menu keeps ingame == 1 to draw its loaded level,
+     * even when pause is false. Its real screen flag is an active UI gate. */
+    fixture_reset();
+    screen_status = IN_SCREEN_MENU | IN_SCREEN_OPTIONS_MENU;
+    CHECK(check_in_screen() && !_pause);
+    CHECK(player_input_session_prepare_update(&update, 1));
+    CHECK(!callback_locals.can_start && callback_locals.in_game);
+    CHECK(!update.tick_driven && !reset_calls && !record_calls && !applications);
+}
+
+static void test_load_menu_releases_its_screen_flag(void)
+{
+    s_player_input_update input_update;
+    const e_screen_status ancestors = IN_SCREEN_MENU | IN_SCREEN_GAME_START_MENU;
+    fixture_reset();
+    screen_status = ancestors;
+    CHECK(load_saved_game() == 0);
+    CHECK(menu_updates == 1 && screen_status == ancestors);
+    CHECK(bothnewkeys == FLAG_ATTACK); /* Preserve the original success masks. */
+    CHECK(player_input_session_prepare_update(&input_update, 1));
+    CHECK(callback_locals.can_start && input_update.tick_driven);
+
+    fixture_reset();
+    screen_status = ancestors;
+    fixture_menu_button = FLAG_ESC;
+    CHECK(load_saved_game() == -1);
+    CHECK(menu_updates == 1 && screen_status == ancestors && !bothnewkeys);
 }
 
 static void test_eof_control_and_explicit_return(void)
@@ -556,9 +692,12 @@ static void test_current_world_eligibility(void)
     level = NULL;
     require_start_refusal();
     level = &fixture_level;
-    fixture_screen = 1;
+    currentScene = "fixture-scene";
     require_start_refusal();
-    fixture_screen = 0;
+    currentScene = NULL;
+    screen_status = IN_SCREEN_OPTIONS_MENU;
+    require_start_refusal();
+    screen_status = IN_SCREEN_NONE;
     endgame = 1;
     require_start_refusal();
     endgame = 0;
@@ -686,6 +825,8 @@ static void test_retired_tick_terminal_results(void)
 
 int main(void)
 {
+    test_real_screen_flags_allow_gameplay_start();
+    test_load_menu_releases_its_screen_flag();
     test_eof_control_and_explicit_return();
     test_error_recovery_and_legacy_policy();
     test_policy_error_requires_explicit_recovery();

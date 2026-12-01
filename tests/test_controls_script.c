@@ -19,6 +19,8 @@ s_modelcache *model_cache;
 int noshare, credits, keyscriptrate, BGHEIGHT;
 entity *self, *textbox, *smartbomber;
 uint64_t _time;
+e_screen_status screen_status;
+char *currentScene;
 static s_level native_fixture_level;
 s_level *level;
 static s_set_entry native_fixture_set;
@@ -28,7 +30,6 @@ key_mask_t bothkeys, bothnewkeys;
 static s_playercontrols native_fixture_controls[MAX_PLAYERS];
 s_playercontrols *playercontrolpointers[MAX_PLAYERS];
 static int input_tick_context, input_context_cancel_player;
-static int input_fixture_screen;
 static unsigned native_history_starts[MAX_PLAYERS], native_history_pushes[MAX_PLAYERS];
 /* Constant lookup also owns dynamic animation aliases; this fixture queries
  * action constants and leaves those unrelated animation tables unallocated. */
@@ -57,7 +58,6 @@ static void change_player_mask(int index, const char *property, key_mask_t mask)
 static void player_native_input_fence(s_player *acting_player);
 
 int control_tick_context_active(void) { return input_tick_context; }
-int check_in_screen(void) { return input_fixture_screen; }
 
 /* Command matching is independently tested. Count its writes here to prove
  * a context-ending InputAll cannot append history or reach later players. */
@@ -153,7 +153,7 @@ void execute_input_script_all(int index)
                 player_native_input_fence(&player[target]);
         }
         else if(input_script_fixture_action == INPUT_SCRIPT_FIXTURE_PAUSE) _pause = 1;
-        else input_fixture_screen = 1;
+        else screen_status |= IN_SCREEN_OPTIONS_MENU;
     }
 }
 
@@ -201,7 +201,9 @@ static void native_fixture_reset(void)
     native_fixture_set.maxplayers = MAX_PLAYERS;
     level = &native_fixture_level;
     current_set = endgame = input_tick_context = 0;
-    _pause = input_fixture_screen = 0;
+    _pause = 0;
+    screen_status = IN_SCREEN_NONE;
+    currentScene = NULL;
     smartbomber = textbox = NULL;
     input_context_cancel_player = 0;
     keyscriptrate = 0;

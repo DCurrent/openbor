@@ -61,13 +61,14 @@ drain = re.search(r'(?m)^static int player_input_legacy_draining;', source)
 if not drain:
     raise SystemExit('Expected production legacy drain state')
 parts.append(drain.group())
-for name in ('player_native_input_finish', 'player_native_input_fence',
+for name in ('check_in_screen',
+             'player_native_input_finish', 'player_native_input_fence',
              'player_input_try_end_tick_context',
              'player_input_end_tick_context', 'player_input_tick_policy',
              'player_input_prepare_update', 'player_input_begin_tick',
              'player_input_tick_context_valid', 'player_input_commit_tick',
              'player_input_end_changed_context',
-             'player_input_session_prepare_update'):
+             'player_input_session_prepare_update', 'load_saved_game'):
     matches = list(re.finditer(r'(?m)^(?:static )?(?:int|void|e_input_replay_result) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected exactly one production definition of {name}')

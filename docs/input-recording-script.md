@@ -58,15 +58,21 @@ separately executed scripts and synchronous entity callbacks do not inherit it.
 
 | Hook local | Meaning |
 | --- | --- |
-| `in_game` | Whether this outer update is running active gameplay. |
+| `in_game` | Whether this outer update uses level mode with a loaded level. This can remain true during pause or Options; use `can_start` for command eligibility. |
 | `can_start` | Whether the current engine context permits a controlled reset or recording/playback start. Ownership and backend checks still apply. |
 | `blocked` | Whether a previous source result has stopped normal update work. |
 | `input_result` | The retained source result: `INPUT_REPLAY_READY`, `INPUT_REPLAY_EOF`, or `INPUT_REPLAY_ERROR`. This is separate from a command's result. |
 
-Starting/resetting normally requires a live level update, no pause, selection
-screen, or pending level/menu exit, and the legacy recorder stopped. An explicit
-`RESET_LIVE` may also recover a retained backend source failure from the control
-hook outside gameplay. Ownership and idle checks still apply; that exception
+Starting/resetting normally requires a gameplay update with a loaded level,
+no pause, active menu/cutscene, or pending level/menu exit, and the legacy recorder
+stopped. Eligibility follows the current update context. Parent menu/title
+flags may remain set while the engine runs a level, and the in-level GO arrow
+also has a screen flag; those flags do not make gameplay a menu. Actual menu
+and selection updates remain ineligible, including Options opened directly
+from a script while a level is still loaded and unpaused.
+
+Explicit `RESET_LIVE` may also recover a retained backend source failure from
+the control hook outside gameplay. Ownership and idle checks still apply; that exception
 does not permit starting a recording or playback in a menu. The bridge supplies
 the actual player objects and world clock; scripts cannot substitute a clock
 argument to bypass the controlled-start check. State is checked again when the

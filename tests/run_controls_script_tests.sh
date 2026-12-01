@@ -47,7 +47,8 @@ import pathlib, re, sys
 source = pathlib.Path('engine/openbor.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
 parts = []
-for name in ('player_native_input_finish', 'player_native_input_fence',
+for name in ('check_in_screen', 'player_input_gameplay_active',
+             'player_native_input_finish', 'player_native_input_fence',
              'player_native_input_sync_entity', 'player_native_input_charge_start',
              'player_native_input_charge_ready',
              'execute_input_scripts', 'player_input_cancel_native',

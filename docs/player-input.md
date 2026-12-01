@@ -147,6 +147,14 @@ Capture does not run gameplay input hooks. Several captures can therefore
 accumulate, in source order, before any gameplay tick runs. Source timestamps
 are retained as data; they do not backdate events into already executed ticks.
 
+Gameplay eligibility follows the current update mode, a loaded level, and the
+absence of a pause or active menu/cutscene. The engine can retain parent menu/title
+flags while running that level; those flags and the ordinary GO-arrow display
+do not select immediate input or retire a simulation input context. Actual
+menu/selection updates, including script-opened Options over an unpaused level,
+paused updates, and explicit movie polling still use their context fences and
+immediate delivery.
+
 | Engine situation | Input behavior |
 | --- | --- |
 | Active gameplay with live input and INP10 stopped | Capture once per outer update; admit input at the beginning of each simulation tick. |

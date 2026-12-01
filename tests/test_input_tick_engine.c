@@ -26,6 +26,8 @@ s_level *level;
 static a_playrecstatus fixture_recorder;
 a_playrecstatus *playrecstatus = &fixture_recorder;
 uint64_t _time;
+e_screen_status screen_status;
+char *currentScene;
 key_mask_t bothnewkeys;
 int _pause, nopause, goto_mainmenu_flag;
 
@@ -41,14 +43,14 @@ typedef enum e_fixture_context_change
 {
     FIXTURE_CONTEXT_FENCE,
     FIXTURE_CONTEXT_PAUSE,
-    FIXTURE_CONTEXT_SCREEN
+    FIXTURE_CONTEXT_SCENE
 } e_fixture_context_change;
 
 static unsigned checks;
 #define CHECK(value) do { ++checks; assert(value); } while(0)
 static char phase_trace[128];
 static size_t phase_count;
-static int fixture_screen, fixture_context, fixture_active;
+static int fixture_context, fixture_active;
 static int fail_context, fail_capture, fail_apply, fail_finish;
 static int playback_selected, playback_eof, eof_on_finish;
 static int expect_shutdown;
@@ -108,7 +110,9 @@ static void fixture_reset(void)
     player[0].ent = &fixture_entity;
     fixture_entity.playerindex = 0;
     _time = 100;
-    _pause = nopause = goto_mainmenu_flag = fixture_screen = 0;
+    _pause = nopause = goto_mainmenu_flag = 0;
+    screen_status = IN_SCREEN_NONE;
+    currentScene = NULL;
     fixture_context = fixture_active = 0;
     fail_context = fail_capture = fail_apply = fail_finish = 0;
     playback_selected = playback_eof = eof_on_finish = 0;
@@ -133,11 +137,6 @@ static void fixture_reset(void)
 static void player_input_system_init(void)
 {
     phase('I');
-}
-
-int check_in_screen(void)
-{
-    return fixture_screen;
 }
 
 void borShutdown(int status, const char *message, ...)
@@ -206,7 +205,7 @@ static void invalidate_context(void)
 {
     if(context_change == FIXTURE_CONTEXT_FENCE) player_input_end_tick_context();
     else if(context_change == FIXTURE_CONTEXT_PAUSE) _pause = 1;
-    else fixture_screen = 1;
+    else currentScene = "fixture-scene";
 }
 
 static void cancel_at(e_fixture_phase current)
@@ -307,18 +306,18 @@ void execute_key_script_all(int index) { key_callback(index, 3); }
 
 static void policy_contract(void)
 {
-    int ingame, mode, paused, screen, has_level;
+    int ingame, mode, paused, scene, has_level;
     for(ingame = 0; ingame <= 2; ++ingame)
         for(mode = A_REC_STOP; mode <= A_REC_PLAY; ++mode)
             for(paused = 0; paused <= 2; ++paused)
-                for(screen = 0; screen <= 1; ++screen)
+                for(scene = 0; scene <= 1; ++scene)
                     for(has_level = 0; has_level <= 1; ++has_level)
                     {
                         int expected = ingame == 1 && mode == A_REC_STOP
-                            && !paused && !screen && has_level;
+                            && !paused && !scene && has_level;
                         fixture_reset();
                         _pause = paused;
-                        fixture_screen = screen;
+                        currentScene = scene ? "fixture-scene" : NULL;
                         level = has_level ? &fixture_level : NULL;
                         CHECK(player_input_tick_policy(ingame, mode) == expected);
                     }
@@ -334,6 +333,72 @@ static void policy_contract(void)
     player[0].native_input_pending.charge_eligible = FLAG_ATTACK;
     CHECK(player_input_tick_policy(1, A_REC_STOP));
     CHECK(!player_input_legacy_draining);
+}
+
+static void screen_lifecycle_policy_contract(void)
+{
+    const e_screen_status gameplay_screens[] =
+    {
+        IN_SCREEN_MENU | IN_SCREEN_GAME_START_MENU,
+        IN_SCREEN_MENU,
+        IN_SCREEN_TITLE,
+        IN_SCREEN_SHOW_GO_ARROW
+    };
+    s_player_input_update update, nested;
+    size_t index;
+
+    /* These are real flags retained by main-menu/choose-mode callers or set
+     * by the in-level GO overlay. The legacy screen query remains true, but
+     * a gameplay update must capture/admit ticks and retain native history. */
+    for(index = 0; index < sizeof(gameplay_screens) / sizeof(gameplay_screens[0]); ++index)
+    {
+        fixture_reset();
+        screen_status = gameplay_screens[index];
+        CHECK(check_in_screen());
+        CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+        CHECK(update.tick_driven && !update.applied && captures == 1 && legacy_retain == -1);
+        CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
+        CHECK(player_input_tick_context_valid() && native_retain == 1);
+        screen_status ^= IN_SCREEN_SHOW_GO_ARROW;
+        CHECK(player_input_tick_context_valid());
+        CHECK(!player_input_end_changed_context(&update));
+        ++_time;
+        CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
+        CHECK(finished_outcome == INPUT_TICK_ADVANCED && commits == 1);
+
+        fixture_reset();
+        screen_status = gameplay_screens[index];
+        playrecstatus->status = A_REC_REC;
+        CHECK(player_input_prepare_update(&update, 1, A_REC_REC) == INPUT_REPLAY_READY);
+        CHECK(!update.tick_driven && update.applied && legacy_retain == 1 && !captures);
+    }
+
+    /* Actual menu updates stay immediate even with a loaded level and the
+     * same ambient ancestor flags. Their backend fence invalidates a parent
+     * gameplay tick after the nested update has returned. */
+    fixture_reset();
+    screen_status = IN_SCREEN_MENU | IN_SCREEN_GAME_START_MENU;
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
+    CHECK(player_input_prepare_update(&nested, 0, A_REC_STOP) == INPUT_REPLAY_READY);
+    CHECK(!nested.tick_driven && nested.applied && legacy_retain == 0);
+    CHECK(!player_input_tick_context_valid() && update.active_tick);
+    CHECK(player_input_end_changed_context(&update));
+    CHECK(finished_outcome == INPUT_TICK_CONTEXT_RETIRED && !fixture_active);
+
+    /* Script-opened Options uses update(level != NULL) without necessarily
+     * pausing. Its real active screen flag must still end gameplay input. */
+    fixture_reset();
+    screen_status = IN_SCREEN_MENU | IN_SCREEN_GAME_START_MENU;
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
+    screen_status |= IN_SCREEN_OPTIONS_MENU;
+    CHECK(check_in_screen() && !_pause);
+    CHECK(!player_input_tick_context_valid());
+    CHECK(player_input_end_changed_context(&update));
+    CHECK(finished_outcome == INPUT_TICK_CONTEXT_RETIRED && !fixture_active);
+    CHECK(player_input_prepare_update(&nested, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+    CHECK(!nested.tick_driven && legacy_retain == 0 && !fixture_context);
 }
 
 static void capture_and_tick_contract(void)
@@ -429,7 +494,7 @@ static void context_contract(void)
     e_fixture_phase current;
     e_fixture_context_change change;
     int index;
-    for(change = FIXTURE_CONTEXT_FENCE; change <= FIXTURE_CONTEXT_SCREEN; ++change)
+    for(change = FIXTURE_CONTEXT_FENCE; change <= FIXTURE_CONTEXT_SCENE; ++change)
       for(current = FIXTURE_PHASE_APPLY; current <= FIXTURE_PHASE_KEY_SCRIPT; ++current)
     {
         fixture_reset();
@@ -530,7 +595,7 @@ static void key_callback_cancellation_contract(void)
     entity second_entity = {0};
     int tick_context, cancel_stage, index, stage;
     e_fixture_context_change change;
-    for(change = FIXTURE_CONTEXT_FENCE; change <= FIXTURE_CONTEXT_SCREEN; ++change)
+    for(change = FIXTURE_CONTEXT_FENCE; change <= FIXTURE_CONTEXT_SCENE; ++change)
     for(tick_context = 0; tick_context <= 1; ++tick_context)
         for(cancel_stage = 1; cancel_stage <= 4; ++cancel_stage)
         {
@@ -708,6 +773,7 @@ static void playback_boundary_contract(void)
 int main(void)
 {
     policy_contract();
+    screen_lifecycle_policy_contract();
     capture_and_tick_contract();
     failure_contract();
     context_contract();
