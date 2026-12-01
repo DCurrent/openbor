@@ -394,6 +394,26 @@ void control_set_input_callbacks(player_input_callback early,
     input_callback_context = context;
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Composing native and applied checkpoints requires the same player owners.
+ * Report mismatches without invoking the registration setters: repairing an
+ * owner here would discard input and invalidate the very state being saved.
+ */
+int control_input_registration_matches(s_player_input *const *players,
+    int numplayers, player_input_callback early, player_input_callback normal,
+    void *context)
+{
+    int index;
+    if(numplayers < 0 || numplayers > MAX_PLAYERS ||
+       (numplayers && !players) || input_early_callback != early ||
+       input_normal_callback != normal || input_callback_context != context)
+        return 0;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+        if(input_players[index] != (index < numplayers ? players[index] : NULL))
+            return 0;
+    return 1;
+}
+
 int control_input_get_owner(int device)
 {
     if(device == INPUT_DEVICE_KEYBOARD) return input_keyboard_player;

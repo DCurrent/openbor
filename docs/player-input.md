@@ -246,14 +246,82 @@ selection, and script event-token lifetimes with their existing owners. Logical
 text, pointer, and cursor values are restored directly; host synchronization
 remains an explicit source-lifecycle operation.
 
-This is an applied-input checkpoint, not a complete simulation rewind. Engine
-native pending actions and command history, entity/script/RNG state, world
-clocks, and execution-effect policy still need coordinated restoration. Repeated
+The engine-native checkpoint below composes this backend owner with native
+pending actions and command history. Entity/script/RNG state, world clocks,
+and execution-effect policy still need coordinated restoration. Repeated
 gameplay callbacks also need a separate execution mode that prevents host
 effects or changes to forward live-input queues. The caller must provide that
 matching state and execution policy before treating repeated supplied input as
 a game-world replay. The controls backend regression suite exercises the
 production mapper with capture, continuation, restore, and repeated continuation.
+
+### Engine-native input checkpoints
+
+The C-only `s_native_input_checkpoint` owner captures the backend's applied
+checkpoint together with the engine state used by native input consumers.
+Its declarations are in `source/native_input_checkpoint.h`, also included by
+`openbor.h`. Initialize the owner pointer to `NULL`:
+
+```c
+s_native_input_checkpoint *checkpoint = NULL;
+if(native_input_checkpoint_capture(&checkpoint))
+{
+    /* ... Run controlled continuation, then leave the engine update. ... */
+    /* Restore the matching world separately before restoring its input. */
+    if(!native_input_checkpoint_restore(checkpoint))
+    {
+        /* Handle failure. Both live input layers remain intact. */
+    }
+}
+native_input_checkpoint_free(&checkpoint);
+```
+
+| Captured values | Purpose |
+| --- | --- |
+| Complete applied backend checkpoint | Keep device admission, player queues and native mapping consistent with engine consumers. |
+| Player held, fresh, playable, release, previous and disabled action masks | Preserve accepted actions, script consumption and action suppression. |
+| Pending native press/release opportunities, charge eligibility and entity association | Repeat the same remaining native consumer opportunities. |
+| Command ring contents, count and write index | Preserve ordering, wraparound and consumed commands. |
+| Hold-start and automatic hold-trigger times with their validity masks | Preserve hold duration and prevent already emitted thresholds from firing again. |
+| Entity command expiration and aggregate input masks | Keep history expiration and the existing aggregate results at the captured boundary. |
+
+Capture and restore require the exact engine player-input registrations and
+engine callbacks. They reject foreign registrations instead of replacing them.
+The applied backend's controlled-live, idle, attachment and lifetime rules
+also apply. Engine operations additionally reject active scripts, any active
+`update()` call (including nested updates and gaps between ticks), session
+control callbacks or blocked sources, legacy recording/playback or draining,
+paused/non-gameplay contexts, blocking screens, scenes and ending transitions.
+Inherited title/menu flags and the GO overlay retain ordinary gameplay
+eligibility. Capture rejects an entity association which native input has not
+yet synchronized, without changing it.
+
+Restoration requires the captured world clock, level and set, and the same
+player entities. Entity checks resolve the captured stable pool slot before
+dereferencing the saved pointer and compare its unique spawn identity, so
+neither a removed allocation nor a new spawn at the same address can inherit
+old input. Facing must match because command history uses relative directions.
+The shared `stalltime` must also match because accepted native charges use it.
+This checkpoint restores input-owned `command_time`; it leaves `stalltime`
+and every other world value to the caller.
+
+Every player and world guard is checked before backend restoration. The
+backend completes all fallible allocation work before publishing; the engine
+then copies only fixed-size native values. Failure cannot restore the backend
+while leaving engine-native input advanced. Failed capture preserves the
+previous owner. Freeing releases owned storage and clears the pointer, even
+after engine teardown.
+
+This component does not restore entity positions, animations, model state,
+script variables, RNG, or simulation clocks. Its guards check immediate input
+dependencies, not complete world equality. Physical collection, queued future
+source packets, forward tick identities, recording/playback ownership and
+event-token lifetimes remain untouched. General rewind still requires world
+restoration and an execution policy for effects produced by repeated ticks.
+The focused runner is `tests/run_native_input_checkpoint_tests.sh`; it combines
+the production native helpers with the real applied backend in both desktop
+and Android configurations. Platform services are supplied by the fixture;
+these checks do not run on an Android device or rewind a complete game world.
 
 ## Simulation-tick delivery
 

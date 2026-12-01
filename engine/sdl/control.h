@@ -178,6 +178,12 @@ void control_set_player_input(int player_index, s_player_input *input);
 void control_reset_player_input(int player_index, e_input_device device, int slot);
 void control_set_input_callbacks(player_input_callback early,
                                  player_input_callback normal, void *context);
+/* Read-only ownership check for engine checkpoint composition. This neither
+ * repairs registrations nor changes their lifetime. Unlisted slots must be
+ * unregistered; the caller's pointer array is borrowed only for this call. */
+int control_input_registration_matches(s_player_input *const *players,
+    int numplayers, player_input_callback early, player_input_callback normal,
+    void *context);
 int control_input_get_owner(int device);
 int control_input_set_processing(int player_index, uint32_t processing);
 int control_input_set_owner(int device, int player_index);

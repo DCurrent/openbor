@@ -909,6 +909,7 @@ static void player_input_event_callback(s_player_input *input,
  */
 static void player_input_end_tick_context(void);
 static int player_input_tick_context_valid(void);
+static int player_input_legacy_draining;
 void execute_keyscripts(void);
 u32 getinterval(void);
 
@@ -1274,6 +1275,221 @@ static int player_input_session_update_boundary(int ingame)
     return 0;
 }
 /* INPUT_SESSION_ENGINE_BOUNDARY_END */
+
+/* NATIVE_INPUT_CHECKPOINT_BEGIN */
+/*
+ * Damon V. Caskey
+ * 2026-12-01
+ * The backend owns applied device state, but native consumers also retain
+ * actions, command events and hold timing on the player. Save both layers
+ * together so restoration cannot leave one at a different input boundary.
+ * Do not copy the complete player or entity: their other fields belong to
+ * the world, and some of them own allocations with independent lifetimes.
+ */
+typedef struct s_native_player_checkpoint
+{
+    key_mask_t keys, newkeys, playkeys, releasekeys, prevkeys, disablekeys;
+    s_native_input_pending pending;
+    int retaining;
+    s_command_input_event history[MAX_SPECIAL_INPUTS];
+    uint64_t history_count, history_index;
+    uint64_t hold_start_time[COMMAND_INPUT_FLAG_COUNT];
+    uint64_t hold_trigger_time[COMMAND_INPUT_FLAG_COUNT];
+    key_mask_t hold_start_valid, hold_trigger_valid;
+
+    /* These identify a borrowed world object. Only command_time is restored;
+     * facing and stalltime are requirements on the separately restored world.
+     * stalltime also serves unrelated native actions and creator scripts. */
+    entity *owner;
+    uint64_t pool_id, unique_id, command_time, stalltime;
+    e_direction direction;
+} s_native_player_checkpoint;
+
+struct s_native_input_checkpoint
+{
+    s_input_applied_checkpoint *applied;
+    s_native_player_checkpoint players[MAX_PLAYERS];
+    s_level *level;
+    int current_set;
+    uint64_t time;
+    key_mask_t bothkeys, bothnewkeys;
+};
+
+/* Backend idleness alone does not exclude the gaps between simulation ticks
+ * or presentation callbacks inside update(). The public update wrapper keeps
+ * this depth balanced for nested calls and every internal early return. */
+static unsigned native_input_update_depth;
+
+static int native_input_checkpoint_boundary(void)
+{
+    s_player_input *inputs[MAX_PLAYERS];
+    int index;
+    if(native_input_update_depth || pcurrentscript ||
+       input_session_control.active || input_session_control.blocked ||
+       player_input_legacy_draining || !playrecstatus ||
+       playrecstatus->status != A_REC_STOP ||
+       !player_input_gameplay_active(1) || endgame || (goto_mainmenu_flag & 1))
+        return 0;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        if(player[index].command_input_count > MAX_SPECIAL_INPUTS ||
+           player[index].command_input_index >= MAX_SPECIAL_INPUTS)
+            return 0;
+        inputs[index] = &player[index].input;
+    }
+    return control_input_registration_matches(inputs, MAX_PLAYERS,
+        player_input_early_callback, player_input_event_callback, NULL);
+}
+
+static int native_input_checkpoint_capture_player(
+    s_native_player_checkpoint *saved, int index)
+{
+    const s_player *current = &player[index];
+    size_t slot;
+    saved->owner = current->ent;
+    saved->pool_id = ENTITY_POOL_ID_NONE;
+    /* An association not yet synchronized by native input is not a coherent
+     * boundary. Reject it without retiring actions or repairing the owner. */
+    if(current->native_input_entity != saved->owner) return 0;
+    if(saved->owner)
+    {
+        /* Establish allocation ownership before dereferencing a potentially
+         * stale player pointer. Capture pays this directory scan once; restore
+         * can resolve the saved stable slot directly, even after compaction. */
+        for(slot = 0; slot < entity_pool_capacity(); ++slot)
+            if(entity_pool_get(slot) == saved->owner) break;
+        if(slot == entity_pool_capacity()) return 0;
+        if(!saved->owner->exists || saved->owner->pool_id != slot ||
+           saved->owner->unique_id == ENTITY_UNIQUE_ID_NONE ||
+           saved->owner->unique_id == ENTITY_UNIQUE_ID_ALL ||
+           saved->owner->playerindex != index) return 0;
+        saved->pool_id = slot;
+        saved->unique_id = saved->owner->unique_id;
+        saved->direction = saved->owner->direction;
+        saved->stalltime = saved->owner->stalltime;
+        saved->command_time = saved->owner->command_time;
+    }
+    saved->keys = current->keys;
+    saved->newkeys = current->newkeys;
+    saved->playkeys = current->playkeys;
+    saved->releasekeys = current->releasekeys;
+    saved->prevkeys = current->prevkeys;
+    saved->disablekeys = current->disablekeys;
+    saved->pending = current->native_input_pending;
+    saved->retaining = current->native_input_retaining;
+    memcpy(saved->history, current->command_input_history, sizeof(saved->history));
+    saved->history_count = current->command_input_count;
+    saved->history_index = current->command_input_index;
+    memcpy(saved->hold_start_time, current->command_input_hold_start_time,
+        sizeof(saved->hold_start_time));
+    memcpy(saved->hold_trigger_time, current->command_input_hold_trigger_time,
+        sizeof(saved->hold_trigger_time));
+    saved->hold_start_valid = current->command_input_hold_start_valid;
+    saved->hold_trigger_valid = current->command_input_hold_trigger_valid;
+    return 1;
+}
+
+static int native_input_checkpoint_world_matches(
+    const s_native_player_checkpoint *saved, int index)
+{
+    const entity *current;
+    if(player[index].ent != saved->owner) return 0;
+    if(!saved->owner) return 1;
+    current = entity_pool_get(saved->pool_id);
+    /* Resolve before dereference. A removed allocation or a new spawn in the
+     * same slot cannot inherit the old entity's pending command expiration. */
+    return current == saved->owner && current->exists &&
+        current->pool_id == saved->pool_id &&
+        current->unique_id == saved->unique_id && current->playerindex == index &&
+        current->direction == saved->direction && current->stalltime == saved->stalltime;
+}
+
+static void native_input_checkpoint_restore_player(
+    const s_native_player_checkpoint *saved, int index)
+{
+    s_player *current = &player[index];
+    current->keys = saved->keys;
+    current->newkeys = saved->newkeys;
+    current->playkeys = saved->playkeys;
+    current->releasekeys = saved->releasekeys;
+    current->prevkeys = saved->prevkeys;
+    current->disablekeys = saved->disablekeys;
+    current->native_input_pending = saved->pending;
+    current->native_input_retaining = saved->retaining;
+    current->native_input_entity = saved->owner;
+    memcpy(current->command_input_history, saved->history, sizeof(saved->history));
+    current->command_input_count = saved->history_count;
+    current->command_input_index = saved->history_index;
+    memcpy(current->command_input_hold_start_time, saved->hold_start_time,
+        sizeof(saved->hold_start_time));
+    memcpy(current->command_input_hold_trigger_time, saved->hold_trigger_time,
+        sizeof(saved->hold_trigger_time));
+    current->command_input_hold_start_valid = saved->hold_start_valid;
+    current->command_input_hold_trigger_valid = saved->hold_trigger_valid;
+    if(saved->owner) saved->owner->command_time = saved->command_time;
+}
+
+void native_input_checkpoint_free(s_native_input_checkpoint **checkpoint)
+{
+    s_native_input_checkpoint *owned;
+    if(!checkpoint || !(owned = *checkpoint)) return;
+    control_input_checkpoint_free(&owned->applied);
+    (free)(owned);
+    *checkpoint = NULL;
+}
+
+int native_input_checkpoint_capture(s_native_input_checkpoint **checkpoint)
+{
+    s_native_input_checkpoint *captured;
+    int index;
+    if(!checkpoint || !native_input_checkpoint_boundary()) return 0;
+    captured = (calloc)(1, sizeof(*captured));
+    if(!captured) return 0;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+        if(!native_input_checkpoint_capture_player(&captured->players[index], index))
+            goto failed;
+    captured->level = level;
+    captured->current_set = current_set;
+    captured->time = _time;
+    captured->bothkeys = bothkeys;
+    captured->bothnewkeys = bothnewkeys;
+    if(!control_input_checkpoint_capture(&captured->applied,
+        playercontrolpointers, MAX_PLAYERS)) goto failed;
+
+    /* Every owned copy is complete. An unsuccessful replacement never frees
+     * the caller's previous checkpoint or modifies any live input state. */
+    native_input_checkpoint_free(checkpoint);
+    *checkpoint = captured;
+    return 1;
+failed:
+    native_input_checkpoint_free(&captured);
+    return 0;
+}
+
+int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint)
+{
+    int index;
+    if(!checkpoint || !native_input_checkpoint_boundary() ||
+       checkpoint->time != _time || checkpoint->level != level ||
+       checkpoint->current_set != current_set) return 0;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+        if(!native_input_checkpoint_world_matches(&checkpoint->players[index], index))
+            return 0;
+    if(!control_input_checkpoint_restore(checkpoint->applied,
+        playercontrolpointers, MAX_PLAYERS)) return 0;
+
+    /* The backend prepares all allocations before committing. Once it has
+     * succeeded, only infallible fixed-size copies remain: no callback can
+     * observe partially restored players, and no later failure can split the
+     * engine and backend layers. World state and forward input stay owned by
+     * their callers, including stalltime and the physical device queues. */
+    for(index = 0; index < MAX_PLAYERS; ++index)
+        native_input_checkpoint_restore_player(&checkpoint->players[index], index);
+    bothkeys = checkpoint->bothkeys;
+    bothnewkeys = checkpoint->bothnewkeys;
+    return 1;
+}
+/* NATIVE_INPUT_CHECKPOINT_END */
 
 void setDrawMethod(s_anim *a, ptrdiff_t index, s_drawmethod *m)
 {
@@ -52171,8 +52387,6 @@ typedef struct s_player_input_update
     key_mask_t presentation_keys;
 } s_player_input_update;
 
-static int player_input_legacy_draining;
-
 static int player_input_try_end_tick_context(void)
 {
     int index;
@@ -52612,7 +52826,7 @@ static int player_input_session_prepare_update(s_player_input_update *input_upda
  * These separate deliberate pacing from engine work, while
  * nested queue/presentation spans retain more detailed costs within each phase.
  */
-void update(int ingame, int usevwait)
+static void update_internal(int ingame, int usevwait)
 {
     int i = 0;
     int p_keys = 0;
@@ -52998,6 +53212,17 @@ void update(int ingame, int usevwait)
     engine_profile_frame_end(profile_frame);
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Checkpoint operations belong outside the entire outer update, including
+ * idle gaps between ticks and recursive menu updates. One wrapper balances
+ * that lifetime across all normal and early returns in update_internal().
+ */
+void update(int ingame, int usevwait)
+{
+    ++native_input_update_depth;
+    update_internal(ingame, usevwait);
+    --native_input_update_depth;
+}
 
 
 
