@@ -23,7 +23,7 @@ typedef struct fixture_allocation
 } fixture_allocation;
 
 static fixture_allocation allocations[16];
-static unsigned allocation_calls, live_allocations;
+static unsigned allocation_calls, live_allocations, fail_allocation_call;
 static int fail_allocation;
 static unsigned checks;
 #define CHECK(condition) do { ++checks; assert(condition); } while(0)
@@ -33,7 +33,7 @@ static void *fixture_realloc(void *pointer, size_t size)
     size_t index;
     void *grown;
     ++allocation_calls;
-    if(fail_allocation) return NULL;
+    if(fail_allocation || allocation_calls == fail_allocation_call) return NULL;
     assert(size);
     for(index = 0; index < sizeof(allocations) / sizeof(*allocations); ++index)
         if(allocations[index].pointer == pointer) break;
@@ -119,6 +119,28 @@ static void check_event(const s_player_input_event *actual,
     CHECK(actual->held_ticks == expected->held_ticks && actual->handled == expected->handled);
 }
 
+static void check_observation(const s_input_observation *actual,
+    const s_input_observation *expected)
+{
+    CHECK(actual->type == expected->type && actual->ticks == expected->ticks);
+    CHECK(actual->focused == expected->focused);
+    CHECK(actual->host_suppressed == expected->host_suppressed);
+    switch(actual->type)
+    {
+        case INPUT_OBSERVATION_EVENT:
+            check_event(&actual->data.event, &expected->data.event);
+            break;
+        case INPUT_OBSERVATION_TOUCH:
+            CHECK(actual->data.touch == expected->data.touch);
+            break;
+        case INPUT_OBSERVATION_SNAPSHOT:
+            check_devices(&actual->data.snapshot, &expected->data.snapshot);
+            break;
+        default:
+            break;
+    }
+}
+
 static void check_frame(const s_input_frame *actual, const s_input_frame *expected)
 {
     size_t index;
@@ -127,8 +149,12 @@ static void check_frame(const s_input_frame *actual, const s_input_frame *expect
     for(index = 0; index < actual->event_count; ++index)
     {
         CHECK(actual->events[index].player_index == expected->events[index].player_index);
+        CHECK(actual->events[index].observation_index == expected->events[index].observation_index);
         check_event(&actual->events[index].event, &expected->events[index].event);
     }
+    CHECK(actual->observation_count == expected->observation_count);
+    for(index = 0; index < actual->observation_count; ++index)
+        check_observation(&actual->observations[index], &expected->observations[index]);
 }
 
 static void frame_lifecycle(void)
@@ -141,6 +167,8 @@ static void frame_lifecycle(void)
     unsigned calls = allocation_calls;
     input_frame_init(&frame);
     CHECK(!frame.events && !frame.event_count && !frame.event_capacity);
+    CHECK(!frame.observations && !frame.observation_count && !frame.observation_capacity);
+    CHECK(input_frame_valid_storage(&frame) && input_frame_valid(&frame));
     check_devices(&frame.devices, &empty);
     CHECK(input_frame_reserve(&frame, 0));
     CHECK(allocation_calls == calls);
@@ -150,6 +178,7 @@ static void frame_lifecycle(void)
     capacity = frame.event_capacity;
     calls = allocation_calls;
     CHECK(input_frame_append(&frame, 0, &event));
+    CHECK(frame.events[0].observation_index == INPUT_FRAME_OBSERVATION_NONE);
     frame.devices.keyboard[4] = 1;
     frame.devices.keyboard_suppressed[5] = 1;
     frame.devices.focused = 1;
@@ -167,6 +196,8 @@ static void frame_lifecycle(void)
     input_frame_reset(NULL);
     input_frame_free(NULL);
     CHECK(!input_frame_reserve(NULL, 1));
+    CHECK(!input_frame_reserve_observations(NULL, 1));
+    CHECK(!input_frame_valid(NULL));
     CHECK(!input_frame_append(NULL, 0, &event));
     CHECK(!input_frame_copy(NULL, &frame));
     CHECK(!input_frame_copy(&frame, NULL));
@@ -497,6 +528,317 @@ static void frame_discard(void)
     input_frame_free(&saved);
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Physical observations exist without recipients. Routed copies retain their
+ * origin even when ownership changes remove other routes from the builder. */
+static void frame_observations(void)
+{
+    s_input_frame frame, saved;
+    s_input_observation observation = {0};
+    s_player_input_event event;
+    size_t key_index, text_index, focus_index, reset_index, index;
+    input_frame_init(&frame);
+    input_frame_init(&saved);
+    observation.type = INPUT_OBSERVATION_EVENT;
+    observation.focused = 1;
+    observation.host_suppressed = 1;
+    observation.ticks = 90;
+    observation.data.event = frame_event(INPUT_EVENT_KEY_PRESS, 40, 10);
+    observation.data.event.time = observation.data.event.held_ticks = 123;
+    observation.data.event.sequence = observation.data.event.queued_sequence = 124;
+    observation.data.event.handled = 1;
+    CHECK(input_frame_append_observation(&frame, &observation, &key_index));
+    CHECK(key_index == 0 && frame.observation_count == 1 && !frame.event_count);
+    CHECK(input_frame_valid(&frame));
+    event = frame.observations[0].data.event;
+    CHECK(event.ticks == 90 && event.device == INPUT_DEVICE_KEYBOARD);
+    CHECK(!event.time && !event.held_ticks && !event.sequence && !event.queued_sequence && !event.handled);
+    CHECK(input_frame_append_linked(&frame, 0, &event, key_index));
+    CHECK(input_frame_append_linked(&frame, 2, &event, key_index));
+
+    observation.host_suppressed = 0;
+    observation.ticks = 5; /* Equal/backward clocks do not reorder collection. */
+    observation.data.event = frame_event(INPUT_EVENT_TEXT_INPUT, 0, 12);
+    strcpy(observation.data.event.text, "caf\xc3\xa9");
+    CHECK(input_frame_append_observation(&frame, &observation, &text_index));
+    CHECK(input_frame_append_linked(&frame, 0,
+        &frame.observations[text_index].data.event, text_index));
+    memset(observation.data.event.text, 'x', sizeof(observation.data.event.text));
+    CHECK(!strcmp(frame.observations[text_index].data.event.text, "caf\xc3\xa9"));
+
+    observation.type = INPUT_OBSERVATION_FOCUS;
+    observation.focused = 0;
+    observation.ticks = 5;
+    CHECK(input_frame_append_observation(&frame, &observation, &focus_index));
+    observation.type = INPUT_OBSERVATION_EVENT;
+    observation.data.event = frame_event(INPUT_EVENT_RESET, 0, 5);
+    observation.data.event.device = INPUT_DEVICE_NONE;
+    observation.data.event.device_index = -1;
+    CHECK(input_frame_append_observation(&frame, &observation, &reset_index));
+    CHECK(input_frame_append_linked(&frame, 0,
+        &frame.observations[reset_index].data.event, reset_index));
+    CHECK(focus_index + 1 == reset_index);
+    CHECK(!input_frame_append_linked(&frame, 1,
+        &frame.observations[reset_index].data.event, focus_index));
+
+    observation.type = INPUT_OBSERVATION_TOUCH;
+    observation.ticks = UINT64_MAX;
+    observation.data.touch = (UINT64_C(1) << 63) | 1;
+    CHECK(input_frame_append_observation(&frame, &observation, NULL));
+    observation.type = INPUT_OBSERVATION_SNAPSHOT;
+    memset(&observation.data.snapshot, 0, sizeof(observation.data.snapshot));
+    observation.focused = 1;
+    observation.ticks = 0;
+    observation.data.snapshot.focused = 0;
+    observation.data.snapshot.ticks = 77;
+    observation.data.snapshot.keyboard[40] = 1;
+    observation.data.snapshot.keyboard_suppressed[40] = 1;
+    observation.data.snapshot.controllers[3] = UINT64_C(1) << 63;
+    observation.data.snapshot.touch = 3;
+    CHECK(input_frame_append_observation(&frame, &observation, &index));
+    CHECK(frame.observations[index].data.snapshot.focused == 1);
+    CHECK(frame.observations[index].data.snapshot.ticks == 0);
+    CHECK(frame.observations[index].data.snapshot.keyboard_suppressed[40]);
+    CHECK(input_frame_valid(&frame));
+
+    /* Origin identity is independent of route-array order. A late fan-out
+     * still refers to its original source, without creating a second press. */
+    CHECK(input_frame_append_linked(&frame, 3,
+        &frame.observations[key_index].data.event, key_index));
+    CHECK(input_frame_copy(&saved, &frame));
+    CHECK(saved.observations != frame.observations && saved.events != frame.events);
+    input_frame_discard_device(&frame, 0, INPUT_DEVICE_KEYBOARD, -1);
+    CHECK(frame.event_count == 3 && frame.observation_count == saved.observation_count);
+    CHECK(frame.events[0].player_index == 2 && frame.events[0].observation_index == key_index);
+    CHECK(frame.events[1].observation_index == reset_index);
+    CHECK(frame.events[2].player_index == 3 && frame.events[2].observation_index == key_index);
+    for(index = 0; index < frame.observation_count; ++index)
+        check_observation(&frame.observations[index], &saved.observations[index]);
+    input_frame_discard_device(&frame, 0, INPUT_DEVICE_NONE, -1);
+    CHECK(frame.event_count == 2 && frame.observation_count == saved.observation_count);
+    CHECK(input_frame_valid(&frame) && input_frame_valid(&saved));
+    input_frame_swap(&frame, &saved);
+    CHECK(frame.event_count == 5 && saved.event_count == 2);
+    CHECK(input_frame_valid(&frame) && input_frame_valid(&saved));
+    input_frame_free(&frame);
+    CHECK(saved.observation_count == 6);
+    CHECK(!strcmp(saved.observations[text_index].data.event.text, "caf\xc3\xa9"));
+    input_frame_free(&saved);
+    CHECK(live_allocations == 0);
+}
+
+static void observation_growth_and_alias(void)
+{
+    s_input_frame frame;
+    s_input_observation observation = {0}, first;
+    size_t index, capacity;
+    uintptr_t old_address;
+    unsigned calls;
+    input_frame_init(&frame);
+    observation.type = INPUT_OBSERVATION_EVENT;
+    observation.focused = 1;
+    observation.data.event = frame_event(INPUT_EVENT_CONTROLLER_PRESS, 63, 1);
+    observation.data.event.device_index = 3;
+    CHECK(input_frame_append_observation(&frame, &observation, &index));
+    capacity = frame.observation_capacity;
+    first = frame.observations[0];
+    CHECK(input_frame_append_linked(&frame, 2, &frame.observations[0].data.event, 0));
+    for(index = 1; index < capacity; ++index)
+    {
+        observation.ticks = index;
+        CHECK(input_frame_append_observation(&frame, &observation, NULL));
+    }
+    old_address = (uintptr_t)frame.observations;
+    index = 71;
+    fail_allocation = 1;
+    CHECK(!input_frame_append_observation(&frame, &frame.observations[0], &index));
+    CHECK(index == 71 && frame.observation_count == capacity);
+    CHECK((uintptr_t)frame.observations == old_address);
+    fail_allocation = 0;
+    CHECK(input_frame_append_observation(&frame, &frame.observations[0], &index));
+    CHECK(index == capacity && (uintptr_t)frame.observations != old_address);
+    check_observation(&frame.observations[index], &first);
+    CHECK(frame.events[0].observation_index == 0 && input_frame_valid(&frame));
+    while(frame.event_count < frame.event_capacity)
+        CHECK(input_frame_append_linked(&frame, 1, &frame.events[0].event, 0));
+    old_address = (uintptr_t)frame.events;
+    CHECK(input_frame_append_linked(&frame, 2, &frame.events[0].event, 0));
+    CHECK((uintptr_t)frame.events != old_address && input_frame_valid(&frame));
+    old_address = (uintptr_t)frame.observations;
+    capacity = frame.observation_capacity;
+    calls = allocation_calls;
+    input_frame_reset(&frame);
+    CHECK(!frame.event_count && !frame.observation_count);
+    CHECK((uintptr_t)frame.observations == old_address && frame.observation_capacity == capacity);
+    CHECK(input_frame_append_observation(&frame, &first, &index));
+    CHECK(index == 0 && allocation_calls == calls);
+    input_frame_free(&frame);
+    CHECK(!frame.observations && !frame.observation_count && !frame.observation_capacity);
+    input_frame_free(&frame);
+    CHECK(live_allocations == 0);
+}
+
+static void observation_validation(void)
+{
+    s_input_frame frame;
+    s_input_observation observation = {0};
+    s_player_input_event event;
+    size_t index = 17;
+    unsigned calls = allocation_calls;
+    input_frame_init(&frame);
+    CHECK(!input_frame_append_observation(NULL, &observation, &index));
+    CHECK(!input_frame_append_observation(&frame, NULL, &index));
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    observation.type = INPUT_OBSERVATION_END;
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    observation.type = INPUT_OBSERVATION_EVENT;
+    observation.data.event = frame_event(INPUT_EVENT_KEY_PRESS, 4, 0);
+    observation.focused = 2;
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    observation.focused = 0;
+    observation.host_suppressed = -1;
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    observation.host_suppressed = 0;
+    observation.data.event.type = INPUT_EVENT_KEY_HOLD;
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    observation.data.event = frame_event(INPUT_EVENT_KEY_RELEASE, PLAYER_INPUT_KEY_COUNT, 0);
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    observation.data.event = frame_event(INPUT_EVENT_CONTROLLER_RELEASE, 0, 0);
+    observation.data.event.device_index = PLAYER_INPUT_CONTROLLER_COUNT;
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    observation.data.event = frame_event(INPUT_EVENT_RESET, 0, 0);
+    observation.data.event.device = INPUT_DEVICE_CONTROLLER;
+    observation.data.event.device_index = -2;
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    observation.data.event = frame_event(INPUT_EVENT_TEXT_INPUT, 0, 0);
+    strcpy(observation.data.event.text, "\xed\xa0\x80");
+    CHECK(!input_frame_append_observation(&frame, &observation, &index));
+    CHECK(index == 17 && allocation_calls == calls && !frame.observation_count);
+    CHECK(!input_frame_reserve_observations(&frame, SIZE_MAX));
+    CHECK(!input_frame_reserve_observations(&frame,
+        SIZE_MAX / sizeof(*frame.observations) + 1));
+    CHECK(allocation_calls == calls);
+
+    observation.data.event = frame_event(INPUT_EVENT_KEY_PRESS, 4, 77);
+    observation.ticks = 100;
+    CHECK(input_frame_append_observation(&frame, &observation, &index));
+    event = frame.observations[index].data.event;
+    CHECK(!input_frame_append_linked(&frame, 0, &event, frame.observation_count));
+    CHECK(!input_frame_append_linked(&frame, 0, &event, INPUT_FRAME_OBSERVATION_NONE));
+    event.code = 5;
+    CHECK(!input_frame_append_linked(&frame, 0, &event, index));
+    CHECK(!frame.event_count);
+    event = frame.observations[index].data.event;
+    event.handled = 1;
+    event.sequence = event.held_ticks = 55;
+    CHECK(input_frame_append_linked(&frame, 0, &event, index));
+    CHECK(input_frame_valid(&frame));
+    frame.events[0].observation_index = frame.observation_count;
+    CHECK(!input_frame_valid(&frame));
+    frame.events[0].observation_index = index;
+    frame.events[0].event.code = 5;
+    CHECK(!input_frame_valid(&frame));
+    frame.events[0].event.code = 4;
+    frame.events[0].event.held_ticks = 123;
+    CHECK(!input_frame_valid(&frame));
+    frame.events[0].event.held_ticks = 0;
+    frame.observations[index].focused = -1;
+    CHECK(!input_frame_valid(&frame));
+    frame.observations[index].focused = 0;
+    frame.observations[index].data.event.ticks = 99;
+    CHECK(!input_frame_valid(&frame));
+    frame.observations[index].data.event.ticks = 100;
+    frame.observations[index].data.event.handled = 1;
+    CHECK(!input_frame_valid(&frame));
+    frame.observations[index].data.event.handled = 0;
+    CHECK(input_frame_valid(&frame));
+    observation.type = INPUT_OBSERVATION_FOCUS;
+    CHECK(input_frame_append_observation(&frame, &observation, &index));
+    frame.events[0].observation_index = index;
+    CHECK(!input_frame_valid(&frame));
+    frame.events[0].observation_index = INPUT_FRAME_OBSERVATION_NONE;
+    CHECK(input_frame_valid(&frame));
+    input_frame_free(&frame);
+}
+
+static void observation_copy_failures(void)
+{
+    s_input_frame frame, saved, larger, empty;
+    s_input_observation observation = {0};
+    s_input_observation *observation_storage;
+    s_input_frame_event *event_storage;
+    size_t index, capacity, observation_capacity;
+    unsigned live_before, calls;
+    input_frame_init(&frame);
+    input_frame_init(&saved);
+    input_frame_init(&larger);
+    input_frame_init(&empty);
+    observation.type = INPUT_OBSERVATION_EVENT;
+    observation.focused = 1;
+    observation.data.event = frame_event(INPUT_EVENT_KEY_PRESS, 4, 0);
+    fail_allocation = 1;
+    index = 51;
+    CHECK(!input_frame_append_observation(&empty, &observation, &index));
+    CHECK(index == 51 && !empty.observations && !empty.observation_count);
+    fail_allocation = 0;
+    CHECK(input_frame_append_observation(&frame, &observation, &index));
+    CHECK(input_frame_append_linked(&frame, 0, &frame.observations[index].data.event, index));
+    CHECK(input_frame_copy(&saved, &frame));
+    capacity = frame.event_capacity;
+    observation_capacity = frame.observation_capacity;
+    for(index = 0; index <= capacity; ++index)
+    {
+        size_t origin;
+        observation.ticks = index;
+        CHECK(input_frame_append_observation(&larger, &observation, &origin));
+        CHECK(input_frame_append_linked(&larger, 1, &larger.observations[origin].data.event, origin));
+    }
+    larger.devices.ticks = 999;
+    event_storage = frame.events;
+    observation_storage = frame.observations;
+    live_before = live_allocations;
+    fail_allocation_call = allocation_calls + 2;
+    CHECK(!input_frame_copy(&frame, &larger));
+    CHECK(allocation_calls == fail_allocation_call && live_allocations == live_before);
+    CHECK(frame.events == event_storage && frame.event_capacity == capacity);
+    CHECK(frame.observations == observation_storage && frame.observation_capacity == observation_capacity);
+    check_frame(&frame, &saved);
+    fail_allocation_call = allocation_calls + 2;
+    CHECK(!input_frame_copy(&empty, &larger));
+    CHECK(!empty.events && !empty.observations && !empty.event_capacity && !empty.observation_capacity);
+    CHECK(!empty.event_count && !empty.observation_count && live_allocations == live_before);
+    fail_allocation_call = 0;
+
+    /* Reusing an existing event allocation must not overwrite its contents
+     * before a needed observation allocation succeeds. */
+    CHECK(input_frame_reserve(&frame, larger.event_count));
+    event_storage = frame.events;
+    capacity = frame.event_capacity;
+    fail_allocation = 1;
+    CHECK(!input_frame_copy(&frame, &larger));
+    CHECK(frame.events == event_storage && frame.event_capacity == capacity);
+    CHECK(frame.observations == observation_storage && frame.observation_capacity == observation_capacity);
+    check_frame(&frame, &saved);
+    CHECK(!input_frame_reserve_observations(&frame, observation_capacity + 1));
+    CHECK(frame.observations == observation_storage && frame.observation_capacity == observation_capacity);
+    fail_allocation = 0;
+    CHECK(input_frame_copy(&frame, &larger));
+    check_frame(&frame, &larger);
+    CHECK(input_frame_valid(&frame));
+    calls = allocation_calls;
+    fail_allocation = 1;
+    CHECK(input_frame_copy(&frame, &saved));
+    CHECK(input_frame_copy(&frame, &frame));
+    CHECK(allocation_calls == calls);
+    fail_allocation = 0;
+    check_frame(&frame, &saved);
+    input_frame_free(&frame);
+    input_frame_free(&saved);
+    input_frame_free(&larger);
+    input_frame_free(&empty);
+    CHECK(live_allocations == 0);
+}
+
 int main(void)
 {
     frame_lifecycle();
@@ -506,6 +848,10 @@ int main(void)
     frame_allocation_failures();
     frame_validation();
     frame_discard();
+    frame_observations();
+    observation_growth_and_alias();
+    observation_validation();
+    observation_copy_failures();
     CHECK(live_allocations == 0);
     printf("Input frame tests passed: %u checks.\n", checks);
     return 0;

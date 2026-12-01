@@ -92,10 +92,49 @@ extern SDL_Window *window;
 extern s_videomodes stored_videomodes;
 extern int stretch;
 
-static void input_append(s_player_input *input, const s_player_input_event *event)
+/* Damon V. Caskey - 2026-11-30
+ * Physical observations precede creator routing. Several routed copies may
+ * refer to one observation, and an unowned source still has a complete trace.
+ */
+static size_t input_observe(const s_input_observation *observation)
+{
+    size_t index = INPUT_FRAME_OBSERVATION_NONE;
+    if(!input_collection_failed &&
+       !input_frame_append_observation(&input_live_pending, observation, &index))
+    {
+        input_collection_failed = 1;
+        borShutdown(1, "Unable to collect player input observation.");
+    }
+    return index;
+}
+
+static size_t input_observe_event(const s_player_input_event *event,
+                                  int host_suppressed)
+{
+    s_input_observation observation = {0};
+    observation.type = INPUT_OBSERVATION_EVENT;
+    observation.ticks = event->ticks;
+    observation.focused = input_window_focused;
+    observation.host_suppressed = host_suppressed != 0;
+    observation.data.event = *event;
+    return input_observe(&observation);
+}
+
+static void input_observe_focus(uint64_t ticks)
+{
+    s_input_observation observation = {0};
+    observation.type = INPUT_OBSERVATION_FOCUS;
+    observation.ticks = ticks;
+    observation.focused = input_window_focused;
+    input_observe(&observation);
+}
+
+static void input_append(s_player_input *input, const s_player_input_event *event,
+                         size_t observation_index)
 {
     if(input && !input_collection_failed &&
-       !input_frame_append(&input_live_pending, input->player_index, event))
+       !input_frame_append_linked(&input_live_pending, input->player_index,
+                                 event, observation_index))
     {
         input_collection_failed = 1;
         borShutdown(1, "Unable to collect player input frame.");
@@ -320,20 +359,22 @@ static void input_controller_change(int slot, uint64_t next, uint64_t ticks)
     if(slot < 0 || slot >= JOY_LIST_TOTAL) return;
     changed = input_controller_physical[slot] ^ next;
     input_controller_physical[slot] = next;
-    if(!input_window_focused) return;
     for(code = 0; code < JOY_MAX_INPUTS; ++code)
         if(changed & (UINT64_C(1) << code))
         {
             s_player_input_event event = {0};
+            size_t observation_index;
             event.device = INPUT_DEVICE_CONTROLLER;
             event.device_index = slot;
             event.code = code;
             event.type = next & (UINT64_C(1) << code) ?
                 INPUT_EVENT_CONTROLLER_PRESS : INPUT_EVENT_CONTROLLER_RELEASE;
             event.ticks = ticks;
+            observation_index = input_observe_event(&event, 0);
+            if(!input_window_focused) continue;
             for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
                 if(input_controller_player(slot, player_index))
-                    input_append(input_players[player_index], &event);
+                    input_append(input_players[player_index], &event, observation_index);
         }
 }
 
@@ -341,13 +382,15 @@ static void input_reset_event(int device, int slot, uint64_t ticks)
 {
     int player_index;
     s_player_input_event event = {0};
+    size_t observation_index;
     event.type = INPUT_EVENT_RESET;
     event.device = device;
     event.device_index = slot;
     event.ticks = ticks;
+    observation_index = input_observe_event(&event, 0);
     for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
         if(device != INPUT_DEVICE_CONTROLLER || input_controller_player(slot, player_index))
-            input_append(input_players[player_index], &event);
+            input_append(input_players[player_index], &event, observation_index);
 }
 
 /* Map absolute coordinates and motion through the same scene rectangle used
@@ -457,7 +500,8 @@ static void input_collect_sdl_event(const SDL_Event *source)
 {
     s_player_input_event event = {0};
     s_player_input *owner = NULL;
-    int slot, bit;
+    int slot, bit, host_suppressed = 0;
+    size_t observation_index;
     uint64_t next;
     event.ticks = source->common.timestamp;
     if(source->type == SDL_WINDOWEVENT)
@@ -465,6 +509,7 @@ static void input_collect_sdl_event(const SDL_Event *source)
         if(source->window.event == SDL_WINDOWEVENT_FOCUS_LOST)
         {
             input_window_focused = 0;
+            input_observe_focus(event.ticks);
             SDL_StopTextInput();
             SDL_SetRelativeMouseMode(SDL_FALSE);
             input_reset_event(INPUT_DEVICE_NONE, -1, event.ticks);
@@ -473,6 +518,7 @@ static void input_collect_sdl_event(const SDL_Event *source)
         {
             input_window_focused = 1;
             input_focus_regained = 1;
+            input_observe_focus(event.ticks);
             if(control_input_get_text(input_keyboard_player)) SDL_StartTextInput();
             if(control_input_get_mouse_mode(input_mouse_player))
                 SDL_SetRelativeMouseMode(SDL_TRUE);
@@ -492,13 +538,15 @@ static void input_collect_sdl_event(const SDL_Event *source)
             if(event.code < 0 || event.code >= PLAYER_INPUT_KEY_COUNT) return;
             if(source->type == SDL_KEYUP) input_host_shortcut_keys[event.code] = 0;
             if(input_keyboard_player >= 0) owner = input_players[input_keyboard_player];
-            if(!owner) input_native_shortcut(&event, input_host_shortcut_keys);
+            if(!owner)
+                host_suppressed = input_native_shortcut(&event, input_host_shortcut_keys);
+            host_suppressed |= input_host_shortcut_keys[event.code] != 0;
             break;
 
         case SDL_TEXTINPUT:
         case SDL_TEXTEDITING:
-            if(!control_input_get_text(input_keyboard_player)) return;
-            owner = input_players[input_keyboard_player];
+            if(control_input_get_text(input_keyboard_player))
+                owner = input_players[input_keyboard_player];
             event.device = INPUT_DEVICE_KEYBOARD;
             event.type = source->type == SDL_TEXTINPUT ?
                 INPUT_EVENT_TEXT_INPUT : INPUT_EVENT_TEXT_EDITING;
@@ -610,6 +658,7 @@ static void input_collect_sdl_event(const SDL_Event *source)
 
         case SDL_APP_WILLENTERBACKGROUND:
             input_window_focused = 0;
+            input_observe_focus(event.ticks);
             SDL_StopTextInput();
             SDL_SetRelativeMouseMode(SDL_FALSE);
             input_reset_event(INPUT_DEVICE_NONE, -1, event.ticks);
@@ -617,7 +666,8 @@ static void input_collect_sdl_event(const SDL_Event *source)
         default:
             return;
     }
-    if(input_window_focused) input_append(owner, &event);
+    observation_index = input_observe_event(&event, host_suppressed);
+    if(input_window_focused) input_append(owner, &event, observation_index);
 }
 
 int sdl_game_started  = 0;
@@ -635,6 +685,20 @@ static void clear_android_touch(void)
 {
     memset(&touch_info, 0, sizeof(touch_info));
     memset(touchstates, 0, sizeof(unsigned) * MAXTOUCHB);
+}
+
+/* Capture the logical mask immediately after each Android finger event.
+ * Final snapshots alone cannot retain a tap released during the same poll. */
+static void input_observe_touch(uint64_t ticks)
+{
+    s_input_observation observation = {0};
+    int button;
+    observation.type = INPUT_OBSERVATION_TOUCH;
+    observation.ticks = ticks;
+    observation.focused = input_window_focused;
+    for(button = 0; button < MAXTOUCHB && button < JOY_MAX_INPUTS; ++button)
+        if(touchstates[button]) observation.data.touch |= UINT64_C(1) << button;
+    input_observe(&observation);
 }
 #endif
 
@@ -664,10 +728,14 @@ static void getPads(void)
 #ifdef ANDROID
 			case SDL_APP_WILLENTERBACKGROUND:
 				clear_android_touch();
+				input_observe_touch(ev.common.timestamp);
 				break;
 			case SDL_WINDOWEVENT:
 				if(ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+				{
 					clear_android_touch();
+					input_observe_touch(ev.common.timestamp);
+				}
 				break;
 			case SDL_FINGERDOWN:
 			{
@@ -691,6 +759,7 @@ static void getPads(void)
 					}
 				}
 				control_update_android_touch(&touch_info, MAX_POINTERS, NULL, NULL);
+				input_observe_touch(ev.common.timestamp);
 			}
 				break;
 			case SDL_FINGERUP:
@@ -705,6 +774,7 @@ static void getPads(void)
 					}
 				}
 				control_update_android_touch(&touch_info, MAX_POINTERS, NULL, NULL);
+				input_observe_touch(ev.common.timestamp);
 			}
 				break;
 			case SDL_FINGERMOTION:
@@ -721,6 +791,7 @@ static void getPads(void)
 					}
 				}
 				control_update_android_touch(&touch_info, MAX_POINTERS, NULL, NULL);
+				input_observe_touch(ev.common.timestamp);
 			}
 				break;
 #endif
@@ -1029,6 +1100,9 @@ void control_exit()
 #ifdef ANDROID
 	clear_android_touch();
 #endif
+    /* Teardown can follow the final player unregister. Closing a held pad
+     * records its reset first, then releases unused native-only trace data. */
+    input_release_unused_frames();
 }
 
 /*
@@ -1487,6 +1561,7 @@ static int input_collect_live(s_playercontrols **playercontrols, int numplayers)
 {
     const Uint8 *keyboard;
     s_input_device_state *devices = &input_live_pending.devices;
+    s_input_observation observation = {0};
     int focus_regained = devices->focus_regained;
     int player, slot, count = 0;
     if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS || input_collection_failed)
@@ -1522,7 +1597,14 @@ static int input_collect_live(s_playercontrols **playercontrols, int numplayers)
     /* Loading polls retain regain in the builder with its queued RESET.
      * Explicit application must never inherit a newer live focus observation. */
     input_focus_regained = 0;
-    return 1;
+    /* Each completed poll keeps its own value checkpoint. Loading can poll
+     * several times before delivery, including changes with no SDL event. */
+    observation.type = INPUT_OBSERVATION_SNAPSHOT;
+    observation.ticks = devices->ticks;
+    observation.focused = devices->focused;
+    observation.data.snapshot = *devices;
+    input_observe(&observation);
+    return !input_collection_failed;
 }
 
 int control_collect_input(s_playercontrols **playercontrols, int numplayers,
@@ -1728,7 +1810,7 @@ int control_apply_input(s_playercontrols **playercontrols, int numplayers,
     size_t index;
     int player_index;
     if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS ||
-       !input_frame_valid_storage(frame) || input_active_devices || input_active_frame)
+       !input_frame_valid(frame) || input_active_devices || input_active_frame)
         return 0;
 
     for(index = 0; index < frame->event_count; ++index)
@@ -1773,8 +1855,13 @@ int control_apply_input(s_playercontrols **playercontrols, int numplayers,
 void control_update(s_playercontrols **playercontrols, int numplayers)
 {
     if(input_collect_live(playercontrols, numplayers) && !input_active_devices)
+    {
         control_apply_input_common(playercontrols, numplayers,
             &input_live_pending.devices, 0, 0);
+        /* Legacy native-only loading has no future creator recipient. Keep
+         * its polling bounded; explicit collection still owns the trace. */
+        input_release_unused_frames();
+    }
 }
 
 void control_update_input(s_playercontrols **playercontrols, int numplayers,

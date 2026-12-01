@@ -8,9 +8,10 @@ controller bindings. The new keyboard/text and mouse event routes are opt-in.
 
 Physical collection and input application have separate engine entry points.
 `control_collect_input()` polls the platform and returns an owned `s_input_frame`:
-the device snapshot together with ordered source events and their original
-destination player indexes. Capturing another frame cannot change a retained
-frame's events, text, routing, or device values.
+the latest device snapshot, an ordered physical observation stream, and routed
+creator events with their original destination player indexes. Capturing another
+frame cannot change a retained frame's observations, events, text, routing, or
+device values.
 
 The snapshot contains shared keyboard state, normalized controller masks,
 logical touch actions, focus state, controller enablement, and one timestamp
@@ -19,8 +20,51 @@ owner is copied with the snapshot. Creator handling and processing config
 remain application state. Several players can continue using shared keyboard
 bindings while only the keyboard owner receives raw keyboard/text callbacks.
 
-`control_apply_input()` validates the recipients and stages working copies of
-all source events before running any hooks. Player queues own those mutable
+### Physical observations and player recipients
+
+Physical observations exist independently of callback ownership. Keyboard
+transitions remain in the source frame when the keyboard owner is `-1`.
+Controller transitions are captured once before routing to their recipients.
+Android touch records its logical action state after each finger event, so a
+press and release within the same poll remain distinct observations even when
+the final held state is empty.
+
+| Observation | Retained source information |
+| --- | --- |
+| Event | Normalized keyboard, controller, pointer, text, or reset values. |
+| Touch | Logical touch action mask at that point in collection order. |
+| Focus | Focus loss or regain at its original position in the stream. |
+| Snapshot | Complete device state at the end of each collection poll. |
+
+Each observation records its timestamp and focus state. Keyboard shortcuts
+handled by the host without a keyboard owner also retain their suppression
+decision on that observation. Creator handling is still an application result.
+Vector order defines source order; timestamps do not identify observations and
+do not need to be unique. Poll snapshots preserve intermediate state changes
+across loading polls without inventing physical press or release events from
+those snapshots.
+
+Ordered focus observations identify the actual transitions. The existing
+snapshot `focus_regained` field remains latched across loading polls until the
+frame is detached, so several checkpoints can carry the same pending recovery.
+Those repeated snapshot values do not represent additional focus events.
+
+Routed records refer to their source observation by frame-local index. Several
+recipients can refer to the same observation. Removing a recipient does not
+remove the shared physical observation or renumber its index. Existing manually
+built routed events can use `INPUT_FRAME_OBSERVATION_NONE` when no source link
+is supplied.
+
+This trace prepares native transition delivery and recording. Current native
+mapping still uses the final device snapshot; capturing a short tap does not
+yet make native gameplay consume it. Callback order, native control behavior,
+and script timing retain their existing contracts in this step.
+
+### Applying a frame
+
+`control_apply_input()` validates source payloads, observation links, and
+recipients before staging working copies of the routed events. Linked event
+values must match their source observation. Player queues own those mutable
 copies. Consuming an event or changing ownership can cancel its remaining
 working events without editing the source frame or redirecting its records to
 another player. Callback scheduling remains the existing player order; source
@@ -38,10 +82,17 @@ application takes its source from the supplied frame, without adding or
 automatically draining observations from the newer live builder.
 
 Explicit ownership, mouse-mode, player reset, and unregister operations discard
-matching observations still in the live builder. Frames already returned to a
-caller retain their original values and recipients. Reapplying a retained frame
-requires the appropriate application state; copying source input does not
-restore players, scripts, input admission history, or the rest of the world.
+matching routed records still in the live builder. Shared physical observations
+remain available to other native consumers. Frames already returned to a caller
+retain their original values and recipients. Reapplying a retained frame requires
+the appropriate application state; copying source input does not restore players,
+scripts, input admission history, or the rest of the world.
+
+Unregistering the final player ends the backend's pending capture lifetime and
+releases its retained buffers after any active application finishes. Detached
+frames remain owned by their callers. Native-only loading polls with no
+registered player inputs do not retain an accumulating gameplay trace; explicit
+collection can still return physical observations without any callback owner.
 
 ### Engine frame ownership
 
@@ -49,10 +100,17 @@ Initialize an engine frame with `input_frame_init()` or zero initialization
 before its first use. Successful collection replaces its previous contents.
 `input_frame_copy()` makes an independent deep copy; assigning an owning frame
 struct does not. `input_frame_reset()` clears the frame while retaining peak
-event capacity, and `input_frame_free()` releases its storage. Collection and
-application return true on success. Invalid frames or failed staging return
-false before callbacks run. Reentrant explicit application returns false and
-leaves the caller's frame available for a later safe boundary.
+event and observation capacities, and `input_frame_free()` releases both owned
+arrays. Collection and application return true on success. Invalid frames or
+failed staging return false before callbacks run. Reentrant explicit application
+returns false and leaves the caller's frame available for a later safe boundary.
+
+Engine producers can append physical values with `input_frame_append_observation()`
+and add a recipient with `input_frame_append_linked()`. The latter requires a
+matching event observation. The original `input_frame_append()` builds an
+explicitly unlinked routed record. Observation-level `ticks` and `focused` are
+authoritative; appending normalizes the duplicate event or snapshot fields from
+them. `input_frame_valid()` checks the complete source and its links before use.
 
 Source records contain physical transitions, repeats, committed/composition
 text, normalized pointer values, and resets. The frame builder rejects generated

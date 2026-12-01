@@ -332,6 +332,82 @@ static int copy_event(s_player_input_event *copy,
     return 1;
 }
 
+static int copy_source_event(s_player_input_event *copy,
+    const s_player_input_event *event)
+{
+    if(!copy_event(copy, event) || is_hold(copy->type)) return 0;
+    copy->handled = 0;
+    copy->time = copy->sequence = copy->queued_sequence = copy->held_ticks = 0;
+    return 1;
+}
+
+/* Compare source fields individually; structure padding is not identity.
+ * Scalar coordinate copies preserve their exact representation, including
+ * values supplied by a virtual producer. */
+static int same_source_event(const s_player_input_event *first,
+    const s_player_input_event *second)
+{
+    return first->type == second->type && first->device == second->device
+        && first->device_index == second->device_index && first->code == second->code
+        && first->keycode == second->keycode && first->modifiers == second->modifiers
+        && first->value == second->value && first->length == second->length
+        && !memcmp(&first->x, &second->x, sizeof(first->x))
+        && !memcmp(&first->y, &second->y, sizeof(first->y))
+        && !memcmp(&first->dx, &second->dx, sizeof(first->dx))
+        && !memcmp(&first->dy, &second->dy, sizeof(first->dy))
+        && first->inside == second->inside
+        && !memcmp(first->text, second->text, sizeof(first->text))
+        && first->time == second->time && first->ticks == second->ticks
+        && first->sequence == second->sequence
+        && first->queued_sequence == second->queued_sequence
+        && first->held_ticks == second->held_ticks && first->handled == second->handled;
+}
+
+static int copy_observation(s_input_observation *copy,
+    const s_input_observation *observation)
+{
+    if(!observation || observation->type <= INPUT_OBSERVATION_NONE
+        || observation->type >= INPUT_OBSERVATION_END
+        || (observation->focused != 0 && observation->focused != 1)
+        || (observation->host_suppressed != 0 && observation->host_suppressed != 1))
+        return 0;
+    memset(copy, 0, sizeof(*copy));
+    copy->type = observation->type;
+    copy->ticks = observation->ticks;
+    copy->focused = observation->focused;
+    copy->host_suppressed = observation->host_suppressed;
+    switch(copy->type)
+    {
+        case INPUT_OBSERVATION_EVENT:
+            if(!copy_source_event(&copy->data.event, &observation->data.event)) return 0;
+            copy->data.event.ticks = copy->ticks;
+            break;
+        case INPUT_OBSERVATION_TOUCH:
+            copy->data.touch = observation->data.touch;
+            break;
+        case INPUT_OBSERVATION_SNAPSHOT:
+            copy->data.snapshot = observation->data.snapshot;
+            copy->data.snapshot.ticks = copy->ticks;
+            copy->data.snapshot.focused = copy->focused;
+            break;
+        default:
+            break;
+    }
+    return 1;
+}
+
+static int valid_observation(const s_input_observation *observation)
+{
+    s_input_observation copy;
+    if(!copy_observation(&copy, observation)) return 0;
+    if(copy.type == INPUT_OBSERVATION_EVENT)
+        return same_source_event(&copy.data.event, &observation->data.event);
+    if(copy.type == INPUT_OBSERVATION_SNAPSHOT)
+        return observation->data.snapshot.ticks == observation->ticks
+            && observation->data.snapshot.focused == observation->focused;
+    return 1;
+}
+
 /*
  * Damon V. Caskey
  * 2026-11-30
@@ -350,12 +426,14 @@ void input_frame_reset(s_input_frame *frame)
     if(!frame) return;
     memset(&frame->devices, 0, sizeof(frame->devices));
     frame->event_count = 0;
+    frame->observation_count = 0;
 }
 
 void input_frame_free(s_input_frame *frame)
 {
     if(!frame) return;
     (free)(frame->events);
+    (free)(frame->observations);
     memset(frame, 0, sizeof(*frame));
 }
 
@@ -364,17 +442,43 @@ int input_frame_valid_storage(const s_input_frame *frame)
     return frame && frame->event_count <= frame->event_capacity
         && frame->event_capacity <= SIZE_MAX / sizeof(*frame->events)
         && ((frame->event_capacity && frame->events)
-            || (!frame->event_capacity && !frame->events));
+            || (!frame->event_capacity && !frame->events))
+        && frame->observation_count <= frame->observation_capacity
+        && frame->observation_capacity <= SIZE_MAX / sizeof(*frame->observations)
+        && ((frame->observation_capacity && frame->observations)
+            || (!frame->observation_capacity && !frame->observations));
 }
 
-int input_frame_reserve(s_input_frame *frame, size_t capacity)
+int input_frame_valid(const s_input_frame *frame)
 {
-    size_t grown_capacity, maximum = SIZE_MAX / sizeof(*frame->events);
-    s_input_frame_event *grown;
-    if(!input_frame_valid_storage(frame) || capacity > maximum) return 0;
-    if(capacity <= frame->event_capacity) return 1;
-    grown_capacity = frame->event_capacity ? frame->event_capacity
-        : PLAYER_INPUT_INITIAL_CAPACITY;
+    size_t index;
+    s_player_input_event copy;
+    if(!input_frame_valid_storage(frame)) return 0;
+    for(index = 0; index < frame->observation_count; ++index)
+        if(!valid_observation(&frame->observations[index])) return 0;
+    for(index = 0; index < frame->event_count; ++index)
+    {
+        const s_input_frame_event *record = &frame->events[index];
+        if(record->player_index < 0 || !copy_source_event(&copy, &record->event)
+            || !same_source_event(&copy, &record->event)) return 0;
+        if(record->observation_index != INPUT_FRAME_OBSERVATION_NONE)
+        {
+            const s_input_observation *observation;
+            if(record->observation_index >= frame->observation_count) return 0;
+            observation = &frame->observations[record->observation_index];
+            if(observation->type != INPUT_OBSERVATION_EVENT
+                || !same_source_event(&copy, &observation->data.event)) return 0;
+        }
+    }
+    return 1;
+}
+
+static int frame_grown_capacity(size_t current, size_t capacity,
+    size_t element_size, size_t *result)
+{
+    size_t grown_capacity, maximum = SIZE_MAX / element_size;
+    if(capacity > maximum) return 0;
+    grown_capacity = current ? current : PLAYER_INPUT_INITIAL_CAPACITY;
     if(grown_capacity > maximum) grown_capacity = maximum;
     while(grown_capacity < capacity)
     {
@@ -385,6 +489,18 @@ int input_frame_reserve(s_input_frame *frame, size_t capacity)
         }
         grown_capacity *= 2;
     }
+    *result = grown_capacity;
+    return 1;
+}
+
+int input_frame_reserve(s_input_frame *frame, size_t capacity)
+{
+    size_t grown_capacity;
+    s_input_frame_event *grown;
+    if(!input_frame_valid_storage(frame)) return 0;
+    if(capacity <= frame->event_capacity) return 1;
+    if(!frame_grown_capacity(frame->event_capacity, capacity,
+        sizeof(*grown), &grown_capacity)) return 0;
     grown = (realloc)(frame->events, grown_capacity * sizeof(*grown));
     if(!grown) return 0;
     frame->events = grown;
@@ -392,35 +508,133 @@ int input_frame_reserve(s_input_frame *frame, size_t capacity)
     return 1;
 }
 
-int input_frame_append(s_input_frame *frame, int player_index,
-    const s_player_input_event *event)
+int input_frame_reserve_observations(s_input_frame *frame, size_t capacity)
+{
+    size_t grown_capacity;
+    s_input_observation *grown;
+    if(!input_frame_valid_storage(frame)) return 0;
+    if(capacity <= frame->observation_capacity) return 1;
+    if(!frame_grown_capacity(frame->observation_capacity, capacity,
+        sizeof(*grown), &grown_capacity)) return 0;
+    grown = (realloc)(frame->observations, grown_capacity * sizeof(*grown));
+    if(!grown) return 0;
+    frame->observations = grown;
+    frame->observation_capacity = grown_capacity;
+    return 1;
+}
+
+int input_frame_append_observation(s_input_frame *frame,
+    const s_input_observation *observation, size_t *observation_index)
+{
+    s_input_observation copy;
+    size_t index;
+    if(!input_frame_valid_storage(frame) || !copy_observation(&copy, observation)
+        || frame->observation_count == SIZE_MAX) return 0;
+    index = frame->observation_count;
+    /* Copy before growth, including when the producer reuses an observation
+     * already stored in this frame. Publish its index only after success. */
+    if(!input_frame_reserve_observations(frame, index + 1)) return 0;
+    frame->observations[index] = copy;
+    frame->observation_count = index + 1;
+    if(observation_index) *observation_index = index;
+    return 1;
+}
+
+static int input_frame_append_event(s_input_frame *frame, int player_index,
+    const s_player_input_event *event, size_t observation_index)
 {
     s_player_input_event copy;
     if(!input_frame_valid_storage(frame) || player_index < 0
-        || !copy_event(&copy, event) || is_hold(copy.type)
+        || !copy_source_event(&copy, event)
         || frame->event_count == SIZE_MAX) return 0;
+    if(observation_index != INPUT_FRAME_OBSERVATION_NONE)
+    {
+        const s_input_observation *observation;
+        if(observation_index >= frame->observation_count) return 0;
+        observation = &frame->observations[observation_index];
+        if(observation->type != INPUT_OBSERVATION_EVENT || !valid_observation(observation)
+            || !same_source_event(&copy, &observation->data.event)) return 0;
+    }
     /* The caller may append an existing frame record. Copy before reserve,
      * which can move the array containing that argument. */
-    copy.handled = 0;
-    copy.time = copy.sequence = copy.queued_sequence = copy.held_ticks = 0;
     if(!input_frame_reserve(frame, frame->event_count + 1)) return 0;
     frame->events[frame->event_count].player_index = player_index;
     frame->events[frame->event_count].event = copy;
+    frame->events[frame->event_count].observation_index = observation_index;
     ++frame->event_count;
     return 1;
 }
 
+int input_frame_append(s_input_frame *frame, int player_index,
+    const s_player_input_event *event)
+{
+    return input_frame_append_event(frame, player_index, event,
+        INPUT_FRAME_OBSERVATION_NONE);
+}
+
+int input_frame_append_linked(s_input_frame *frame, int player_index,
+    const s_player_input_event *event, size_t observation_index)
+{
+    if(observation_index == INPUT_FRAME_OBSERVATION_NONE) return 0;
+    return input_frame_append_event(frame, player_index, event, observation_index);
+}
+
 int input_frame_copy(s_input_frame *destination, const s_input_frame *source)
 {
+    s_input_frame_event *events = NULL;
+    s_input_observation *observations = NULL;
+    size_t event_capacity, observation_capacity;
     if(!input_frame_valid_storage(destination)
         || !input_frame_valid_storage(source)) return 0;
     if(destination == source) return 1;
-    if(!input_frame_reserve(destination, source->event_count)) return 0;
+    event_capacity = destination->event_capacity;
+    observation_capacity = destination->observation_capacity;
+    /* Prepare both replacements before changing either destination array.
+     * The second allocation can fail after the first succeeds. Existing
+     * buffers and values must still describe the complete previous frame. */
+    if(source->event_count > event_capacity)
+    {
+        if(!frame_grown_capacity(event_capacity, source->event_count,
+            sizeof(*events), &event_capacity)) return 0;
+        events = (realloc)(NULL, event_capacity * sizeof(*events));
+        if(!events) return 0;
+    }
+    if(source->observation_count > observation_capacity)
+    {
+        if(!frame_grown_capacity(observation_capacity, source->observation_count,
+            sizeof(*observations), &observation_capacity))
+        {
+            (free)(events);
+            return 0;
+        }
+        observations = (realloc)(NULL, observation_capacity * sizeof(*observations));
+        if(!observations)
+        {
+            (free)(events);
+            return 0;
+        }
+    }
+    if(events)
+    {
+        (free)(destination->events);
+        destination->events = events;
+        destination->event_capacity = event_capacity;
+    }
+    if(observations)
+    {
+        (free)(destination->observations);
+        destination->observations = observations;
+        destination->observation_capacity = observation_capacity;
+    }
     if(source->event_count)
         memcpy(destination->events, source->events,
             source->event_count * sizeof(*source->events));
+    if(source->observation_count)
+        memcpy(destination->observations, source->observations,
+            source->observation_count * sizeof(*source->observations));
     destination->devices = source->devices;
     destination->event_count = source->event_count;
+    destination->observation_count = source->observation_count;
     return 1;
 }
 

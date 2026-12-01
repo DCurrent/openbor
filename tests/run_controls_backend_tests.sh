@@ -80,10 +80,12 @@ for test_mode in desktop android; do
         input_snapshot_later_player
         input_frame_independent input_frame_replay input_frame_routing input_frame_pending
         input_frame_loading input_frame_shortcuts input_frame_registration input_frame_validation
+        input_observation_keyboard input_observation_controller input_observation_focus
+        input_observation_loading input_observation_nested input_observation_validation
         input_cancellation input_mouse pointer)
     if [[ $test_mode == android ]]; then
         test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)
-        test_cases+=(touch layout)
+        test_cases+=(input_observation_touch touch layout)
     fi
     "$test_compiler" "${test_flags[@]}" "${test_mode_flags[@]}" \
         tests/test_controls_backend.c engine/sdl/joysticks.c engine/source/player_input.c "${test_sdl_libs[@]}" \

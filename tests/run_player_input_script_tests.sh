@@ -64,8 +64,14 @@ for name in functions:
 (build / 'player_input_registration.inc').write_text('\n'.join(registrations) + '\n')
 header = pathlib.Path('engine/source/openborscript/player_input.h').read_text()
 core = pathlib.Path('engine/source/player_input.h').read_text()
-names = list(dict.fromkeys(re.findall(r'^    ((?:INPUT_|PLAYER_INPUT_PROPERTY_)[A-Z0-9_]+)[, =]',
-    header + '\n' + core, re.M)))
+# Core also declares internal frame observation kinds. Keep checking every
+# member of the published core families, without treating storage metadata
+# as new script API merely because it shares the INPUT_ prefix.
+names = re.findall(r'^    ((?:INPUT_|PLAYER_INPUT_PROPERTY_)[A-Z0-9_]+)[, =]',
+    header, re.M)
+names += re.findall(r'^    (INPUT_(?:PROCESS|DEVICE|EVENT|STATE)_[A-Z0-9_]+)[, =]',
+    core, re.M)
+names = list(dict.fromkeys(names))
 (build / 'player_input_constants.inc').write_text(''.join(
     f'{{"{name}", {name}}},\n' for name in names))
 PY

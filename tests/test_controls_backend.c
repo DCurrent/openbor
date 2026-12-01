@@ -464,6 +464,10 @@ static void apply_frame(const s_input_frame *frame, uint64_t time)
     if(frame->event_count)
         CHECK(memcmp(frame->events, before.events,
             frame->event_count * sizeof(*frame->events)) == 0);
+    CHECK(frame->observation_count == before.observation_count);
+    if(frame->observation_count)
+        CHECK(memcmp(frame->observations, before.observations,
+            frame->observation_count * sizeof(*frame->observations)) == 0);
     input_frame_free(&before);
 }
 
@@ -1112,6 +1116,471 @@ static void input_frame_validation_contract(void)
     input_cleanup();
 }
 
+/* Damon V. Caskey - 2026-11-30
+ * Native-capable source observations exist independently of creator routing.
+ * Physical order and host shortcut suppression survive a final released key. */
+static void input_observation_keyboard_contract(void)
+{
+    s_input_frame unowned, shared, shortcut;
+    SDL_Event event = {0};
+    size_t index;
+    input_frame_init(&unowned);
+    input_frame_init(&shared);
+    input_frame_init(&shortcut);
+    input_setup();
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, -1));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    text_event("unowned");
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &unowned));
+    CHECK(input_frame_valid(&unowned));
+    CHECK(unowned.event_count == 0 && unowned.observation_count == 4);
+    CHECK(unowned.observations[0].type == INPUT_OBSERVATION_EVENT);
+    CHECK(unowned.observations[0].data.event.type == INPUT_EVENT_KEY_PRESS);
+    CHECK(unowned.observations[1].data.event.type == INPUT_EVENT_KEY_RELEASE);
+    CHECK(unowned.observations[0].data.event.code == SDL_SCANCODE_A);
+    CHECK(unowned.observations[1].data.event.code == SDL_SCANCODE_A);
+    CHECK(unowned.observations[2].data.event.type == INPUT_EVENT_TEXT_INPUT);
+    CHECK(strcmp(unowned.observations[2].data.event.text, "unowned") == 0);
+    CHECK(unowned.observations[3].type == INPUT_OBSERVATION_SNAPSHOT);
+    CHECK(!unowned.devices.keyboard[SDL_SCANCODE_A]);
+    CHECK(early_count == 0 && normal_count == 0);
+
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 0));
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    CHECK(player_input_set_processing(&player_inputs[1], INPUT_PROCESS_ALL));
+    CHECK(control_input_set_text(0, 1));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    text_event("owned");
+    mouse_motion_event(20, 30, 2, 3);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &shared));
+    CHECK(input_frame_valid(&shared));
+    CHECK(shared.observation_count == 5 && shared.event_count == 4);
+    for(index = 0; index < shared.event_count; ++index)
+    {
+        CHECK(shared.events[index].player_index == 0);
+        CHECK(shared.events[index].observation_index == index);
+        CHECK(shared.observations[index].type == INPUT_OBSERVATION_EVENT);
+    }
+    CHECK(shared.observations[1].data.event.type == INPUT_EVENT_TEXT_INPUT);
+    CHECK(shared.observations[2].data.event.type == INPUT_EVENT_MOUSE_MOVE);
+    apply_frame(&shared, 110);
+    CHECK(normal_per_player[0] == 4 && normal_per_player[1] == 0);
+    CHECK(controls[0].keyflags == 0 && controls[1].keyflags == 0);
+    CHECK(unowned.observation_count == 4 && unowned.event_count == 0);
+    CHECK(strcmp(unowned.observations[2].data.event.text, "unowned") == 0);
+
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, -1));
+    event.type = SDL_KEYDOWN;
+    event.key.keysym.scancode = SDL_SCANCODE_RETURN;
+    event.key.keysym.mod = KMOD_LALT;
+    keyboard[SDL_SCANCODE_RETURN] = 1;
+    CHECK(SDL_PushEvent(&event) == 1);
+    event.key.repeat = 1;
+    CHECK(SDL_PushEvent(&event) == 1);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_RETURN);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &shortcut));
+    CHECK(input_frame_valid(&shortcut));
+    CHECK(shortcut.event_count == 0 && shortcut.observation_count == 5);
+    CHECK(shortcut.observations[0].host_suppressed);
+    CHECK(shortcut.observations[1].host_suppressed);
+    CHECK(shortcut.observations[1].data.event.type == INPUT_EVENT_KEY_REPEAT);
+    CHECK(!shortcut.observations[2].host_suppressed);
+    CHECK(shortcut.observations[2].data.event.type == INPUT_EVENT_KEY_RELEASE);
+    CHECK(!shortcut.observations[3].host_suppressed);
+    CHECK(shortcut.observations[3].data.event.type == INPUT_EVENT_KEY_PRESS);
+    CHECK(!shortcut.devices.keyboard_suppressed[SDL_SCANCODE_RETURN]);
+    CHECK(fullscreen_flips == 1);
+    input_frame_free(&shortcut);
+    input_frame_free(&shared);
+    input_frame_free(&unowned);
+    input_cleanup();
+}
+
+/* One normalized controller transition owns one observation even when
+ * several players receive it. Axis/hat bit changes preserve source order. */
+static void input_observation_controller_contract(void)
+{
+    static const int codes[] = {0, 0, 2, 2, 3, 3, 4, 5, 4, 5};
+    static const e_input_event_type types[] = {
+        INPUT_EVENT_CONTROLLER_PRESS, INPUT_EVENT_CONTROLLER_RELEASE,
+        INPUT_EVENT_CONTROLLER_PRESS, INPUT_EVENT_CONTROLLER_RELEASE,
+        INPUT_EVENT_CONTROLLER_PRESS, INPUT_EVENT_CONTROLLER_RELEASE,
+        INPUT_EVENT_CONTROLLER_PRESS, INPUT_EVENT_CONTROLLER_PRESS,
+        INPUT_EVENT_CONTROLLER_RELEASE, INPUT_EVENT_CONTROLLER_RELEASE
+    };
+    s_input_frame frame;
+    SDL_Event event = {0};
+    SDL_JoystickID instance;
+    size_t index;
+    size_t reset_index = SIZE_MAX;
+    unsigned reset_observations = 0, reset_routes = 0;
+    int device;
+    input_frame_init(&frame);
+    input_setup();
+    device = attach(1, 2, 1);
+    control_init(1);
+    instance = SDL_JoystickInstanceID(joystick[0]);
+    control_setkey(&controls[0], FLAG_ATTACK, JOY_LIST_FIRST + 1);
+    control_setkey(&controls[1], FLAG_JUMP, JOY_LIST_FIRST + 1);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &frame));
+    input_frame_reset(&frame);
+    event.type = SDL_JOYBUTTONDOWN;
+    event.jbutton.which = instance;
+    CHECK(SDL_PushEvent(&event) == 1);
+    event.type = SDL_JOYBUTTONUP;
+    CHECK(SDL_PushEvent(&event) == 1);
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_JOYAXISMOTION;
+    event.jaxis.which = instance;
+    event.jaxis.value = -20000;
+    CHECK(SDL_PushEvent(&event) == 1);
+    event.jaxis.value = 20000;
+    CHECK(SDL_PushEvent(&event) == 1);
+    event.jaxis.value = 0;
+    CHECK(SDL_PushEvent(&event) == 1);
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_JOYHATMOTION;
+    event.jhat.which = instance;
+    event.jhat.value = SDL_HAT_UP | SDL_HAT_RIGHT;
+    CHECK(SDL_PushEvent(&event) == 1);
+    event.jhat.value = 0;
+    CHECK(SDL_PushEvent(&event) == 1);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &frame));
+    CHECK(input_frame_valid(&frame));
+    CHECK(frame.observation_count == 11 && frame.event_count == 20);
+    for(index = 0; index < 10; ++index)
+    {
+        CHECK(frame.observations[index].type == INPUT_OBSERVATION_EVENT);
+        CHECK(frame.observations[index].data.event.type == types[index]);
+        CHECK(frame.observations[index].data.event.code == codes[index]);
+        CHECK(frame.observations[index].data.event.device_index == 0);
+        CHECK(frame.events[2 * index].observation_index == index);
+        CHECK(frame.events[2 * index + 1].observation_index == index);
+        CHECK(frame.events[2 * index].player_index == 0);
+        CHECK(frame.events[2 * index + 1].player_index == 1);
+    }
+    CHECK(frame.observations[10].type == INPUT_OBSERVATION_SNAPSHOT);
+    CHECK(frame.devices.controllers[0] == 0);
+    apply_frame(&frame, 120);
+    CHECK(normal_per_player[0] == 10 && normal_per_player[1] == 10);
+
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &frame));
+    CHECK(frame.devices.controllers[0] == 1);
+    CHECK(SDL_JoystickDetachVirtual(device) == 0);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &frame));
+    CHECK(input_frame_valid(&frame));
+    for(index = 0; index < frame.observation_count; ++index)
+        if(frame.observations[index].type == INPUT_OBSERVATION_EVENT &&
+           frame.observations[index].data.event.type == INPUT_EVENT_RESET)
+        {
+            reset_index = index;
+            ++reset_observations;
+        }
+    CHECK(reset_observations == 1);
+    /* SDL may release the held button just before reporting removal. Both
+     * forms have one shared reset followed by the final poll checkpoint. */
+    CHECK(reset_index <= 1 && reset_index + 2 == frame.observation_count);
+    CHECK(frame.observations[reset_index + 1].type == INPUT_OBSERVATION_SNAPSHOT);
+    if(reset_index)
+    {
+        CHECK(frame.observations[0].type == INPUT_OBSERVATION_EVENT);
+        CHECK(frame.observations[0].data.event.type == INPUT_EVENT_CONTROLLER_RELEASE);
+        CHECK(frame.observations[0].data.event.code == 0);
+        CHECK(frame.observations[0].data.event.device_index == 0);
+    }
+    CHECK(frame.observations[reset_index].data.event.device == INPUT_DEVICE_CONTROLLER);
+    CHECK(frame.observations[reset_index].data.event.device_index == 0);
+    CHECK(frame.event_count == 2 * (reset_index + 1));
+    for(index = 0; index < frame.event_count; ++index)
+    {
+        CHECK(frame.events[index].player_index == (int)(index % 2));
+        CHECK(frame.events[index].observation_index == index / 2);
+        if(frame.events[index].event.type == INPUT_EVENT_RESET)
+        {
+            CHECK(frame.events[index].observation_index == reset_index);
+            ++reset_routes;
+        }
+    }
+    CHECK(reset_routes == 2);
+    CHECK(frame.devices.controllers[0] == 0 && joystick[0] == NULL);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+/* Focus transitions and physical changes while unfocused retain their order.
+ * Only the existing focused routes and cancellation callback are delivered. */
+static void input_observation_focus_contract(void)
+{
+    s_input_frame frame;
+    SDL_Event event = {0};
+    size_t index, loss = SIZE_MAX, regain = SIZE_MAX, reset = SIZE_MAX;
+    size_t release = SIZE_MAX, controller_press = SIZE_MAX, controller_release = SIZE_MAX;
+    unsigned reset_routes = 0;
+    input_frame_init(&frame);
+    input_setup();
+    attach(0, 1, 0);
+    control_init(1);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &frame));
+    input_frame_reset(&frame);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    event.type = SDL_WINDOWEVENT;
+    event.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    CHECK(SDL_PushEvent(&event) == 1);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_JOYBUTTONDOWN;
+    event.jbutton.which = SDL_JoystickInstanceID(joystick[0]);
+    CHECK(SDL_PushEvent(&event) == 1);
+    event.type = SDL_JOYBUTTONUP;
+    CHECK(SDL_PushEvent(&event) == 1);
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_WINDOWEVENT;
+    event.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    CHECK(SDL_PushEvent(&event) == 1);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &frame));
+    CHECK(input_frame_valid(&frame));
+    for(index = 0; index < frame.observation_count; ++index)
+    {
+        const s_input_observation *observation = &frame.observations[index];
+        if(observation->type == INPUT_OBSERVATION_FOCUS)
+        {
+            if(observation->focused) regain = index;
+            else loss = index;
+        }
+        else if(observation->type == INPUT_OBSERVATION_EVENT)
+        {
+            if(observation->data.event.type == INPUT_EVENT_RESET) reset = index;
+            if(observation->data.event.type == INPUT_EVENT_KEY_RELEASE) release = index;
+            if(observation->data.event.type == INPUT_EVENT_CONTROLLER_PRESS) controller_press = index;
+            if(observation->data.event.type == INPUT_EVENT_CONTROLLER_RELEASE) controller_release = index;
+        }
+    }
+    CHECK(regain < frame.observation_count);
+    CHECK(loss < reset && reset < release && release < controller_press);
+    CHECK(controller_press < controller_release && controller_release < regain);
+    CHECK(!frame.observations[reset].focused && !frame.observations[release].focused);
+    CHECK(!frame.observations[controller_press].focused && !frame.observations[controller_release].focused);
+    CHECK(frame.devices.focused && frame.devices.focus_regained);
+    CHECK(frame.observations[regain + 1].data.event.type == INPUT_EVENT_KEY_PRESS);
+    CHECK(frame.observations[regain + 1].focused);
+    for(index = 0; index < frame.event_count; ++index)
+    {
+        CHECK(frame.events[index].event.type != INPUT_EVENT_KEY_RELEASE);
+        CHECK(frame.events[index].event.type != INPUT_EVENT_CONTROLLER_PRESS);
+        CHECK(frame.events[index].event.type != INPUT_EVENT_CONTROLLER_RELEASE);
+        if(frame.events[index].event.type == INPUT_EVENT_RESET)
+        {
+            CHECK(frame.events[index].observation_index == reset);
+            ++reset_routes;
+        }
+    }
+    CHECK(reset_routes == MAX_PLAYERS && frame.event_count == MAX_PLAYERS + 2);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+/* Poll checkpoints preserve intermediate snapshot-only changes. Player route
+ * resets discard delivery copies without removing the shared physical tape. */
+static void input_observation_loading_contract(void)
+{
+    s_input_frame snapshots, filtered, unowned;
+    size_t count, index;
+    input_frame_init(&snapshots);
+    input_frame_init(&filtered);
+    input_frame_init(&unowned);
+    input_setup();
+    keyboard[SDL_SCANCODE_A] = 1;
+    fixture_update();
+    keyboard[SDL_SCANCODE_A] = 0;
+    fixture_update();
+    control_usejoy(1);
+    fixture_update();
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &snapshots));
+    CHECK(input_frame_valid(&snapshots));
+    CHECK(snapshots.event_count == 0 && snapshots.observation_count == 4);
+    for(index = 0; index < snapshots.observation_count; ++index)
+        CHECK(snapshots.observations[index].type == INPUT_OBSERVATION_SNAPSHOT);
+    CHECK(snapshots.observations[0].data.snapshot.keyboard[SDL_SCANCODE_A]);
+    CHECK(!snapshots.observations[1].data.snapshot.keyboard[SDL_SCANCODE_A]);
+    CHECK(!snapshots.observations[0].data.snapshot.controllers_enabled);
+    CHECK(!snapshots.observations[1].data.snapshot.controllers_enabled);
+    CHECK(snapshots.observations[2].data.snapshot.controllers_enabled);
+    CHECK(early_count == 0 && normal_count == 0);
+
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    mouse_motion_event(15, 25, 1, 2);
+    fixture_update();
+    count = input_live_pending.observation_count;
+    CHECK(count == 3 && input_live_pending.event_count == 2);
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    CHECK(input_live_pending.observation_count == count);
+    CHECK(input_live_pending.event_count == 1);
+    CHECK(input_live_pending.events[0].observation_index == 1);
+    control_set_player_input(0, NULL);
+    CHECK(input_live_pending.observation_count == count);
+    CHECK(input_live_pending.event_count == 0);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &filtered));
+    CHECK(input_frame_valid(&filtered));
+    CHECK(filtered.event_count == 0 && filtered.observation_count == count + 1);
+    CHECK(filtered.observations[0].data.event.code == SDL_SCANCODE_C);
+    CHECK(filtered.observations[1].data.event.type == INPUT_EVENT_MOUSE_MOVE);
+    CHECK(snapshots.observation_count == 4 && snapshots.devices.keyboard[SDL_SCANCODE_C] == 0);
+
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_Q);
+    fixture_update();
+    CHECK(input_live_pending.observation_count > 0);
+    input_cleanup();
+    CHECK(input_live_pending.observations == NULL && input_live_pending.events == NULL);
+    CHECK(input_live_frame.observations == NULL && input_live_frame.events == NULL);
+    CHECK(filtered.observations[0].data.event.code == SDL_SCANCODE_C);
+
+    /* Native-only legacy polls use and release their trace. Explicit
+     * collection without registered players still returns owned sources. */
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_D);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_D);
+    fixture_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK);
+    CHECK(input_live_pending.observations == NULL && input_live_pending.observation_count == 0);
+    key_event(SDL_KEYUP, SDL_SCANCODE_D);
+    for(index = 0; index < 3; ++index)
+    {
+        fixture_update();
+        CHECK(input_live_pending.observations == NULL && input_live_pending.observation_count == 0);
+    }
+    CHECK(controls[0].keyflags == 0);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_E);
+    key_event(SDL_KEYUP, SDL_SCANCODE_E);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &unowned));
+    CHECK(input_frame_valid(&unowned));
+    CHECK(unowned.event_count == 0 && unowned.observation_count == 3);
+    CHECK(unowned.observations[0].data.event.type == INPUT_EVENT_KEY_PRESS);
+    CHECK(unowned.observations[1].data.event.type == INPUT_EVENT_KEY_RELEASE);
+    apply_frame(&unowned, 130);
+    CHECK(early_count == 0 && normal_count == 0);
+
+    attach(0, 1, 0);
+    control_init(1);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &snapshots));
+    CHECK(snapshots.devices.controllers[0] == 1);
+    control_exit();
+    CHECK(input_live_pending.observations == NULL && input_live_pending.events == NULL);
+    CHECK(input_live_frame.observations == NULL && input_live_frame.events == NULL);
+    CHECK(snapshots.devices.controllers[0] == 1);
+    input_frame_free(&unowned);
+    input_frame_free(&filtered);
+    input_frame_free(&snapshots);
+}
+
+/* A nested loading poll builds a later physical trace. Neither its source
+ * values nor its routed callbacks can enter the detached active frame. */
+static void input_observation_nested_contract(void)
+{
+    s_input_frame first, second, before;
+    input_frame_init(&first);
+    input_frame_init(&second);
+    input_frame_init(&before);
+    input_setup();
+    attach(0, 1, 0);
+    control_init(1);
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    CHECK(player_input_set_processing(&player_inputs[1], INPUT_PROCESS_ALL));
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_Y);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &first));
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &first));
+    CHECK(first.observation_count == 2 && first.event_count == 1);
+    CHECK(input_frame_copy(&before, &first));
+    input_test_mode = 10;
+    CHECK(control_apply_input(pointers, MAX_PLAYERS, &first, 140));
+    CHECK(normal_per_player[0] == 1 && normal_per_player[1] == 0);
+    CHECK(!player_inputs[1].keys[SDL_SCANCODE_Y].raw && controls[1].keyflags == 0);
+    CHECK(first.observation_count == before.observation_count);
+    CHECK(memcmp(first.observations, before.observations,
+        first.observation_count * sizeof(*first.observations)) == 0);
+    CHECK(memcmp(first.events, before.events, first.event_count * sizeof(*first.events)) == 0);
+    CHECK(memcmp(&first.devices, &before.devices, sizeof(first.devices)) == 0);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &second));
+    CHECK(input_frame_valid(&second));
+    CHECK(first.observations != second.observations);
+    CHECK(second.observation_count == 3 && second.event_count == 1);
+    CHECK(second.observations[0].data.event.type == INPUT_EVENT_KEY_PRESS);
+    CHECK(second.observations[0].data.event.code == SDL_SCANCODE_Y);
+    CHECK(second.events[0].player_index == 1 && second.events[0].observation_index == 0);
+    CHECK(second.observations[1].type == INPUT_OBSERVATION_SNAPSHOT);
+    CHECK(second.observations[2].type == INPUT_OBSERVATION_SNAPSHOT);
+    apply_frame(&second, 141);
+    CHECK(normal_per_player[1] == 1 && controls[1].keyflags == FLAG_JUMP);
+    CHECK(first.observation_count == before.observation_count);
+    CHECK(memcmp(first.observations, before.observations,
+        first.observation_count * sizeof(*first.observations)) == 0);
+    input_frame_free(&before);
+    input_frame_free(&second);
+    input_frame_free(&first);
+    input_cleanup();
+}
+
+/* Invalid source values or links fail before staging any otherwise-valid
+ * route, callback, or host poll. Restoring the source permits normal apply. */
+static void input_observation_validation_contract(void)
+{
+    s_input_frame frame, invalid;
+    s_input_observation source;
+    s_input_frame_event route;
+    unsigned reads, polls, joys, ticks;
+    uint64_t sequence;
+    input_frame_init(&frame);
+    input_frame_init(&invalid);
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &frame));
+    CHECK(frame.observation_count == 2 && frame.event_count == 1);
+    source = frame.observations[0];
+    route = frame.events[0];
+    sequence = player_inputs[0].next_queued_sequence;
+    reads = keyboard_reads;
+    polls = event_polls;
+    joys = joystick_polls;
+    ticks = tick_reads;
+    invalid.observation_capacity = 1;
+    CHECK(!control_collect_input(pointers, MAX_PLAYERS, &invalid));
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, &invalid, 150));
+    frame.events[0].observation_index = frame.observation_count;
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, &frame, 150));
+    frame.events[0].observation_index = 1;
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, &frame, 150));
+    frame.events[0] = route;
+    frame.events[0].event.code = SDL_SCANCODE_B;
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, &frame, 150));
+    frame.events[0] = route;
+    frame.observations[0].type = INPUT_OBSERVATION_END;
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, &frame, 150));
+    frame.observations[0] = source;
+    frame.observations[0].data.event.held_ticks = 1;
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, &frame, 150));
+    frame.observations[0] = source;
+    frame.observations[0].host_suppressed = 2;
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, &frame, 150));
+    frame.observations[0] = source;
+    CHECK(player_inputs[0].event_count == 0 && player_inputs[0].next_queued_sequence == sequence);
+    CHECK(early_count == 0 && normal_count == 0);
+    CHECK(keyboard_reads == reads && event_polls == polls && joystick_polls == joys && tick_reads == ticks);
+    apply_frame(&frame, 151);
+    CHECK(early_count == 1 && normal_count == 1);
+    input_frame_free(&invalid);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
 static void input_cancellation_contract(void)
 {
     s_player_input *input = &player_inputs[0];
@@ -1489,6 +1958,76 @@ static void finger(Uint32 type, SDL_FingerID id, int button)
     CHECK(SDL_PushEvent(&event) == 1);
 }
 
+/* Damon V. Caskey - 2026-11-30
+ * Android hit testing contributes ordered logical masks, including a tap or
+ * movement between buttons that completes before the final device snapshot. */
+static void input_observation_touch_contract(void)
+{
+    s_input_frame first, second;
+    SDL_Event focus = {0};
+    size_t index, loss = SIZE_MAX, clear = SIZE_MAX;
+    input_frame_init(&first);
+    input_frame_init(&second);
+    input_setup();
+    setup_touch_default();
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_K);
+    finger(SDL_FINGERDOWN, 11, SDID_ATTACK);
+    key_event(SDL_KEYUP, SDL_SCANCODE_K);
+    finger(SDL_FINGERMOTION, 11, SDID_ATTACK2);
+    finger(SDL_FINGERUP, 11, SDID_ATTACK2);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &first));
+    CHECK(input_frame_valid(&first));
+    CHECK(first.observation_count == 6 && first.event_count == 2);
+    CHECK(first.observations[0].data.event.type == INPUT_EVENT_KEY_PRESS);
+    CHECK(first.observations[1].type == INPUT_OBSERVATION_TOUCH);
+    CHECK(first.observations[1].data.touch == FLAG_ATTACK);
+    CHECK(first.observations[2].data.event.type == INPUT_EVENT_KEY_RELEASE);
+    CHECK(first.observations[3].type == INPUT_OBSERVATION_TOUCH);
+    CHECK(first.observations[3].data.touch == FLAG_ATTACK2);
+    CHECK(first.observations[4].type == INPUT_OBSERVATION_TOUCH);
+    CHECK(first.observations[4].data.touch == 0 && first.devices.touch == 0);
+    CHECK(first.observations[5].type == INPUT_OBSERVATION_SNAPSHOT);
+    CHECK(first.events[0].observation_index == 0 && first.events[1].observation_index == 2);
+    apply_frame(&first, 160);
+    CHECK(early_count == 2 && normal_count == 0 && controls[0].keyflags == 0);
+
+    finger(SDL_FINGERDOWN, 11, SDID_ATTACK5);
+    finger(SDL_FINGERDOWN, 12, SDID_ATTACK6);
+    finger(SDL_FINGERUP, 11, SDID_ATTACK5);
+    finger(SDL_FINGERUP, 12, SDID_ATTACK6);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &second));
+    CHECK(input_frame_valid(&second));
+    CHECK(second.observation_count == 5 && second.event_count == 0);
+    CHECK(second.observations[0].data.touch == FLAG_ATTACK5);
+    CHECK(second.observations[1].data.touch == (FLAG_ATTACK5 | FLAG_ATTACK6));
+    CHECK(second.observations[2].data.touch == FLAG_ATTACK6);
+    CHECK(second.observations[3].data.touch == 0);
+    apply_frame(&second, 161);
+    CHECK(early_count == 2 && normal_count == 0);
+    CHECK(first.observations[1].data.touch == FLAG_ATTACK);
+
+    finger(SDL_FINGERDOWN, 13, SDID_ATTACK);
+    focus.type = SDL_WINDOWEVENT;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    CHECK(SDL_PushEvent(&focus) == 1);
+    CHECK(control_collect_input(pointers, MAX_PLAYERS, &second));
+    CHECK(input_frame_valid(&second));
+    for(index = 0; index < second.observation_count; ++index)
+    {
+        const s_input_observation *observation = &second.observations[index];
+        if(observation->type == INPUT_OBSERVATION_FOCUS && !observation->focused)
+            loss = index;
+        if(observation->type == INPUT_OBSERVATION_TOUCH && !observation->data.touch)
+            clear = index;
+    }
+    CHECK(clear < second.observation_count && loss < clear);
+    CHECK(!second.observations[clear].focused && second.devices.touch == 0);
+    CHECK(first.observations[1].data.touch == FLAG_ATTACK && first.devices.focused);
+    input_frame_free(&second);
+    input_frame_free(&first);
+    input_cleanup();
+}
+
 static void touch_contract(void)
 {
     int button;
@@ -1640,10 +2179,17 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "input_frame_shortcuts") == 0) input_frame_shortcuts_contract();
     else if(strcmp(argv[1], "input_frame_registration") == 0) input_frame_registration_contract();
     else if(strcmp(argv[1], "input_frame_validation") == 0) input_frame_validation_contract();
+    else if(strcmp(argv[1], "input_observation_keyboard") == 0) input_observation_keyboard_contract();
+    else if(strcmp(argv[1], "input_observation_controller") == 0) input_observation_controller_contract();
+    else if(strcmp(argv[1], "input_observation_focus") == 0) input_observation_focus_contract();
+    else if(strcmp(argv[1], "input_observation_loading") == 0) input_observation_loading_contract();
+    else if(strcmp(argv[1], "input_observation_nested") == 0) input_observation_nested_contract();
+    else if(strcmp(argv[1], "input_observation_validation") == 0) input_observation_validation_contract();
     else if(strcmp(argv[1], "input_cancellation") == 0) input_cancellation_contract();
     else if(strcmp(argv[1], "input_mouse") == 0) input_mouse_contract();
     else if(strcmp(argv[1], "pointer") == 0) pointer_contract();
 #ifdef ANDROID
+    else if(strcmp(argv[1], "input_observation_touch") == 0) input_observation_touch_contract();
     else if(strcmp(argv[1], "touch") == 0) touch_contract();
     else if(strcmp(argv[1], "layout") == 0) layout_contract();
 #endif

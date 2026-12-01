@@ -132,6 +132,48 @@ typedef struct s_player_input_event
 
 /*
  * Damon V. Caskey
+ * 2026-12-01
+ * Collection order is the vector order, independent of clock values and
+ * creator recipients. EVENT contains one normalized device observation;
+ * several players can receive linked working copies of that observation.
+ * TOUCH stores the complete logical action mask after a touch change. FOCUS
+ * records the new focus state. SNAPSHOT retains each poll's final baseline,
+ * including state changes which had no explicit platform transition.
+ *
+ * Common ticks/focused values are authoritative. Append normalizes the EVENT
+ * timestamp and SNAPSHOT timestamp/focus from them. Host shortcut suppression
+ * belongs to collection; creator handling remains mutable delivery state.
+ * The union keeps ownership simple at this transient boundary. These values
+ * define no new callback, native action, or simulation scheduling semantics.
+ */
+typedef enum e_input_observation_type
+{
+    INPUT_OBSERVATION_NONE,
+    INPUT_OBSERVATION_EVENT,
+    INPUT_OBSERVATION_TOUCH,
+    INPUT_OBSERVATION_FOCUS,
+    INPUT_OBSERVATION_SNAPSHOT,
+    INPUT_OBSERVATION_END
+} e_input_observation_type;
+
+typedef struct s_input_observation
+{
+    e_input_observation_type type;
+    uint64_t ticks;
+    int focused;
+    int host_suppressed;
+    union
+    {
+        s_player_input_event event;
+        uint64_t touch;
+        s_input_device_state snapshot;
+    } data;
+} s_input_observation;
+
+#define INPUT_FRAME_OBSERVATION_NONE SIZE_MAX
+
+/*
+ * Damon V. Caskey
  * 2026-11-30
  * Owned source values for one input refresh, before creator hooks run. The
  * builder appends in collection order and resolves each recipient then; the
@@ -144,6 +186,10 @@ typedef struct s_input_frame_event
 {
     int player_index;
     s_player_input_event event;
+    /* Frame-local origin. NONE preserves explicitly unlinked manual input;
+     * linked routes refer to matching EVENT observations, without assuming
+     * that routed-array order and physical observation order are identical. */
+    size_t observation_index;
 } s_input_frame_event;
 
 typedef struct s_input_frame
@@ -152,6 +198,9 @@ typedef struct s_input_frame
     s_input_frame_event *events;
     size_t event_count;
     size_t event_capacity;
+    s_input_observation *observations;
+    size_t observation_count;
+    size_t observation_capacity;
 } s_input_frame;
 
 typedef struct s_player_input_button
@@ -217,9 +266,18 @@ void input_frame_free(s_input_frame *frame);
 /* Check owned-storage metadata before exchanging buffers at an API boundary.
  * Event content and backend-specific recipient bounds are checked separately. */
 int input_frame_valid_storage(const s_input_frame *frame);
+/* Validate source payloads and linked EVENT identities before application.
+ * Recipient upper bounds remain the backend's responsibility. */
+int input_frame_valid(const s_input_frame *frame);
 int input_frame_reserve(s_input_frame *frame, size_t capacity);
+int input_frame_reserve_observations(s_input_frame *frame, size_t capacity);
 int input_frame_append(s_input_frame *frame, int player_index,
     const s_player_input_event *event);
+int input_frame_append_linked(s_input_frame *frame, int player_index,
+    const s_player_input_event *event, size_t observation_index);
+/* A failed append leaves the frame and optional output index unchanged. */
+int input_frame_append_observation(s_input_frame *frame,
+    const s_input_observation *observation, size_t *observation_index);
 int input_frame_copy(s_input_frame *destination, const s_input_frame *source);
 void input_frame_swap(s_input_frame *first, s_input_frame *second);
 /* Filter only a mutable live builder. Published frames remain unchanged by
