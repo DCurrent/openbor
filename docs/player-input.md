@@ -269,12 +269,39 @@ action, execute another update callback, or select live input. Source errors
 also stop execution instead of substituting device input. The source stays
 selected until an explicit stop or replacement, or complete input teardown.
 
+### Portable tick files
+
+`source/input_recording_file.c` stores completed segments in the versioned
+`OBORTICK` container. `input_recording_file_write()` and
+`input_recording_file_read()` borrow caller-owned binary `FILE` streams and
+return a named status. The reader loads a separate owned recording; selecting
+it for playback remains an explicit backend operation.
+
+Container version 1 uses fixed-width little-endian fields, exact binary64
+event values, header/payload checksums, and a separate source-schema version.
+It preserves the controlled-start configuration, input timestamps, ordered
+observations/routes/fences, original tick identities, and completion outcomes.
+Its layout contains no native structure padding, pointers, or allocation state.
+
+Loading validates the complete declared file before allocating from its counts,
+then decodes into temporary storage and validates again before replacing an
+inactive destination. Failure preserves the previous recording. Unknown formats,
+invalid source relationships, truncation, corruption, and trailing bytes are
+reported explicitly. Successful replacement advances the owner's generation.
+Callers must end borrowing cursors/observer attachments before replacement.
+
+See [the format specification](input-recording-format.md) for the exact byte
+layout, source codes, API lifetime rules, and error statuses. Compatible
+engine/module configuration and an equivalent initial world remain caller
+prerequisites. The file does not carry world snapshots or build/module identity.
+
 ### Controlled start contract
 
-This increment exposes C APIs and regression fixtures, not new creator script
-commands or a new on-disk recording format. Playback starts from a deliberately
-prepared input context and an equivalent world supplied by its caller. It
-cannot restore an arbitrary point in an existing game.
+Controlled tick recording, file storage, and playback are exposed through C
+APIs and regression fixtures. Creator `recordinputs()` commands continue to use
+INP10. Playback starts from a deliberately prepared input context and an
+equivalent world supplied by its caller. It cannot restore an arbitrary point
+in an existing game.
 
 | Entry point | Responsibility |
 | --- | --- |
@@ -330,9 +357,9 @@ records to it. If its final sample leaves a native press/release awaiting an
 opportunity, compatibility delivery continues until that opportunity is
 consumed. UI/session fences can still cancel it.
 
-Portable tick files, complete playback state restoration, prediction,
-networking, and world snapshots remain separate steps. These source and
-recorder boundaries do not establish deterministic world execution. The
+Creator-facing tick recording commands, complete playback state restoration,
+prediction, networking, and world snapshots remain separate steps. These source
+and recorder boundaries do not establish deterministic world execution. The
 current VSync pre-wait, based on
 the refresh period minus 4 ms, is unchanged; removing it requires a separate
 timing and control-response check.
@@ -596,9 +623,10 @@ keys so creators can add their own text-field behavior.
 
 Player ownership, copied source values, explicit processing state, logical tick
 assignment, and independently owned recordings establish the input boundary
-for future rollback work. Controlled in-memory tick recording includes the
-new device/text stream; the existing INP10 recorder remains a native-action
-compatibility path. This implementation does not add rollback networking.
+for future rollback work. Controlled tick recording and its portable container
+include the new device/text stream; the existing INP10 recorder remains a
+native-action compatibility path. This implementation does not add rollback
+networking.
 
 Focus loss clears transient device state and cancels held interactions through
 the early reset event. Ownership transfers discard pending events for the old

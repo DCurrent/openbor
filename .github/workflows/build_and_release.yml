@@ -76,6 +76,7 @@ jobs:
         bash tests/run_input_frame_tests.sh
         bash tests/run_input_timeline_tests.sh
         bash tests/run_input_recording_tests.sh
+        bash tests/run_input_recording_file_tests.sh
         bash tests/run_native_input_pending_tests.sh
         bash tests/run_input_tick_engine_tests.sh
         bash tests/run_player_input_script_tests.sh

@@ -97,7 +97,8 @@ for test_mode in desktop android; do
     fi
     "$test_compiler" "${test_flags[@]}" "${test_mode_flags[@]}" \
         tests/test_controls_backend.c engine/sdl/joysticks.c engine/source/player_input.c \
-        engine/source/input_timeline.c engine/source/input_recording.c "${test_sdl_libs[@]}" \
+        engine/source/input_timeline.c engine/source/input_recording.c \
+        engine/source/input_recording_file.c "${test_sdl_libs[@]}" \
         "${test_link_flags[@]}" -o "$test_build_dir/test_controls_$test_mode"
     for test_case in "${test_cases[@]}"; do
         test_log="$test_build_dir/${test_mode}_${test_case}.log"

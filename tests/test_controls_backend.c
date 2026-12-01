@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "openbor.h"
+#include "input_recording_file.h"
 
 static Uint8 keyboard[SDL_NUM_SCANCODES];
 static unsigned keyboard_reads, event_polls, joystick_polls, tick_reads;
@@ -2672,15 +2673,17 @@ static void recording_setup(void)
 
 static void input_recording_roundtrip_contract(void)
 {
-    s_input_recording recording = {0}, copy = {0};
+    s_input_recording recording = {0}, stored = {0}, copy = {0};
     s_recording_native_result expected[2][MAX_PLAYERS];
     s_player_input_event delivered[256];
     s_input_tick_view foreign = {0};
     unsigned delivered_count, reads, polls, joys, ticks;
     uint64_t first_id, context, replay_id, replay_context;
     SDL_Event focus = {0};
+    FILE *recording_file;
     recording_setup();
     input_recording_init(&recording);
+    input_recording_init(&stored);
     input_recording_init(&copy);
     CHECK(control_input_set_text(0, 1));
     control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
@@ -2719,6 +2722,24 @@ static void input_recording_roundtrip_contract(void)
     delivered_count = normal_count;
     memcpy(delivered, normal_events, sizeof(delivered));
 
+    /* Damon V. Caskey - 2026-12-01
+     * Exercise the portable container through the real admission path. The
+     * original owner is gone before loading, so replay cannot borrow its
+     * source storage or quietly bypass the serialized representation. */
+    reads = keyboard_reads; polls = event_polls; ticks = tick_reads;
+    recording_file = tmpfile();
+    CHECK(recording_file != NULL);
+    CHECK(input_recording_file_write(recording_file, &recording) == INPUT_RECORDING_FILE_OK);
+    input_recording_free(&recording);
+    CHECK(fseek(recording_file, 0, SEEK_SET) == 0);
+    CHECK(input_recording_file_read(recording_file, &stored) == INPUT_RECORDING_FILE_OK);
+    CHECK(fclose(recording_file) == 0);
+    CHECK(stored.state == INPUT_RECORDING_STOPPED && stored.record_count == 2);
+    CHECK(stored.records[0].packet.frame.event_count == 5);
+    CHECK(stored.records[1].packet.frame.event_count == 0);
+    CHECK(keyboard_reads == reads && event_polls == polls && tick_reads == ticks);
+    CHECK(normal_count == delivered_count);
+
     /* Dirty local state/configuration cannot become the replay baseline. */
     key_event(SDL_KEYUP, SDL_SCANCODE_B);
     key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
@@ -2731,7 +2752,7 @@ static void input_recording_roundtrip_contract(void)
     CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
     recording_reset_delivery();
     reads = keyboard_reads; polls = event_polls; joys = joystick_polls; ticks = tick_reads;
-    CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 500));
+    CHECK(control_start_input_playback(&stored, pointers, MAX_PLAYERS, 500));
     CHECK(control_input_playback_active() && control_input_get_owner(INPUT_DEVICE_KEYBOARD) == 0);
     CHECK(controls[0].settings[flag_to_index(FLAG_JUMP)] == SDL_SCANCODE_B);
     CHECK(input_safe_devices.focused && !input_safe_devices.keyboard[SDL_SCANCODE_C]);
@@ -2745,12 +2766,12 @@ static void input_recording_roundtrip_contract(void)
     recording_native_result(expected[1], 1);
     CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 502));
     CHECK(control_stop_input_recording());
-    CHECK(copy.record_count == recording.record_count && copy.state == INPUT_RECORDING_STOPPED);
-    CHECK(copy.records[0].packet.frame.events != recording.records[0].packet.frame.events);
+    CHECK(copy.record_count == stored.record_count && copy.state == INPUT_RECORDING_STOPPED);
+    CHECK(copy.records[0].packet.frame.events != stored.records[0].packet.frame.events);
     CHECK(normal_count == delivered_count && memcmp(delivered, normal_events,
         delivered_count * sizeof(*delivered)) == 0);
 
-    foreign.frame = &recording.records[0].packet.frame;
+    foreign.frame = &stored.records[0].packet.frame;
     foreign.world_time = 500;
     CHECK(!control_apply_input(pointers, MAX_PLAYERS, foreign.frame, 500));
     CHECK(!control_apply_input_tick(pointers, MAX_PLAYERS, &foreign));
@@ -2765,7 +2786,7 @@ static void input_recording_roundtrip_contract(void)
     CHECK(!control_input_playback_active() && !controls[0].keyflags);
     input_cleanup();
     input_recording_free(&copy);
-    input_recording_free(&recording);
+    input_recording_free(&stored);
 }
 
 static void input_recording_fences_contract(void)
