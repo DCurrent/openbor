@@ -295,6 +295,116 @@ layout, source codes, API lifetime rules, and error statuses. Compatible
 engine/module configuration and an equivalent initial world remain caller
 prerequisites. The file does not carry world snapshots or build/module identity.
 
+### Recording sessions
+
+`source/input_recording_session.c` owns a recording and coordinates its backend
+attachments and file operations. Its opaque `s_input_recording_session` handle
+keeps recording storage private. Session handles and their status values do
+not expose a mutable recording or a borrowing replay cursor.
+
+This remains an engine-facing C interface. Existing creator `recordinputs()`
+commands continue to use INP10. Simulation prepare/begin/finish, creator
+callbacks, and world execution remain in their existing engine/backend paths.
+The manager does not add a global playback UI or restore a game world.
+
+| Session operation | Responsibility |
+| --- | --- |
+| `input_recording_session_create()` | Allocate an empty owner; return `NULL` on allocation failure. |
+| `input_recording_session_reset_live()` | Explicitly establish a fresh controlled live input context, or recover a failed return to live input. Retain existing recorded data. |
+| `input_recording_session_start_recording()` | Passively attach to an already-fresh controlled source. Replace previous recorded data only when attachment succeeds. |
+| `input_recording_session_stop_recording()` | Detach immediately at an idle boundary, or return `INPUT_SESSION_PENDING` while the assigned tick completes or aborts. |
+| `input_recording_session_start_playback()` | Select the owned stopped recording with the supplied equivalent world clock and current player objects. |
+| `input_recording_session_stop_playback()` | Explicitly return from the owned playback source and reconcile live host modes. |
+| `input_recording_session_get_status()` | Inspect retained backend/data state and report progress, completion, errors, and recovery requirements without collecting input. |
+| `input_recording_session_load()` / `input_recording_session_save()` | Open, process, and close a binary pathname at a safe boundary. Loading does not select playback. |
+| `input_recording_session_destroy()` | Free inactive storage and clear the caller's handle. Return `INPUT_SESSION_BUSY` with the handle intact while its storage is borrowed or input work is in flight. |
+
+Use these operations on the engine thread. Controls arrays are borrowed for
+each call; the registered control objects still need to outlive their backend
+registration. The session does not retain the caller's array address.
+
+For live recording, prepare the equivalent world and desired input policies,
+call `reset_live()`, then call `start_recording()` before any collection or tick
+admission. These are deliberately separate operations. Reset changes input
+context; attachment does not reset it or silently repair a stale boundary.
+If attachment fails, the previous recording survives and the explicit reset
+has still happened.
+
+Recording remains independent of source selection. One session may select its
+recording for playback while another attaches as an observer at that fresh
+start. Stop the observer before returning the playback source to live input.
+Neither session may silently stop or replace another owner's attachment.
+
+#### Activity, data, and completion
+
+The session reports four activity modes independently of the existing
+`INPUT_RECORDING_EMPTY`, `ACTIVE`, `STOPPED`, and `FAILED` data states:
+
+| Mode | Meaning |
+| --- | --- |
+| `INPUT_SESSION_IDLE` | No backend attachment currently borrows this session's recording. Stored data may still be available. |
+| `INPUT_SESSION_RECORDING` | The backend borrows the owned recording as an observer. |
+| `INPUT_SESSION_STOPPING` | Stop was accepted, but assigned work or the backend attachment still needs to be released. |
+| `INPUT_SESSION_PLAYBACK` | The selected cursor borrows the owned completed recording, including at EOF/error. |
+
+`last_result` records the last command's immediate result. Status queries do not
+erase it. For example, after a stop returns `INPUT_SESSION_PENDING`, the status
+can later show idle mode and `INPUT_SESSION_COMPLETION_STOPPED` while
+`last_result` still contains that pending command result. Use mode/completion
+to observe the asynchronous transition.
+
+The completion field distinguishes an explicit/recording stop, playback EOF,
+failure, and interrupted attachment. It remains available until a successful
+recording start, playback start, or load. If external teardown erases a replay
+cursor before the session observes EOF/error, the manager reports
+`INPUT_SESSION_COMPLETION_INTERRUPTED`; the saved recording alone cannot prove
+how far that cursor executed.
+
+The status also contains record count, playback position, controlled-start
+clock and identities, player count, relative-mouse capability, backend busy
+state, and `recovery_required`. `file_status` preserves the detailed codec or
+open/close error from the last load/save operation. Named session results have
+diagnostics through `input_recording_session_result_string()`.
+
+#### Borrowing and explicit recovery
+
+The backend's `control_get_input_source_status()` copies current recorder and
+playback identities, replay state, idle state, and source failure. It does not
+poll devices, invoke callbacks, peek/advance a cursor, or change host modes.
+The session uses those identities before issuing global stop/reset operations.
+Foreign sources remain untouched, including after an external replacement.
+
+EOF/error leave playback selected. Status queries never choose live input,
+and saving, loading, or destroying the borrowed owner returns busy. An
+unrelated inactive session can operate on its own storage while a foreign
+attachment is idle, including while that foreign playback remains at EOF.
+All storage operations wait for a safe backend boundary; none frees data from
+an in-flight input callback.
+
+Returning to live input can fail after the backend has already released the
+playback cursor. The session reports `INPUT_SESSION_BACKEND_ERROR` and exposes
+`recovery_required`. Repeating stop continues to report the blocked source;
+it does not mistake the backend's now-idempotent stop for successful recovery.
+Use an explicit `reset_live()` with the current player objects and prepared
+world context before resuming. Recorder allocation/capture failure remains
+separate: it invalidates that recording while live admission can continue.
+
+#### File ownership
+
+Paths are borrowed for the synchronous load/save call, with no session-specific
+path-length cap. The manager owns opening and closing each stream. Load builds
+a separate private recording and publishes it only after decoding and
+`fclose()` both succeed. Every load error preserves the previous recording,
+including failure of the close or any allocation. Successful load replaces
+the private storage object; the session handle itself remains stable.
+
+Save checks stopped recording validity before opening its destination in
+binary write mode. Success includes codec flush and successful close. This
+is direct pathname output: writing truncates an existing destination, and an
+I/O failure may leave a partial file. Callers requiring atomic publication
+must use a temporary output path and arrange replacement. Recording storage
+is retained regardless of a save result.
+
 ### Controlled start contract
 
 Controlled tick recording, file storage, and playback are exposed through C

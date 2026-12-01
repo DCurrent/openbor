@@ -2983,6 +2983,26 @@ static int input_source_idle(void)
     return 1;
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Session ownership checks must not collect input or peek a replay cursor.
+ * Copy the retained identities and state even during a callback so a caller
+ * can see why a destructive transition must wait for the assigned tick.
+ */
+void control_get_input_source_status(s_input_source_status *status)
+{
+    if(!status) return;
+    memset(status, 0, sizeof(*status));
+    status->recording = input_recording;
+    status->playback = input_replay.recording;
+    status->playback_generation = input_replay.generation;
+    status->playback_index = input_replay.index;
+    status->playback_state = input_replay.state;
+    status->playback_selected = input_playback_selected;
+    status->playback_context_current = input_playback_context_current;
+    status->source_failed = input_source_failed;
+    status->idle = input_source_idle();
+}
+
 /* Logical modes may have changed while replay deliberately skipped SDL.
  * Recovery from a failed live return must retry the same reconciliation. */
 static int input_source_sync_host_modes(void)
@@ -3338,7 +3358,15 @@ e_input_replay_result control_begin_tick_input(s_playercontrols **playercontrols
         input_fail_recording();
     if(!control_apply_input_tick(playercontrols, numplayers, &view))
     {
-        if(input_recording && !input_recording_abort(input_recording)) input_fail_recording();
+        if(input_recording)
+        {
+            if(!input_recording_abort(input_recording)) input_fail_recording();
+            /* Damon V. Caskey - 2026-12-01
+             * Pending stops also complete when their staged tick is aborted.
+             * Release its backend borrow before the session may dispose of
+             * its owner, matching successful tick completion. */
+            else if(input_recording->state != INPUT_RECORDING_ACTIVE) input_recording = NULL;
+        }
         if(input_playback_selected)
         {
             if(!input_replay_abort(&input_replay)) input_source_failed = 1;

@@ -10,14 +10,19 @@
  */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "openbor.h"
 #include "input_recording_file.h"
+#include "input_recording_session.h"
 
 static Uint8 keyboard[SDL_NUM_SCANCODES];
 static unsigned keyboard_reads, event_polls, joystick_polls, tick_reads;
 static unsigned relative_calls, text_calls, cursor_calls;
 static int relative_stub, relative_result, relative_enabled, recording_capture_failure;
+static s_input_recording_session *recording_capture_stop_session;
+static e_input_recording_session_result recording_capture_stop_result;
 static int fixture_relative_mode(SDL_bool enabled)
 {
     int result;
@@ -31,7 +36,10 @@ static void fixture_stop_text(void) { ++text_calls; SDL_StopTextInput(); }
 static int fixture_show_cursor(int visible) { ++cursor_calls; return SDL_ShowCursor(visible); }
 static int fixture_recording_capture(s_input_recording *recording, const s_input_tick_view *view)
 {
-    return !recording_capture_failure && input_recording_capture(recording, view);
+    int accepted = !recording_capture_failure && input_recording_capture(recording, view);
+    if(accepted && recording_capture_stop_session)
+        recording_capture_stop_result = input_recording_session_stop_recording(recording_capture_stop_session);
+    return accepted;
 }
 static const Uint8 *fixture_keyboard(int *count)
 {
@@ -3144,6 +3152,325 @@ static void input_recording_teardown_contract(void)
     input_recording_free(&recording);
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Drive the opaque session owner through the actual backend. Status queries
+ * must stay observational even from callbacks; session/file operations must
+ * never release another source's recording or turn EOF into live input.
+ */
+static s_input_recording_session_status session_status_without_effects(
+    s_input_recording_session *session)
+{
+    s_input_recording_session_status status;
+    s_input_source_status before, after;
+    unsigned reads = keyboard_reads, polls = event_polls, joys = joystick_polls, ticks = tick_reads;
+    unsigned relative = relative_calls, text = text_calls, cursor = cursor_calls;
+    unsigned early = early_count, normal = normal_count;
+    control_get_input_source_status(&before);
+    CHECK(input_recording_session_get_status(session, &status) == INPUT_SESSION_OK);
+    control_get_input_source_status(&after);
+    CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+    CHECK(keyboard_reads == reads && event_polls == polls && joystick_polls == joys && tick_reads == ticks);
+    CHECK(relative_calls == relative && text_calls == text && cursor_calls == cursor);
+    CHECK(early_count == early && normal_count == normal);
+    return status;
+}
+
+static s_input_recording_session *session_callback_owner;
+static unsigned session_stop_hooks;
+
+static void session_stop_hook(s_player_input *input, s_player_input_event *event, void *context)
+{
+    s_input_recording_session_status status;
+    s_input_source_status source;
+    s_input_recording_session *owner = session_callback_owner;
+    early_input(input, event, context);
+    if(event->type != INPUT_EVENT_KEY_PRESS || input->player_index != 0) return;
+    ++session_stop_hooks;
+    control_get_input_source_status(NULL);
+    control_get_input_source_status(&source);
+    CHECK(!source.idle && source.recording && !source.playback_selected);
+    status = session_status_without_effects(owner);
+    CHECK(status.mode == INPUT_SESSION_RECORDING && status.backend_busy && !status.record_count);
+    CHECK(input_recording_session_stop_recording(owner) == INPUT_SESSION_PENDING);
+    status = session_status_without_effects(owner);
+    CHECK(status.mode == INPUT_SESSION_STOPPING && status.last_result == INPUT_SESSION_PENDING);
+    CHECK(input_recording_session_destroy(&session_callback_owner) == INPUT_SESSION_BUSY);
+    CHECK(session_callback_owner == owner);
+    status = session_status_without_effects(owner);
+    CHECK(status.last_result == INPUT_SESSION_BUSY && status.mode == INPUT_SESSION_STOPPING);
+}
+
+static void input_session_lifecycle_contract(void)
+{
+    s_input_recording_session_status status;
+    unsigned reads, polls, ticks;
+    recording_setup();
+    session_callback_owner = input_recording_session_create();
+    CHECK(session_callback_owner != NULL);
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    CHECK(input_recording_session_reset_live(session_callback_owner, pointers, MAX_PLAYERS, 800, 0) == INPUT_SESSION_OK);
+    reads = keyboard_reads; polls = event_polls; ticks = tick_reads;
+    CHECK(input_recording_session_start_recording(session_callback_owner, pointers, MAX_PLAYERS) == INPUT_SESSION_OK);
+    CHECK(keyboard_reads == reads && event_polls == polls && tick_reads == ticks);
+    control_set_input_callbacks(session_stop_hook, normal_input, NULL);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 800, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(session_stop_hooks == 1 && normal_count == 2);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK && controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 801));
+    status = session_status_without_effects(session_callback_owner);
+    CHECK(status.mode == INPUT_SESSION_IDLE && !status.backend_busy);
+    CHECK(status.recording_state == INPUT_RECORDING_STOPPED && status.record_count == 1);
+    CHECK(status.completion == INPUT_SESSION_COMPLETION_STOPPED);
+    CHECK(status.last_result == INPUT_SESSION_BUSY); /* Completion does not erase a command result. */
+    CHECK(input_recording_session_destroy(&session_callback_owner) == INPUT_SESSION_OK);
+    CHECK(session_callback_owner == NULL);
+    input_cleanup();
+}
+
+static void input_session_abort_contract(void)
+{
+    s_input_recording_session *session;
+    s_input_recording_session_status status;
+    s_input_source_status source;
+    unsigned callbacks;
+    recording_setup();
+    session = input_recording_session_create();
+    CHECK(session != NULL);
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    CHECK(input_recording_session_reset_live(session, pointers, MAX_PLAYERS, 850, 0) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_start_recording(session, pointers, MAX_PLAYERS) == INPUT_SESSION_OK);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    callbacks = early_count + normal_count;
+    recording_capture_stop_session = session;
+    recording_capture_stop_result = INPUT_SESSION_INVALID_STATE;
+    /* Capture succeeds and requests a deferred stop. Invalid application
+     * arguments then reject admission before hooks/native effects, forcing
+     * the real backend's abort path to finish and release that stopped owner. */
+    CHECK(control_begin_tick_input(NULL, MAX_PLAYERS, 850, NULL, NULL) == INPUT_REPLAY_ERROR);
+    recording_capture_stop_session = NULL;
+    CHECK(recording_capture_stop_result == INPUT_SESSION_PENDING);
+    control_get_input_source_status(&source);
+    CHECK(source.idle && !source.recording && !source.source_failed && !source.playback_selected);
+    CHECK(early_count + normal_count == callbacks);
+    CHECK(!controls[0].keyflags && !controls[0].newkeyflags && !controls[0].releasedkeyflags &&
+        !controls[0].cancelledkeyflags);
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_IDLE && status.recording_state == INPUT_RECORDING_STOPPED);
+    CHECK(status.completion == INPUT_SESSION_COMPLETION_STOPPED && !status.record_count);
+    CHECK(input_recording_session_destroy(&session) == INPUT_SESSION_OK && !session);
+    /* The rejected live packet is still available. Retrying after disposing
+     * the recorder must neither publish the aborted tick nor touch its owner. */
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 850, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(normal_count == 2 && controls[0].newkeyflags == FLAG_ATTACK);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 851));
+    input_cleanup();
+}
+
+static void input_session_roundtrip_contract(void)
+{
+    s_input_recording_session *session, *observer;
+    s_input_recording_session_status status, original;
+    s_input_source_status before, after;
+    s_recording_native_result expected[2][MAX_PLAYERS];
+    s_player_input_event delivered[256];
+    char path[] = "/tmp/openbor-session.XXXXXX";
+    unsigned delivered_count, reads, polls, joys, ticks;
+    uint64_t id, context;
+    int handle;
+    recording_setup();
+    session = input_recording_session_create();
+    observer = input_recording_session_create();
+    CHECK(session && observer);
+    handle = mkstemp(path);
+    CHECK(handle >= 0 && close(handle) == 0);
+    CHECK(control_input_set_text(0, 1));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_B);
+    CHECK(input_recording_session_reset_live(session, pointers, MAX_PLAYERS, 900, 0) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_start_recording(session, pointers, MAX_PLAYERS) == INPUT_SESSION_OK);
+    control_get_input_source_status(&before);
+    CHECK(input_recording_session_stop_recording(observer) == INPUT_SESSION_BUSY);
+    control_get_input_source_status(&after);
+    CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    text_event("session \xc3\xa9");
+    mouse_motion_event(45, 70, 2, -3);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 900, NULL, NULL) == INPUT_REPLAY_READY);
+    recording_native_result(expected[0], 0);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 901));
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 901, NULL, NULL) == INPUT_REPLAY_READY);
+    recording_native_result(expected[1], 0);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 902));
+    CHECK(input_recording_session_stop_recording(session) == INPUT_SESSION_OK);
+    original = session_status_without_effects(session);
+    CHECK(original.record_count == 2 && original.world_time == 900);
+    delivered_count = normal_count;
+    memcpy(delivered, normal_events, sizeof(delivered));
+    reads = keyboard_reads; polls = event_polls; ticks = tick_reads;
+    CHECK(input_recording_session_save(session, path) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_destroy(&session) == INPUT_SESSION_OK && !session);
+    session = input_recording_session_create();
+    CHECK(session != NULL);
+    CHECK(input_recording_session_load(session, path) == INPUT_SESSION_OK);
+    CHECK(keyboard_reads == reads && event_polls == polls && tick_reads == ticks);
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_IDLE && status.recording_state == INPUT_RECORDING_STOPPED);
+    CHECK(status.record_count == original.record_count && status.first_tick_id == original.first_tick_id);
+    CHECK(status.context_id == original.context_id && status.world_time == original.world_time);
+    CHECK(status.player_count == MAX_PLAYERS && !status.relative_mouse_supported);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C); /* This host input must wait until explicit live return. */
+    recording_reset_delivery();
+    reads = keyboard_reads; polls = event_polls; joys = joystick_polls; ticks = tick_reads;
+    CHECK(input_recording_session_start_playback(session, pointers, MAX_PLAYERS, 900) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_stop_playback(observer) == INPUT_SESSION_BUSY);
+    CHECK(input_recording_session_start_recording(observer, pointers, MAX_PLAYERS) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_load(session, path) == INPUT_SESSION_BUSY);
+    CHECK(input_recording_session_destroy(&session) == INPUT_SESSION_BUSY && session);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 900, &id, &context) == INPUT_REPLAY_READY);
+    CHECK(id == original.first_tick_id && context == original.context_id);
+    recording_native_result(expected[0], 1);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 901));
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 901, NULL, NULL) == INPUT_REPLAY_READY);
+    recording_native_result(expected[1], 1);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 902));
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_PLAYBACK && status.playback_result == INPUT_REPLAY_EOF);
+    CHECK(status.completion == INPUT_SESSION_COMPLETION_EOF && status.playback_index == 2);
+    CHECK(control_input_playback_active());
+    CHECK(input_recording_session_stop_playback(session) == INPUT_SESSION_BUSY); /* End the observer before returning the source to live. */
+    CHECK(input_recording_session_stop_recording(observer) == INPUT_SESSION_OK);
+    status = session_status_without_effects(observer);
+    CHECK(status.mode == INPUT_SESSION_IDLE && status.record_count == 2);
+    CHECK(status.first_tick_id == original.first_tick_id && status.context_id == original.context_id);
+    CHECK(normal_count == delivered_count && memcmp(normal_events, delivered,
+        delivered_count * sizeof(*delivered)) == 0);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_EOF);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 902, NULL, NULL) == INPUT_REPLAY_EOF);
+    CHECK(input_recording_session_load(session, path) == INPUT_SESSION_BUSY);
+    CHECK(input_recording_session_destroy(&session) == INPUT_SESSION_BUSY && session);
+    control_get_input_source_status(&before);
+    CHECK(input_recording_session_load(observer, path) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_stop_playback(observer) == INPUT_SESSION_BUSY);
+    CHECK(input_recording_session_destroy(&observer) == INPUT_SESSION_OK && !observer);
+    control_get_input_source_status(&after);
+    CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+    CHECK(keyboard_reads == reads && event_polls == polls && joystick_polls == joys && tick_reads == ticks);
+    CHECK(normal_count == delivered_count && controls[0].keyflags == FLAG_JUMP);
+    CHECK(input_recording_session_stop_playback(session) == INPUT_SESSION_OK);
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_IDLE && status.completion == INPUT_SESSION_COMPLETION_EOF);
+    CHECK(!control_input_playback_active() && !controls[0].keyflags && normal_count == delivered_count);
+    CHECK(input_recording_session_destroy(&session) == INPUT_SESSION_OK && !session);
+    CHECK(remove(path) == 0);
+    input_cleanup();
+}
+
+static void input_session_recovery_contract(void)
+{
+    s_input_recording_session *session;
+    s_input_recording_session_status status;
+    unsigned reads, polls, relative;
+    recording_setup();
+    relative_stub = 1;
+    relative_result = 0;
+    session = input_recording_session_create();
+    CHECK(session != NULL);
+    CHECK(input_recording_session_reset_live(session, pointers, MAX_PLAYERS, 1000, 1) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_start_recording(session, pointers, MAX_PLAYERS) == INPUT_SESSION_OK);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
+    key_event(SDL_KEYUP, SDL_SCANCODE_X);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 1000, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 1001));
+    CHECK(input_recording_session_stop_recording(session) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_start_playback(session, pointers, MAX_PLAYERS, 1000) == INPUT_SESSION_OK);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 1005, NULL, NULL) == INPUT_REPLAY_ERROR);
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_PLAYBACK && status.playback_result == INPUT_REPLAY_ERROR);
+    CHECK(status.completion == INPUT_SESSION_COMPLETION_FAILED && control_input_playback_active());
+    relative_result = -1;
+    CHECK(input_recording_session_stop_playback(session) == INPUT_SESSION_BACKEND_ERROR);
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_IDLE && status.recovery_required && !control_input_playback_active());
+    CHECK(status.last_result == INPUT_SESSION_BACKEND_ERROR && status.record_count == 1);
+    reads = keyboard_reads; polls = event_polls; relative = relative_calls;
+    relative_result = 0;
+    CHECK(input_recording_session_stop_playback(session) == INPUT_SESSION_BACKEND_ERROR);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_ERROR);
+    CHECK(keyboard_reads == reads && event_polls == polls && relative_calls == relative);
+    CHECK(input_recording_session_reset_live(session, pointers, MAX_PLAYERS, 1010, 1) == INPUT_SESSION_OK);
+    status = session_status_without_effects(session);
+    CHECK(!status.recovery_required && status.record_count == 1 && status.world_time == 1000);
+    CHECK(!input_source_failed && input_tick_enabled);
+    CHECK(input_recording_session_start_playback(session, pointers, MAX_PLAYERS, 1000) == INPUT_SESSION_OK);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 1000, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 1001));
+    status = session_status_without_effects(session);
+    CHECK(status.completion == INPUT_SESSION_COMPLETION_EOF && status.playback_result == INPUT_REPLAY_EOF);
+    /* Playback completed successfully. A later host-mode failure belongs to
+     * the stop command and must not rewrite that observed source outcome. */
+    relative_result = -1;
+    CHECK(input_recording_session_stop_playback(session) == INPUT_SESSION_BACKEND_ERROR);
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_IDLE && status.recovery_required);
+    CHECK(status.completion == INPUT_SESSION_COMPLETION_EOF && status.last_result == INPUT_SESSION_BACKEND_ERROR);
+    relative_result = 0;
+    CHECK(input_recording_session_reset_live(session, pointers, MAX_PLAYERS, 1015, 1) == INPUT_SESSION_OK);
+    status = session_status_without_effects(session);
+    CHECK(!status.recovery_required && status.completion == INPUT_SESSION_COMPLETION_EOF);
+    CHECK(status.last_result == INPUT_SESSION_OK && status.record_count == 1);
+    CHECK(input_recording_session_destroy(&session) == INPUT_SESSION_OK && !session);
+    relative_stub = 0;
+    input_cleanup();
+}
+
+static void input_session_teardown_contract(void)
+{
+    s_input_recording_session *session;
+    s_input_recording_session_status status;
+    unsigned reads, polls;
+    recording_setup();
+    session = input_recording_session_create();
+    CHECK(session != NULL);
+    CHECK(input_recording_session_reset_live(session, pointers, MAX_PLAYERS, 1100, 0) == INPUT_SESSION_OK);
+    CHECK(input_recording_session_start_recording(session, pointers, MAX_PLAYERS) == INPUT_SESSION_OK);
+    control_set_input_callbacks(recording_teardown_hook, normal_input, NULL);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 1100, NULL, NULL) == INPUT_REPLAY_READY);
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_RECORDING && status.backend_busy);
+    CHECK(control_finish_tick_input(INPUT_TICK_CONTEXT_RETIRED, 1100));
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_IDLE && status.record_count == 1);
+    CHECK(status.recording_state == INPUT_RECORDING_STOPPED);
+    input_cleanup();
+    recording_setup();
+    control_set_input_callbacks(recording_teardown_hook, normal_input, NULL);
+    reads = keyboard_reads; polls = event_polls;
+    CHECK(input_recording_session_start_playback(session, pointers, MAX_PLAYERS, 1100) == INPUT_SESSION_OK);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 1100, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(control_finish_tick_input(INPUT_TICK_CONTEXT_RETIRED, 1100));
+    /* The backend erased its final cursor during teardown before a session
+     * query could observe EOF. Report interruption, never invent completion. */
+    status = session_status_without_effects(session);
+    CHECK(status.mode == INPUT_SESSION_IDLE && status.completion == INPUT_SESSION_COMPLETION_INTERRUPTED);
+    CHECK(!control_input_playback_active() && !status.backend_busy && status.record_count == 1);
+    CHECK(keyboard_reads == reads && event_polls == polls);
+    CHECK(input_recording_session_destroy(&session) == INPUT_SESSION_OK && !session);
+    input_cleanup();
+}
+
 static void input_cancellation_contract(void)
 {
     s_player_input *input = &player_inputs[0];
@@ -3828,6 +4155,11 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "input_recording_lifecycle") == 0) input_recording_lifecycle_contract();
     else if(strcmp(argv[1], "input_recording_ownership") == 0) input_recording_ownership_contract();
     else if(strcmp(argv[1], "input_recording_teardown") == 0) input_recording_teardown_contract();
+    else if(strcmp(argv[1], "input_session_lifecycle") == 0) input_session_lifecycle_contract();
+    else if(strcmp(argv[1], "input_session_abort") == 0) input_session_abort_contract();
+    else if(strcmp(argv[1], "input_session_roundtrip") == 0) input_session_roundtrip_contract();
+    else if(strcmp(argv[1], "input_session_recovery") == 0) input_session_recovery_contract();
+    else if(strcmp(argv[1], "input_session_teardown") == 0) input_session_teardown_contract();
     else if(strcmp(argv[1], "input_cancellation") == 0) input_cancellation_contract();
     else if(strcmp(argv[1], "input_mouse") == 0) input_mouse_contract();
     else if(strcmp(argv[1], "pointer") == 0) pointer_contract();

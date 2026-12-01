@@ -14,7 +14,7 @@
 #include "joysticks.h"
 #include "player_input.h"
 #include "input_timeline.h"
-#include "input_recording.h"
+#include "input_source.h"
 
 #define	CONTROL_ESC                 SDL_SCANCODE_ESCAPE
 #define	CONTROL_DEFAULT1_START		SDL_SCANCODE_RETURN
@@ -91,7 +91,8 @@
 #define SDL_GetKeyState SDL_GetKeyboardState
 #define SDL_JoystickName(x) SDL_JoystickName(joystick[x])
 
-typedef struct{
+typedef struct s_playercontrols
+{
 	int		settings[JOY_MAX_INPUTS];
 	u64		keyflags, newkeyflags;
     /* Genuine native release edges, including a tap completed in this batch. */
@@ -100,7 +101,7 @@ typedef struct{
      * physically released. The engine consumes this mask at inputrefresh. */
     u64         cancelledkeyflags;
 	int		kb_break;
-}s_playercontrols;
+} s_playercontrols;
 
 void open_joystick(int i);
 void close_joystick(int i);
@@ -169,23 +170,8 @@ e_input_replay_result control_begin_tick_input(s_playercontrols **playercontrols
     int numplayers, uint64_t time, uint64_t *tick_id, uint64_t *context_id);
 int control_finish_tick_input(e_input_tick_outcome outcome, uint64_t world_time);
 int control_input_playback_active(void);
-/* These C-only entry points support a controlled fresh-context recording.
- * Reset deliberately polls once for a held baseline, discards earlier source
- * history and resets input delivery state. The caller separately restores its
- * game world; this is not a world save/restore API. The fixed relative-mode
- * capability is part of the start contract. Attach is passive and requires
- * this fresh boundary before the first capture/admission. Playback restores
- * recorded input configuration/baseline, never local physical state.
- * Caller-owned recordings must outlive an attachment or playback cursor.
- */
-int control_reset_live_input_context(s_playercontrols **playercontrols,
-    int numplayers, uint64_t world_time, int relative_mouse_supported);
-int control_start_input_recording(s_input_recording *recording,
-    s_playercontrols **playercontrols, int numplayers);
-int control_stop_input_recording(void);
-int control_start_input_playback(const s_input_recording *recording,
-    s_playercontrols **playercontrols, int numplayers, uint64_t world_time);
-int control_stop_input_playback(void);
+/* Controlled source lifecycle and ownership snapshots are declared in the
+ * portable input_source.h included above. */
 int control_apply_input_tick(s_playercontrols **playercontrols, int numplayers,
     const s_input_tick_view *view);
 void control_set_player_input(int player_index, s_player_input *input);
