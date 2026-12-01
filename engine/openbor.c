@@ -1020,6 +1020,35 @@ static void player_input_system_exit(void)
 /*
  * Damon V. Caskey
  * 2026-12-01
+ * Input eligibility follows the update currently being executed. Menu flags
+ * can remain set while their synchronous playgame() call runs, and the GO
+ * arrow is an ordinary gameplay overlay. Neither describes a blocking input
+ * screen. Actual option/dialog screens still block gameplay: script-opened
+ * Options can call update(level != NULL) without setting pause. Preserve
+ * check_in_screen() for existing creator/display semantics and distinguish
+ * those active screens from the inherited menu/title flags here.
+ */
+static int player_input_gameplay_active(int ingame)
+{
+    const e_screen_status blocking_screens =
+        IN_SCREEN_BUTTON_CONFIG_MENU | IN_SCREEN_CHEAT_OPTIONS_MENU |
+        IN_SCREEN_CONTROL_OPTIONS_MENU | IN_SCREEN_ENGINE_CREDIT |
+        IN_SCREEN_GAME_OVER | IN_SCREEN_HALL_OF_FAME |
+        IN_SCREEN_LOAD_GAME_MENU | IN_SCREEN_NEW_GAME_MENU |
+        IN_SCREEN_OPTIONS_MENU | IN_SCREEN_SELECT | IN_SCREEN_SHOW_COMPLETE |
+        IN_SCREEN_SOUND_OPTIONS_MENU | IN_SCREEN_SYSTEM_OPTIONS_MENU |
+        IN_SCREEN_VIDEO_OPTIONS_MENU;
+
+    /* MENU, GAME_START_MENU and TITLE can belong to synchronous ancestors
+     * of playgame(). SHOW_GO_ARROW is a level overlay. The current update
+     * mode, rather than those four flags, identifies their input boundary. */
+    return ingame == 1 && level && !_pause && !currentScene &&
+        !(screen_status & blocking_screens);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-01
  * Session commands belong to an outer-update control callback, outside every
  * assigned simulation tick. Keep that callback reachable when playback has
  * stopped at EOF or failed. Ordinary gameplay hooks must never be repeated
@@ -1048,9 +1077,9 @@ int input_recording_script_commands_allowed(void)
 
 static int player_input_session_can_start(void)
 {
-    return input_session_control.in_game == 1 && level && !_pause && !endgame &&
-        !(goto_mainmenu_flag & 1) &&
-        !check_in_screen() && playrecstatus && playrecstatus->status == A_REC_STOP;
+    return player_input_gameplay_active(input_session_control.in_game) &&
+        !endgame && !(goto_mainmenu_flag & 1) && playrecstatus &&
+        playrecstatus->status == A_REC_STOP;
 }
 
 /*
@@ -52169,7 +52198,7 @@ static void player_input_end_tick_context(void)
 static int player_input_tick_policy(int ingame, int recorder_entry_mode)
 {
     int index;
-    if(ingame != 1 || !level || _pause || check_in_screen())
+    if(!player_input_gameplay_active(ingame))
     {
         player_input_legacy_draining = 0;
         return 0;
@@ -52220,8 +52249,7 @@ static e_input_replay_result player_input_prepare_update(s_player_input_update *
         return playback ? INPUT_REPLAY_READY :
             control_prepare_tick_input(playercontrolpointers, MAX_PLAYERS);
     }
-    inputrefresh_game(playrecstatus->status,
-        ingame == 1 && level && !_pause && !check_in_screen());
+    inputrefresh_game(playrecstatus->status, player_input_gameplay_active(ingame));
     input_update->applied = 1;
     input_update->presentation_keys = bothnewkeys;
     return INPUT_REPLAY_READY;
@@ -52247,7 +52275,11 @@ static e_input_replay_result player_input_begin_tick(s_player_input_update *inpu
 
 static int player_input_tick_context_valid(void)
 {
-    return level && !_pause && !check_in_screen() && control_tick_context_active();
+    /* An active backend context already establishes gameplay admission, hence
+     * the explicit gameplay mode here. Nested menu/immediate updates retire
+     * that backend context; pause, scenes and world teardown remain checked
+     * after every creator callback without consulting ancestor menu flags. */
+    return player_input_gameplay_active(1) && control_tick_context_active();
 }
 
 static e_input_replay_result player_input_commit_tick(s_player_input_update *input_update,
@@ -55572,6 +55604,10 @@ int load_saved_game()
             switch(selector)
             {
             case 0:
+                /* This menu is returning before playgame() starts. Keep the
+                 * active-screen flag scoped to the menu on success as well
+                 * as cancellation; loaded gameplay owns its next update. */
+                screen_status &= ~IN_SCREEN_LOAD_GAME_MENU;
                 return saveslot;
                 break;
             case 1:
