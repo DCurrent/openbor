@@ -73,6 +73,7 @@ jobs:
         bash tests/run_controls_backend_tests.sh
         bash tests/run_controls_authoring_tests.sh
         bash tests/run_player_input_tests.sh
+        bash tests/run_player_input_checkpoint_tests.sh
         bash tests/run_input_frame_tests.sh
         bash tests/run_input_timeline_tests.sh
         bash tests/run_input_recording_tests.sh

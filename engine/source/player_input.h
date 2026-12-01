@@ -328,6 +328,21 @@ void player_input_reset(s_player_input *input);
 void player_input_reset_device(s_player_input *input, e_input_device device,
     int slot);
 void player_input_free(s_player_input *input);
+/* Damon V. Caskey - 2026-12-01
+ * Copy one idle player's complete logical input state into an initialized
+ * owner for the same player slot. This is a native checkpoint building block;
+ * the caller must also establish the backend's safe tick boundary. Device
+ * collection, engine native-command history, timeline IDs, callbacks and host
+ * modes are outside this object and are neither captured nor restored here.
+ *
+ * Both owners must have finished dispatch, including its borrowed event and
+ * exclusive queue boundary. Queued values are copied in delivery order without
+ * assigning new identities or normalizing them as fresh input. Existing queue
+ * capacity is retained when sufficient; growth uses independent storage before
+ * replacing the destination. Failure changes neither owner. Valid self-copy
+ * succeeds without allocation; distinct owners must never share queue storage.
+ */
+int player_input_copy(s_player_input *destination, const s_player_input *source);
 int player_input_set_processing(s_player_input *input, uint32_t processing);
 int player_input_enqueue(s_player_input *input,
     const s_player_input_event *event);

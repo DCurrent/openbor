@@ -226,6 +226,70 @@ void player_input_free(s_player_input *input)
     memset(input, 0, sizeof(*input));
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Checkpoint owners must have valid queues and no dispatch in progress.
+ * dispatch_time/ticks intentionally survive completed delivery; only the
+ * borrowed event and exclusive boundary are invalid outside that lifetime.
+ */
+static int player_input_copy_ready(const s_player_input *input)
+{
+    return input && input->initialized == 1 && !input->dispatching
+        && !input->current_event && !input->dispatch_boundary
+        && input->event_count <= input->event_capacity
+        && input->event_capacity <= SIZE_MAX / sizeof(*input->events)
+        && ((input->event_capacity && input->events
+                && input->event_head < input->event_capacity)
+            || (!input->event_capacity && !input->events && !input->event_head))
+        && (input->event_count || !input->event_head);
+}
+
+int player_input_copy(s_player_input *destination, const s_player_input *source)
+{
+    s_player_input copied;
+    s_player_input_event *events;
+    size_t capacity, first, maximum = SIZE_MAX / sizeof(*events);
+
+    if(!player_input_copy_ready(destination) || !player_input_copy_ready(source)
+        || destination->player_index != source->player_index) return 0;
+    if(destination == source) return 1;
+    if(destination->events && destination->events == source->events) return 0;
+
+    /* Retain the destination's peak queue allocation. New storage is needed
+     * only for growth, and no destination values change until it succeeds. */
+    capacity = destination->event_capacity;
+    events = destination->events;
+    if(capacity < source->event_count)
+    {
+        if(!capacity)
+            capacity = maximum < PLAYER_INPUT_INITIAL_CAPACITY
+                ? maximum : PLAYER_INPUT_INITIAL_CAPACITY;
+        while(capacity < source->event_count)
+            capacity = capacity > maximum / 2 ? maximum : capacity * 2;
+        events = malloc(capacity * sizeof(*events));
+        if(!events) return 0;
+    }
+
+    /* Preserve the applied state and delivery identities verbatim. Requeueing
+     * these records would clear handling fields and issue new queue sequences.
+     * The two spans canonicalize a wrapped queue without changing its order. */
+    copied = *source;
+    copied.events = events;
+    copied.event_capacity = capacity;
+    copied.event_head = 0;
+    if(source->event_count)
+    {
+        first = source->event_capacity - source->event_head;
+        if(first > source->event_count) first = source->event_count;
+        memcpy(events, source->events + source->event_head, first * sizeof(*events));
+        if(first < source->event_count)
+            memcpy(events + first, source->events,
+                (source->event_count - first) * sizeof(*events));
+    }
+    if(events != destination->events) free(destination->events);
+    *destination = copied;
+    return 1;
+}
+
 int player_input_set_processing(s_player_input *input, uint32_t processing)
 {
     uint32_t changed;

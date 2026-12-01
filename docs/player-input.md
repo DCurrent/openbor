@@ -139,6 +139,61 @@ HOLD events and clears delivery-only fields such as handled, sequence, held
 duration, and simulation time. Dispatch regenerates them from the supplied
 frame and application state.
 
+### Player-input state checkpoints
+
+`player_input_copy(destination, source)` is a C-only building block for preserving
+and restoring one player's logical input state. Initialize both owning
+`s_player_input` objects with `player_input_init()` and the same player index.
+The function returns true on success. Use it in either direction to capture a
+checkpoint or restore one into the existing player object:
+
+```c
+s_player_input checkpoint;
+player_input_init(&checkpoint, input->player_index);
+if(player_input_copy(&checkpoint, input))
+{
+    /* ... Continue input, then return to a safe, idle boundary. ... */
+    if(!player_input_copy(input, &checkpoint))
+    {
+        /* Report failure. The live state remains unchanged. */
+    }
+}
+else
+{
+    /* Report capture failure; no restore was attempted. */
+}
+player_input_free(&checkpoint);
+```
+
+The copy preserves raw and admitted button state, blocked controls, hold start
+timestamps, processing and logical text/mouse/cursor settings, pointer/wheel
+values, cancellation state, delivery counters, and pending event values. Queued
+events retain their logical order and original sequence/timing metadata; copying
+does not enqueue them again, dispatch callbacks, or manufacture new edges.
+Checkpoint storage remains independent if either object's queue subsequently
+grows, resets, or is freed.
+
+Both objects must be initialized and outside dispatch, with no borrowed current
+event or unfinished dispatch boundary. Cross-player copies, invalid queue
+metadata, active dispatch, and distinct objects sharing the same queue pointer
+are rejected. Valid self-copy is a no-op.
+The destination keeps its existing queue capacity when sufficient; growth is
+prepared before replacing its state. Allocation or validation failure leaves
+both objects and their previous owned storage unchanged.
+
+This helper cannot establish a safe engine boundary by itself. Its caller must
+also ensure no simulation/input application is using the containing player.
+It restores the player-input component only: backend device baselines and
+source-specific suppression, native action/command history, engine/world state,
+and source selection require their own coordinated checkpoints. It does not
+poll or restore platform devices, alter future live collection, change forward
+tick/context IDs, or rewind script event-handle tokens. Replayable delivery
+sequence numbers and process-local handle identities have different lifetimes.
+
+The focused regression runner is `tests/run_player_input_checkpoint_tests.sh`.
+It exercises capture, continuation, restore, and repeated continuation against
+the production input dispatcher, including ownership and failure boundaries.
+
 ## Simulation-tick delivery
 
 Normal active gameplay captures physical input once per outer `update()` and
