@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Damon V. Caskey
 # 2026-11-30
-# Compile the repaired production recorder independently of SDL and rendering.
+# Compile the production recorder module independently of SDL and rendering.
 set -euo pipefail
 test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$test_root"
 test_build_dir=${OPENBOR_TEST_BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/openbor-input-recorder.XXXXXX")}
 mkdir -p "$test_build_dir/files"
 test_compiler=${CC:-cc}
-test_flags=(-std=c99 -O1 -g -Wall -Wextra -Werror -pedantic -I"$test_build_dir" -UNDEBUG)
+test_flags=(-std=c99 -O1 -g -Wall -Wextra -Werror -pedantic
+    -Iengine/source -I"$test_build_dir" -UNDEBUG)
 test_links=()
 if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
@@ -42,22 +43,19 @@ parts = []
 for name, text in [('MAX_PLAYERS', savedata), ('MAX_ARG_LEN', header), ('MAX_BUFFER_LEN', globals_header)]:
     parts.append(one(r'^#define[^\S\n]+' + name + r'[^\S\n]+[^\n]+', text, name).group())
 parts.append(one(r'^typedef[^\S\n]+uint64_t[^\S\n]+key_mask_t;', header, 'key_mask_t').group())
-parts.append(one(r'^typedef struct InputKeys\s*\{.*?\}\s*RecKeys;', header, 'RecKeys').group())
-parts.append(one(r'^typedef enum\s*\{[^{}]*\}\s*a_recstatus;', header, 'a_recstatus').group())
-parts.append(one(r'^typedef struct PlayRecStatus\s*\{.*?\}\s*a_playrecstatus;', header, 'a_playrecstatus').group())
 parts.append(one(r'^typedef enum VariantType\s*\{[^{}]*\}\s*VARTYPE;', variant_header, 'VARTYPE').group())
-for name in ('startRecordInputs', 'stopRecordInputs', 'recordInputs', 'playRecordedInputs', 'freeRecordedInputs', 'init_input_recorder', 'free_input_recorder'):
-    parts.append(one(r'^(?:int|void|a_playrecstatus\s*\*)\s*' + name + r'\([^;{}]*\);', header, name).group())
 (destination / 'input_recorder_types.inc').write_text('\n'.join(parts) + '\n')
 
-begin = '/* INPUT_RECORDER_IMPLEMENTATION_BEGIN */'
-end = '/* INPUT_RECORDER_IMPLEMENTATION_END */'
+# Storage/session code is compiled below. Extract only the engine's small
+# bridge, preserving its real mask/clock/RNG effects with fixture globals.
+begin = '/* LEGACY_INPUT_RECORDER_ADAPTER_BEGIN */'
+end = '/* LEGACY_INPUT_RECORDER_ADAPTER_END */'
 if source.count(begin) != 1 or source.count(end) != 1:
-    raise SystemExit('Expected the repaired recorder implementation markers in engine/openbor.c')
+    raise SystemExit('Expected the legacy recorder adapter markers in engine/openbor.c')
 start = source.index(begin) + len(begin)
 finish = source.index(end, start)
 line = source.count('\n', 0, start) + 1
-(destination / 'input_recorder_native.inc').write_text(
+(destination / 'input_recorder_adapter.inc').write_text(
     f'#line {line} "engine/openbor.c"\n' + source[start:finish] + '\n')
 
 # Extract the exact wrapper, preserving comments/strings while counting braces.
@@ -78,7 +76,15 @@ else:
     raise SystemExit('Unterminated production definition of openbor_recordinputs')
 PY
 
+# Redirect only this separately compiled production translation unit's I/O.
+# Fixture reads/writes keep using real stdio, while recorder failures and
+# exactly-once close ownership remain observable without platform headers.
+"$test_compiler" "${test_flags[@]}" \
+    -Dfopen=fixture_fopen -Dfclose=fixture_fclose -Dfflush=fixture_fflush \
+    -Dsrand=fixture_srand -c engine/source/legacy_input_recorder.c \
+    -o "$test_build_dir/legacy_input_recorder.o"
 "$test_compiler" "${test_flags[@]}" tests/test_input_recorder.c \
+    "$test_build_dir/legacy_input_recorder.o" \
     "${test_links[@]}" -o "$test_build_dir/test_input_recorder"
 
 test_log="$test_build_dir/test_input_recorder.log"

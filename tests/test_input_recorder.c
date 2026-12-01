@@ -4,9 +4,9 @@
  *
  * Damon V. Caskey
  * 2026-11-30
- * Exercise the repaired production recorder with ordinary recordings and
- * interrupted files. The runner extracts its real structures and functions;
- * only player state, the clock, RNG services and default directory are fixtures.
+ * Exercise the production recorder module with ordinary recordings and
+ * interrupted files. Only its small engine adapter and script wrapper are
+ * extracted; player state, clocks, RNG services and default paths are fixtures.
  */
 #include <assert.h>
 #include <errno.h>
@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "../engine/source/native_input.h"
+#include "../engine/source/legacy_input_recorder.h"
 #include "input_recorder_types.inc"
 
 typedef uint32_t u32;
@@ -43,12 +44,16 @@ static char fixture_directory[MAX_ARG_LEN];
 static char last_open_path[MAX_ARG_LEN * 2 + 8];
 static unsigned recorder_opens, recorder_closes;
 static int fixture_fail_flush, fixture_fail_close;
-a_playrecstatus *playrecstatus;
 
 static uint64_t getseed(void) { return fixture_seed; }
 static void srand32(uint64_t value) { fixture_seed = value; }
 static unsigned timer_gettick(void) { return fixture_ticks; }
-static void fixture_srand(unsigned value) { fixture_cseed = value; }
+void fixture_srand(unsigned value) { fixture_cseed = value; }
+
+static void writeToLogFileV(const char *message, va_list arguments)
+{
+    vprintf(message, arguments);
+}
 
 static void getBasePath(char *destination, char *name, int type)
 {
@@ -71,7 +76,7 @@ static void native_path(char *destination, size_t capacity, const char *source)
         destination[i] = source[i] == '\\' ? '/' : source[i];
 }
 
-static FILE *fixture_fopen(const char *path, const char *mode)
+FILE *fixture_fopen(const char *path, const char *mode)
 {
     char normalized[MAX_ARG_LEN * 2 + 8];
     FILE *file;
@@ -83,7 +88,7 @@ static FILE *fixture_fopen(const char *path, const char *mode)
     return file;
 }
 
-static int fixture_fclose(FILE *file)
+int fixture_fclose(FILE *file)
 {
     int result;
     CHECK(file != NULL);
@@ -98,7 +103,7 @@ static int fixture_fclose(FILE *file)
     return result;
 }
 
-static int fixture_fflush(FILE *file)
+int fixture_fflush(FILE *file)
 {
     CHECK(file != NULL);
     if(fixture_fail_flush)
@@ -110,15 +115,9 @@ static int fixture_fflush(FILE *file)
     return fflush(file);
 }
 
-#define fopen fixture_fopen
-#define fclose fixture_fclose
-#define fflush fixture_fflush
 #define srand fixture_srand
-#include "input_recorder_native.inc"
+#include "input_recorder_adapter.inc"
 #undef srand
-#undef fflush
-#undef fclose
-#undef fopen
 
 /* Only variant transport is stubbed; the script entry point is production. */
 typedef int HRESULT;

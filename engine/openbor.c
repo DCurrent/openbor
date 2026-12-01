@@ -56,7 +56,6 @@ static void set_saved_allowselect_arguments(size_t index, const char* source);
 //  Global Variables                                                        //
 /////////////////////////////////////////////////////////////////////////////
 
-a_playrecstatus *playrecstatus = NULL;
 s_anim_list *anim_list = NULL;
 s_modelcache *model_cache = NULL;
 
@@ -51948,29 +51947,43 @@ static int player_input_tick_policy(int ingame, int recorder_entry_mode)
     return 1;
 }
 
-static int player_input_prepare_update(s_player_input_update *input_update,
-                                     int ingame, int recorder_entry_mode)
+static e_input_replay_result player_input_prepare_update(s_player_input_update *input_update,
+                                                       int ingame, int recorder_entry_mode)
 {
+    int playback = control_input_playback_active();
+    e_input_replay_result result;
     memset(input_update, 0, sizeof(*input_update));
     player_input_system_init();
     input_update->tick_driven = player_input_tick_policy(ingame, recorder_entry_mode);
-    if(!control_set_tick_context(input_update->tick_driven)) return 0;
+    if(playback)
+    {
+        /* Recorded input owns the whole controlled segment. EOF must stop
+         * before outer scripts or an immediate/UI refresh can mutate it.
+         * Only an explicit source stop can return control to live devices. */
+        result = control_prepare_tick_input(playercontrolpointers, MAX_PLAYERS);
+        if(result != INPUT_REPLAY_READY) return result;
+        if(!input_update->tick_driven) return INPUT_REPLAY_ERROR;
+    }
+    if(!control_set_tick_context(input_update->tick_driven)) return INPUT_REPLAY_ERROR;
     if(input_update->tick_driven)
     {
-        return control_capture_tick_input(playercontrolpointers, MAX_PLAYERS);
+        return playback ? INPUT_REPLAY_READY :
+            control_prepare_tick_input(playercontrolpointers, MAX_PLAYERS);
     }
     inputrefresh_game(playrecstatus->status,
         ingame == 1 && level && !_pause && !check_in_screen());
     input_update->applied = 1;
     input_update->presentation_keys = bothnewkeys;
-    return 1;
+    return INPUT_REPLAY_READY;
 }
 
-static int player_input_begin_tick(s_player_input_update *input_update)
+static e_input_replay_result player_input_begin_tick(s_player_input_update *input_update)
 {
-    if(!input_update->tick_driven || input_update->active_tick) return 0;
-    if(!control_apply_tick_input(playercontrolpointers, MAX_PLAYERS, _time,
-            &input_update->tick_id, &input_update->context_id)) return 0;
+    e_input_replay_result result;
+    if(!input_update->tick_driven || input_update->active_tick) return INPUT_REPLAY_ERROR;
+    result = control_begin_tick_input(playercontrolpointers, MAX_PLAYERS, _time,
+        &input_update->tick_id, &input_update->context_id);
+    if(result != INPUT_REPLAY_READY) return result;
     input_update->active_tick = 1;
     input_update->applied = 1;
     if(player_input_tick_context_valid())
@@ -51979,7 +51992,7 @@ static int player_input_begin_tick(s_player_input_update *input_update)
         if(player_input_tick_context_valid()) execute_keyscripts();
         input_update->presentation_keys |= bothnewkeys;
     }
-    return 1;
+    return INPUT_REPLAY_READY;
 }
 
 static int player_input_tick_context_valid(void)
@@ -51987,13 +52000,20 @@ static int player_input_tick_context_valid(void)
     return level && !_pause && !check_in_screen() && control_tick_context_active();
 }
 
-static void player_input_commit_tick(s_player_input_update *input_update)
+static e_input_replay_result player_input_commit_tick(s_player_input_update *input_update,
+                                                     e_input_tick_outcome outcome)
 {
     if(input_update->active_tick)
     {
-        control_commit_tick_input();
         input_update->active_tick = 0;
+        if(!control_finish_tick_input(outcome, _time)) return INPUT_REPLAY_ERROR;
+        /* The final assigned tick may also be the last catch-up iteration.
+         * Observe EOF here so updatedscript and presentation callbacks cannot
+         * add unrecorded effects before the next outer update checks it. */
+        if(control_input_playback_active())
+            return control_prepare_tick_input(playercontrolpointers, MAX_PLAYERS);
     }
+    return INPUT_REPLAY_READY;
 }
 
 static int player_input_end_changed_context(s_player_input_update *input_update)
@@ -52002,7 +52022,10 @@ static int player_input_end_changed_context(s_player_input_update *input_update)
     /* Hooks have already run once. End this assigned input tick without
      * advancing a replacement world's clock or repeating its creator effects. */
     player_input_end_tick_context();
-    player_input_commit_tick(input_update);
+    if(player_input_commit_tick(input_update, INPUT_TICK_CONTEXT_RETIRED) == INPUT_REPLAY_ERROR)
+    {
+        borShutdown(1, "Unable to finish the retired simulation input tick.");
+    }
     return 1;
 }
 
@@ -52020,6 +52043,14 @@ static int player_input_pause_requested(void)
 /* Standalone menu/movie polling has no pending gameplay opportunity. */
 void inputrefresh(int playrecmode)
 {
+    /* The controlled replay owns admission even at EOF. A blocking menu or
+     * movie must explicitly leave that source before using immediate input;
+     * otherwise stale masks could run InputAll again without a recorded tick. */
+    if(control_input_playback_active())
+    {
+        borShutdown(1, "Immediate input refresh requires ending tick playback first.");
+        return;
+    }
     player_input_end_tick_context();
     inputrefresh_game(playrecmode, 0);
 }
@@ -52154,462 +52185,51 @@ void draw_textobjs()
     }
 }
 
-/* INPUT_RECORDER_IMPLEMENTATION_BEGIN */
+/* LEGACY_INPUT_RECORDER_ADAPTER_BEGIN */
 /*
- * Caskey, Damon V.
- * 2026-11-30
- *
- * Keep ownership, valid record count, and playback cursor separate. These
- * storage helpers deliberately do not poll devices or execute input hooks;
- * the existing update boundary still captures and applies native actions.
- * A later input provider can replace that boundary without changing the
- * recorder's close, allocation, or file validation rules.
+ * Damon V. Caskey
+ * 2026-12-01
+ * Keep the legacy recorder's application effects at its existing refresh
+ * boundary. The independent module owns files and buffers; these adapters
+ * only transfer native masks, clock/RNG state, paths and log messages.
+ * In particular, moving storage does not change when INP10 samples its seed.
  */
-enum
+typedef char legacy_input_recorder_players_match[
+    MAX_PLAYERS == LEGACY_INPUT_RECORDER_PLAYER_COUNT ? 1 : -1];
+typedef char legacy_input_recorder_names_match[
+    MAX_ARG_LEN == LEGACY_INPUT_RECORDER_NAME_CAPACITY ? 1 : -1];
+typedef char legacy_input_recorder_default_path_matches[
+    MAX_BUFFER_LEN == LEGACY_INPUT_RECORDER_DEFAULT_PATH_CAPACITY ? 1 : -1];
+
+void legacy_input_recorder_clock(s_legacy_input_recorder_clock *clock)
 {
-    INPUT_RECORDER_GROWTH = 4096,
-    INPUT_RECORDER_HEADER_U32_COUNT = 4
-};
-
-static const char input_recorder_magic[] = "INP10";
-
-static int input_recorder_close(a_playrecstatus *recorder)
-{
-    FILE *handle;
-
-    if(!recorder || !recorder->handle)
-    {
-        return 1;
-    }
-
-    /* Relinquish ownership before closing, including a failed close. */
-    handle = recorder->handle;
-    recorder->handle = NULL;
-    return fclose(handle) == 0;
+    clock->time = _time;
+    clock->seed = getseed();
+    clock->ticks = timer_gettick();
 }
 
-static int input_recorder_clear(a_playrecstatus *recorder)
+uint64_t legacy_input_recorder_world_time(void)
 {
-    int success;
-
-    if(!recorder)
-    {
-        return 1;
-    }
-
-    success = input_recorder_close(recorder);
-    free(recorder->buffer);
-    recorder->buffer = NULL;
-    recorder->buffer_capacity = 0;
-    recorder->status = A_REC_STOP;
-    recorder->begin = 0;
-    recorder->synctime = 0;
-    recorder->totsynctime = 0;
-    recorder->starttime = 0;
-    recorder->endtime = 0;
-    recorder->cseed = 0;
-    recorder->seed = 0;
-    recorder->ticks = 0;
-    return success;
+    return _time;
 }
 
-static int input_recorder_path(const a_playrecstatus *recorder,
-                               char *path, size_t capacity)
+void legacy_input_recorder_capture(RecKeys *record)
 {
-    char default_path[MAX_BUFFER_LEN];
-    const char *directory;
-    const char *separator = "";
-    size_t length;
-    int written;
-
-    if(!recorder || !recorder->filename[0] || !path || !capacity)
-    {
-        return 0;
-    }
-
-    directory = recorder->path;
-    if(!directory[0])
-    {
-        getBasePath(default_path, "Saves", 0);
-        directory = default_path;
-    }
-
-    length = strlen(directory);
-    if(length && directory[length - 1] != '/' && directory[length - 1] != '\\')
-    {
-        separator = "/";
-    }
-
-    /* Both input strings can approach MAX_ARG_LEN independently. */
-    written = snprintf(path, capacity, "%s%s%s",
-                       directory, separator, recorder->filename);
-    return written >= 0 && (size_t)written < capacity;
-}
-
-static int input_recorder_reserve(a_playrecstatus *recorder, size_t required)
-{
-    size_t blocks, capacity;
-    RecKeys *grown;
-
-    if(required <= recorder->buffer_capacity)
-    {
-        return 1;
-    }
-    if(required > SIZE_MAX / sizeof(*grown))
-    {
-        return 0;
-    }
-
-    blocks = (required - 1) / INPUT_RECORDER_GROWTH + 1;
-    if(blocks > SIZE_MAX / INPUT_RECORDER_GROWTH)
-    {
-        return 0;
-    }
-    capacity = blocks * INPUT_RECORDER_GROWTH;
-    if(capacity > SIZE_MAX / sizeof(*grown))
-    {
-        return 0;
-    }
-
-    /* The engine's allocation macros terminate on failure. This owner can
-     * retain/finalize its valid prefix and report failure instead. */
-    grown = (realloc)(recorder->buffer, capacity * sizeof(*grown));
-    if(!grown)
-    {
-        return 0;
-    }
-
-    /* Only initialized records are ever read or written. Unused capacity
-     * needs neither sentinel records nor a partial byte-count memset. */
-    recorder->buffer = grown;
-    recorder->buffer_capacity = capacity;
-    return 1;
-}
-
-/* Preserve the current INP10 header representation while converting its
- * 32-bit stored values explicitly to/from the wider runtime members. */
-static int replay_read_u32(FILE *file, uint64_t *value)
-{
-    uint32_t stored;
-
-    if(fread(&stored, sizeof(stored), 1, file) != 1)
-    {
-        return 0;
-    }
-    *value = stored;
-    return 1;
-}
-
-static int replay_write_u32(FILE *file, uint64_t value)
-{
-    uint32_t stored;
-
-    if(value > UINT32_MAX)
-    {
-        return 0;
-    }
-    stored = (uint32_t)value;
-    return fwrite(&stored, sizeof(stored), 1, file) == 1;
-}
-
-static int input_recorder_write(a_playrecstatus *recorder)
-{
-    char path[MAX_BUFFER_LEN + MAX_ARG_LEN + 2];
-    size_t count;
-    int success;
-
-    /* Validate before opening/truncating the destination. INP10 still has
-     * four 32-bit header fields; the future format can widen that contract. */
-    if(recorder->starttime > UINT32_MAX || recorder->endtime > UINT32_MAX
-       || recorder->totsynctime > UINT32_MAX || recorder->cseed > UINT32_MAX
-       || recorder->totsynctime > recorder->buffer_capacity
-       || (recorder->totsynctime && !recorder->buffer)
-       || !input_recorder_path(recorder, path, sizeof(path)))
-    {
-        printf("Unable to save recorded inputs: invalid destination or INP10 values.\n");
-        return 0;
-    }
-
-    recorder->handle = fopen(path, "wb");
-    if(!recorder->handle)
-    {
-        printf("Unable to open recorded inputs for writing: %s\n", path);
-        return 0;
-    }
-
-    count = (size_t)recorder->totsynctime;
-    success = fwrite(input_recorder_magic, sizeof(input_recorder_magic), 1,
-                     recorder->handle) == 1
-        && replay_write_u32(recorder->handle, recorder->starttime)
-        && replay_write_u32(recorder->handle, recorder->endtime)
-        && replay_write_u32(recorder->handle, recorder->totsynctime)
-        && replay_write_u32(recorder->handle, recorder->cseed)
-        && fwrite(&recorder->seed, sizeof(recorder->seed), 1, recorder->handle) == 1
-        && fwrite(&recorder->ticks, sizeof(recorder->ticks), 1, recorder->handle) == 1;
-    if(success && count)
-    {
-        success = fwrite(recorder->buffer, sizeof(*recorder->buffer),
-                         count, recorder->handle) == count;
-    }
-    if(fflush(recorder->handle) != 0)
-    {
-        success = 0;
-    }
-    if(!input_recorder_close(recorder))
-    {
-        success = 0;
-    }
-    if(!success)
-    {
-        printf("Unable to finish writing recorded inputs: %s\n", path);
-    }
-    return success;
-}
-
-static int input_recorder_read(a_playrecstatus *recorder)
-{
-    a_playrecstatus loaded = {0};
-    char path[MAX_BUFFER_LEN + MAX_ARG_LEN + 2];
-    char magic[sizeof(input_recorder_magic)];
-    const size_t header_size = sizeof(input_recorder_magic)
-        + INPUT_RECORDER_HEADER_U32_COUNT * sizeof(uint32_t)
-        + sizeof(loaded.seed) + sizeof(loaded.ticks);
-    long length;
-    uint64_t payload_size, payload_count;
-    size_t count, index;
-
-    if(!input_recorder_path(recorder, path, sizeof(path)))
-    {
-        printf("Unable to load recorded inputs: invalid destination.\n");
-        return 0;
-    }
-    loaded.handle = fopen(path, "rb");
-    if(!loaded.handle)
-    {
-        printf("Unable to open recorded inputs for reading: %s\n", path);
-        return 0;
-    }
-
-    /* Validate the complete file size before using any declared frame
-     * count for allocation. World time is never an allocation dimension. */
-    if(fseek(loaded.handle, 0, SEEK_END) != 0
-       || (length = ftell(loaded.handle)) < 0
-       || (uint64_t)length < header_size
-       || fseek(loaded.handle, 0, SEEK_SET) != 0
-       || fread(magic, sizeof(magic), 1, loaded.handle) != 1
-       || memcmp(magic, input_recorder_magic, sizeof(magic)) != 0
-       || !replay_read_u32(loaded.handle, &loaded.starttime)
-       || !replay_read_u32(loaded.handle, &loaded.endtime)
-       || !replay_read_u32(loaded.handle, &loaded.totsynctime)
-       || !replay_read_u32(loaded.handle, &loaded.cseed)
-       || fread(&loaded.seed, sizeof(loaded.seed), 1, loaded.handle) != 1
-       || fread(&loaded.ticks, sizeof(loaded.ticks), 1, loaded.handle) != 1)
-    {
-        goto invalid;
-    }
-
-    payload_size = (uint64_t)length - header_size;
-    if(payload_size % sizeof(RecKeys))
-    {
-        goto invalid;
-    }
-    payload_count = payload_size / sizeof(RecKeys);
-
-    /* Historical INP10 writers saved one extra complete trailing record.
-     * Honor their declared count while accepting that specific layout.
-     * New recordings have exactly count initialized records, including zero. */
-    if((payload_count != loaded.totsynctime
-        && payload_count != loaded.totsynctime + 1)
-       || loaded.totsynctime > SIZE_MAX / sizeof(RecKeys))
-    {
-        goto invalid;
-    }
-
-    count = (size_t)loaded.totsynctime;
-    if(count)
-    {
-        loaded.buffer = (malloc)(count * sizeof(*loaded.buffer));
-        if(!loaded.buffer
-           || fread(loaded.buffer, sizeof(*loaded.buffer), count,
-                    loaded.handle) != count)
-        {
-            goto invalid;
-        }
-    }
-    loaded.buffer_capacity = count;
-
-    for(index = 0; index < count; ++index)
-    {
-        if(loaded.buffer[index].synctime != index
-           || loaded.buffer[index].interval > UINT32_MAX
-           || (!index && loaded.buffer[index].time != loaded.starttime))
-        {
-            goto invalid;
-        }
-    }
-    if(!input_recorder_close(&loaded))
-    {
-        goto invalid;
-    }
-
-    /* Publish only a completely validated session. Keep the selected
-     * destination while transferring ownership of the validated buffer. */
-    memcpy(loaded.path, recorder->path, sizeof(loaded.path));
-    memcpy(loaded.filename, recorder->filename, sizeof(loaded.filename));
-    loaded.status = A_REC_PLAY;
-    loaded.begin = 1;
-    if(!input_recorder_clear(recorder))
-    {
-        goto invalid;
-    }
-    *recorder = loaded;
-    return 1;
-
-invalid:
-    printf("Unable to load recorded inputs: incomplete or invalid INP10 file: %s\n", path);
-    input_recorder_clear(&loaded);
-    return 0;
-}
-
-/*
- * Caskey, Damon V.
- * 2026-11-30
- *
- * Validate a replacement before finalizing the previous session. In
- * particular, stopping must still use the previous session's filename.
- * Starting only arms the mode; update() owns the first capture/application.
- */
-int startRecordInputs(a_recstatus status, const char *path, const char *filename)
-{
-    a_playrecstatus requested = {0};
-    char full_path[MAX_BUFFER_LEN + MAX_ARG_LEN + 2];
-
-    if(!playrecstatus || (status != A_REC_REC && status != A_REC_PLAY)
-       || !filename || !filename[0] || strlen(filename) >= sizeof(requested.filename)
-       || (path && strlen(path) >= sizeof(requested.path)))
-    {
-        return 0;
-    }
-
-    if(path)
-    {
-        memcpy(requested.path, path, strlen(path) + 1);
-    }
-    memcpy(requested.filename, filename, strlen(filename) + 1);
-    if(!input_recorder_path(&requested, full_path, sizeof(full_path)))
-    {
-        return 0;
-    }
-    if(!stopRecordInputs())
-    {
-        return 0;
-    }
-
-    memcpy(playrecstatus->path, requested.path, sizeof(playrecstatus->path));
-    memcpy(playrecstatus->filename, requested.filename, sizeof(playrecstatus->filename));
-    playrecstatus->status = status;
-    return 1;
-}
-
-int recordInputs()
-{
-    RecKeys record = {0};
-    size_t index;
     int p;
-
-    if(!playrecstatus || playrecstatus->status != A_REC_REC)
-    {
-        return 0;
-    }
-    if(playrecstatus->totsynctime >= UINT32_MAX
-       || playrecstatus->totsynctime >= SIZE_MAX / sizeof(RecKeys)
-       || !input_recorder_reserve(playrecstatus,
-                                  (size_t)playrecstatus->totsynctime + 1))
-    {
-        printf("Unable to extend recorded inputs.\n");
-        return 0;
-    }
-
-    if(!playrecstatus->begin)
-    {
-        playrecstatus->starttime = _time;
-        playrecstatus->seed = getseed();
-        playrecstatus->cseed = _time;
-        playrecstatus->ticks = timer_gettick();
-        playrecstatus->begin = 1;
-        srand((unsigned)playrecstatus->cseed);
-    }
-
     for(p = 0; p < MAX_PLAYERS; ++p)
     {
-        record.keys[p] = player[p].keys;
-        record.newkeys[p] = player[p].newkeys;
-        record.releasekeys[p] = player[p].releasekeys;
-        record.playkeys[p] = player[p].playkeys;
+        record->keys[p] = player[p].keys;
+        record->newkeys[p] = player[p].newkeys;
+        record->releasekeys[p] = player[p].releasekeys;
+        record->playkeys[p] = player[p].playkeys;
     }
-    record.time = _time;
-    record.interval = interval;
-    record.synctime = playrecstatus->totsynctime;
-    index = (size_t)playrecstatus->totsynctime;
-    playrecstatus->buffer[index] = record;
-    ++playrecstatus->totsynctime;
-    playrecstatus->synctime = playrecstatus->totsynctime;
-    return 1;
+    record->time = _time;
+    record->interval = interval;
 }
 
-int playRecordedInputs()
+void legacy_input_recorder_apply(const RecKeys *record)
 {
-    const RecKeys *record;
     int p;
-
-    if(!playrecstatus || playrecstatus->status != A_REC_PLAY)
-    {
-        return 0;
-    }
-    if(!playrecstatus->begin)
-    {
-        if(!input_recorder_read(playrecstatus))
-        {
-            freeRecordedInputs();
-            return 0;
-        }
-        /* Damon V. Caskey - 2026-11-30.
-         * The first decoded record starts a new input context. Discard old
-         * live opportunities before assigning its masks, including a release
-         * whose public refresh edge has already expired. Normal EOF must not
-         * cancel the final assigned record's still-pending opportunity. */
-        for(p = 0; p < MAX_PLAYERS; ++p)
-        {
-            native_input_pending_cancel(&player[p].native_input_pending, UINT64_MAX);
-        }
-        if(playrecstatus->totsynctime)
-        {
-            _time = playrecstatus->starttime;
-            srand((unsigned)playrecstatus->cseed);
-            srand32(playrecstatus->seed);
-        }
-    }
-
-    /* Exhaustion is observed on the NEXT input refresh. A call that applies
-     * the final record must remain in PLAY through inputrefresh/simulation. */
-    if(playrecstatus->synctime >= playrecstatus->totsynctime)
-    {
-        stopRecordInputs();
-        return 0;
-    }
-
-    record = &playrecstatus->buffer[(size_t)playrecstatus->synctime];
-    if(_time != record->time)
-    {
-        /* Changing the clock cannot restore entities or script state.
-         * Stop at the first disagreement instead of pretending to rewind. */
-        printf("Recorded inputs stopped at record %llu: engine time %llu, recorded time %llu.\n",
-               (unsigned long long)playrecstatus->synctime,
-               (unsigned long long)_time, (unsigned long long)record->time);
-        freeRecordedInputs();
-        return 0;
-    }
-
     interval = record->interval;
     for(p = 0; p < MAX_PLAYERS; ++p)
     {
@@ -52618,67 +52238,38 @@ int playRecordedInputs()
         player[p].releasekeys = record->releasekeys[p];
         player[p].playkeys = record->playkeys[p];
     }
-    ++playrecstatus->synctime;
-    return 1;
 }
 
-int stopRecordInputs()
+void legacy_input_recorder_begin_playback(const a_playrecstatus *recorder)
 {
-    int success = 1;
-
-    if(!playrecstatus)
+    int p;
+    /* The first validated load ends older live native opportunities. Normal
+     * EOF preserves the final assigned record's still-pending opportunity. */
+    for(p = 0; p < MAX_PLAYERS; ++p)
     {
-        return 1;
+        native_input_pending_cancel(&player[p].native_input_pending, UINT64_MAX);
     }
-    if(playrecstatus->status == A_REC_REC)
+    if(recorder->totsynctime)
     {
-        if(!playrecstatus->begin)
-        {
-            /* An armed session can be stopped before its first refresh.
-             * Save a valid empty recording without fabricating input frames. */
-            playrecstatus->starttime = _time;
-            playrecstatus->cseed = _time;
-            playrecstatus->seed = getseed();
-            playrecstatus->ticks = timer_gettick();
-        }
-        playrecstatus->endtime = _time;
-        success = input_recorder_write(playrecstatus);
+        _time = recorder->starttime;
+        srand((unsigned)recorder->cseed);
+        srand32(recorder->seed);
     }
-    if(!input_recorder_clear(playrecstatus))
-    {
-        success = 0;
-    }
-    return success;
 }
 
-int freeRecordedInputs()
+void legacy_input_recorder_default_path(char *destination)
 {
-    /* Explicit discard, including an already stopped or absent recorder. */
-    return input_recorder_clear(playrecstatus);
+    getBasePath(destination, "Saves", 0);
 }
 
-a_playrecstatus* init_input_recorder()
+void legacy_input_recorder_log(const char *message, ...)
 {
-    if(!playrecstatus)
-    {
-        playrecstatus = (calloc)(1, sizeof(*playrecstatus));
-    }
-    return playrecstatus;
+    va_list arguments;
+    va_start(arguments, message);
+    writeToLogFileV(message, arguments);
+    va_end(arguments);
 }
-
-void free_input_recorder()
-{
-    if(playrecstatus)
-    {
-        if(!stopRecordInputs())
-        {
-            printf("Unable to finalize recorded inputs during shutdown.\n");
-        }
-        free(playrecstatus);
-        playrecstatus = NULL;
-    }
-}
-/* INPUT_RECORDER_IMPLEMENTATION_END */
+/* LEGACY_INPUT_RECORDER_ADAPTER_END */
 
 /*
  * Damon V. Caskey
@@ -52692,6 +52283,7 @@ void update(int ingame, int usevwait)
     int i = 0;
     int p_keys = 0;
     int recorder_entry_mode = playrecstatus->status;
+    e_input_replay_result input_result;
     s_player_input_update input_update;
     uint64_t profile_frame = engine_profile_frame_begin(ingame == 1 && !_pause, level, vscreen);
     uint64_t profile_scene = 0;
@@ -52716,16 +52308,20 @@ void update(int ingame, int usevwait)
     /* Legacy INP10 remains a refresh format. Normal gameplay captures here
      * and admits its source only when a simulation iteration actually runs. */
     getinterval();
-    if(playrecstatus->status == A_REC_PLAY && !_pause && level)
+    if(!control_input_playback_active() &&
+       playrecstatus->status == A_REC_PLAY && !_pause && level)
     {
         if(!playRecordedInputs())
         {
             stopRecordInputs();
         }
     }
-    if(!player_input_prepare_update(&input_update, ingame, recorder_entry_mode))
+    input_result = player_input_prepare_update(&input_update, ingame, recorder_entry_mode);
+    if(input_result != INPUT_REPLAY_READY)
     {
-        borShutdown(1, "Unable to capture simulation input.");
+        engine_profile_frame_cancel(profile_frame, "input_source");
+        if(input_result == INPUT_REPLAY_ERROR)
+            borShutdown(1, "Unable to prepare simulation input.");
         return;
     }
 #ifdef WEBM
@@ -52796,9 +52392,12 @@ void update(int ingame, int usevwait)
         {
             if(input_update.tick_driven)
             {
-                if(!player_input_begin_tick(&input_update))
+                input_result = player_input_begin_tick(&input_update);
+                if(input_result != INPUT_REPLAY_READY)
                 {
-                    borShutdown(1, "Unable to apply simulation input.");
+                    engine_profile_frame_cancel(profile_frame, "input_source");
+                    if(input_result == INPUT_REPLAY_ERROR)
+                        borShutdown(1, "Unable to apply simulation input.");
                     return;
                 }
                 if(player_input_end_changed_context(&input_update))
@@ -52894,7 +52493,14 @@ void update(int ingame, int usevwait)
 
             if(input_update.tick_driven)
             {
-                player_input_commit_tick(&input_update);
+                input_result = player_input_commit_tick(&input_update, INPUT_TICK_ADVANCED);
+                if(input_result != INPUT_REPLAY_READY)
+                {
+                    engine_profile_frame_cancel(profile_frame, "input_source");
+                    if(input_result == INPUT_REPLAY_ERROR)
+                        borShutdown(1, "Unable to finish simulation input.");
+                    return;
+                }
                 /* Preserve a still-eligible Start for the existing pause
                  * gate after updatedscript. Another catch-up tick would clear
                  * its edge; a hidden OR latch would bypass script consumption. */

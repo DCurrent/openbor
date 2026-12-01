@@ -49,7 +49,12 @@ static unsigned checks;
 static char phase_trace[128];
 static size_t phase_count;
 static int fixture_screen, fixture_context, fixture_active;
-static int fail_context, fail_capture, fail_apply;
+static int fail_context, fail_capture, fail_apply, fail_finish;
+static int playback_selected, playback_eof, eof_on_finish;
+static int expect_shutdown;
+static unsigned shutdown_calls;
+static e_input_tick_outcome finished_outcome;
+static uint64_t finished_time;
 static int native_mode, native_retain, legacy_mode, legacy_retain;
 static unsigned captures, applications, commits, native_calls, key_calls;
 static uint64_t next_tick_id, context_id, application_time;
@@ -103,7 +108,12 @@ static void fixture_reset(void)
     _time = 100;
     _pause = nopause = goto_mainmenu_flag = fixture_screen = 0;
     fixture_context = fixture_active = 0;
-    fail_context = fail_capture = fail_apply = 0;
+    fail_context = fail_capture = fail_apply = fail_finish = 0;
+    playback_selected = playback_eof = eof_on_finish = 0;
+    expect_shutdown = 0;
+    shutdown_calls = 0;
+    finished_outcome = 0;
+    finished_time = 0;
     native_mode = legacy_mode = -1;
     native_retain = legacy_retain = -1;
     captures = applications = commits = native_calls = key_calls = 0;
@@ -132,7 +142,8 @@ void borShutdown(int status, const char *message, ...)
 {
     (void)status;
     (void)message;
-    CHECK(!"Unexpected fatal error in input scheduling fixture");
+    ++shutdown_calls;
+    CHECK(expect_shutdown);
 }
 
 int control_set_tick_context(int enabled)
@@ -153,15 +164,27 @@ int control_tick_context_active(void)
     return fixture_context;
 }
 
-int control_capture_tick_input(s_playercontrols **controls, int count)
+int control_input_playback_active(void)
 {
+    return playback_selected;
+}
+
+e_input_replay_result control_prepare_tick_input(s_playercontrols **controls, int count)
+{
+    if(playback_selected)
+    {
+        phase('P');
+        CHECK(controls == playercontrolpointers && count == MAX_PLAYERS);
+        if(fail_capture) return INPUT_REPLAY_ERROR;
+        return playback_eof ? INPUT_REPLAY_EOF : INPUT_REPLAY_READY;
+    }
     phase('C');
     ++captures;
     CHECK(controls == playercontrolpointers && count == MAX_PLAYERS);
-    if(fail_capture) return 0;
+    if(fail_capture) return INPUT_REPLAY_ERROR;
     captured_edges |= host_edges;
     host_edges = 0;
-    return 1;
+    return INPUT_REPLAY_READY;
 }
 
 static void invalidate_context(void)
@@ -182,13 +205,14 @@ static void cancel_at(e_fixture_phase current)
     }
 }
 
-int control_apply_tick_input(s_playercontrols **controls, int count,
+e_input_replay_result control_begin_tick_input(s_playercontrols **controls, int count,
     uint64_t time, uint64_t *tick, uint64_t *context)
 {
     phase('A');
     ++applications;
     CHECK(controls == playercontrolpointers && count == MAX_PLAYERS);
-    if(fail_apply) return 0;
+    if(fail_apply) return INPUT_REPLAY_ERROR;
+    if(playback_selected && playback_eof) return INPUT_REPLAY_EOF;
     CHECK(fixture_context && !fixture_active);
     fixture_active = 1;
     *tick = next_tick_id;
@@ -198,16 +222,21 @@ int control_apply_tick_input(s_playercontrols **controls, int count,
     fixture_controls[0].newkeyflags = captured_edges;
     captured_edges = 0;
     cancel_at(FIXTURE_PHASE_APPLY);
-    return 1;
+    return INPUT_REPLAY_READY;
 }
 
-void control_commit_tick_input(void)
+int control_finish_tick_input(e_input_tick_outcome outcome, uint64_t time)
 {
     phase('F');
     CHECK(fixture_active);
     fixture_active = 0;
+    finished_outcome = outcome;
+    finished_time = time;
+    if(fail_finish) return 0;
     ++commits;
     ++next_tick_id;
+    if(playback_selected && eof_on_finish) playback_eof = 1;
+    return 1;
 }
 
 static void inputrefresh_native(int playrecmode, int retain_native)
@@ -303,7 +332,7 @@ static void capture_and_tick_contract(void)
     original = player[0];
     host_edges = FLAG_ATTACK;
     bothnewkeys = FLAG_SCREENSHOT;
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     CHECK(strcmp(phase_trace, "I+C") == 0);
     CHECK(update.tick_driven && !update.applied && !update.active_tick);
     CHECK(!update.presentation_keys && !native_calls && !key_calls && !commits);
@@ -313,22 +342,22 @@ static void capture_and_tick_contract(void)
      * the accumulated provider output at the first actual opportunity. */
     host_edges = FLAG_JUMP;
     clear_trace();
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     CHECK(strcmp(phase_trace, "I+C") == 0 && captures == 2);
     CHECK(!update.applied && !update.presentation_keys);
     CHECK(memcmp(&original, &player[0], sizeof(original)) == 0);
     clear_trace();
-    CHECK(player_input_begin_tick(&update));
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
     CHECK(strcmp(phase_trace, "ANK") == 0);
     CHECK(update.applied && update.active_tick && update.tick_id == 0);
     CHECK(update.context_id == context_id && application_time == _time);
     CHECK(native_mode == A_REC_STOP && native_retain == 1);
     CHECK(player[0].newkeys == (FLAG_ATTACK | FLAG_JUMP));
     CHECK(update.presentation_keys == (FLAG_ATTACK | FLAG_JUMP));
-    CHECK(!player_input_begin_tick(&update) && applications == 1);
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_ERROR && applications == 1);
     CHECK(!player_input_end_changed_context(&update));
-    player_input_commit_tick(&update);
-    player_input_commit_tick(&update);
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
     CHECK(strcmp(phase_trace, "ANKF") == 0 && commits == 1);
     CHECK(!update.active_tick);
 
@@ -338,19 +367,19 @@ static void capture_and_tick_contract(void)
     host_held = FLAG_MOVERIGHT;
     ++_time;
     clear_trace();
-    CHECK(player_input_begin_tick(&update));
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
     CHECK(strcmp(phase_trace, "ANK") == 0 && captures == 2);
     CHECK(update.tick_id == 1 && application_time == _time);
     CHECK(player[0].keys == FLAG_MOVERIGHT && player[0].newkeys == 0);
     CHECK(player[0].playkeys == 0);
     CHECK(update.presentation_keys == (FLAG_ATTACK | FLAG_JUMP));
-    player_input_commit_tick(&update);
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
 
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     CHECK(!update.applied && !update.presentation_keys);
-    CHECK(player_input_begin_tick(&update));
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
     CHECK(player[0].newkeys == FLAG_SCREENSHOT && update.tick_id == 2);
-    player_input_commit_tick(&update);
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
     CHECK(captures == 3 && applications == 3 && commits == 3);
 }
 
@@ -359,22 +388,22 @@ static void failure_contract(void)
     s_player_input_update update;
     fixture_reset();
     fail_context = 1;
-    CHECK(!player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_ERROR);
     CHECK(strcmp(phase_trace, "I+") == 0 && !captures);
     CHECK(!update.applied && legacy_mode == -1);
 
     fixture_reset();
     fail_capture = 1;
-    CHECK(!player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_ERROR);
     CHECK(strcmp(phase_trace, "I+C") == 0 && captures == 1);
     CHECK(!update.applied && legacy_mode == -1 && !native_calls);
 
     fixture_reset();
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     fail_apply = 1;
     clear_trace();
-    CHECK(!player_input_begin_tick(&update));
-    player_input_commit_tick(&update);
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_ERROR);
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
     CHECK(strcmp(phase_trace, "A") == 0 && !native_calls && !key_calls);
     CHECK(!update.applied && !update.active_tick && !commits);
 }
@@ -390,23 +419,24 @@ static void context_contract(void)
     {
         fixture_reset();
         context_change = change;
-        CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+        CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
         host_edges = FLAG_ATTACK;
         cancel_phase = current;
         clear_trace();
-        CHECK(player_input_begin_tick(&update));
+        CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
         CHECK(!player_input_tick_context_valid() && update.active_tick);
         CHECK(native_calls == (unsigned)(current != FIXTURE_PHASE_APPLY));
         CHECK(key_calls == (unsigned)(current == FIXTURE_PHASE_KEY_SCRIPT));
         CHECK(player_input_end_changed_context(&update));
         CHECK(!update.active_tick && !fixture_active && commits == 1);
         CHECK(next_tick_id == 1 && _time == 0);
+        CHECK(finished_outcome == INPUT_TICK_CONTEXT_RETIRED && finished_time == 0);
     }
 
     /* Invalidating the world in an outer update script has no assigned tick
      * to commit, and UI compatibility refreshes do not use this guard. */
     fixture_reset();
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     _pause = 1;
     CHECK(player_input_end_changed_context(&update));
     CHECK(!applications && !commits && !fixture_context);
@@ -415,7 +445,7 @@ static void context_contract(void)
     CHECK(!player_input_end_changed_context(&update) && phase_count == 0);
 
     fixture_reset();
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     for(index = 0; index < MAX_PLAYERS; ++index)
     {
         player[index].keys = FLAG_MOVEUP;
@@ -444,15 +474,15 @@ static void recorder_transition_contract(void)
 {
     s_player_input_update update;
     fixture_reset();
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     playrecstatus->status = A_REC_REC;
     clear_trace();
-    CHECK(player_input_begin_tick(&update));
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
     CHECK(strcmp(phase_trace, "ANK") == 0 && native_mode == A_REC_STOP);
-    player_input_commit_tick(&update);
-    CHECK(player_input_prepare_update(&update, 1, A_REC_REC));
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
+    CHECK(player_input_prepare_update(&update, 1, A_REC_REC) == INPUT_REPLAY_READY);
     CHECK(!update.tick_driven && update.applied && legacy_mode == A_REC_REC);
-    CHECK(!player_input_begin_tick(&update));
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_ERROR);
 
     /* EOF may stop the recorder before prepare while the final decoded tap
      * still awaits a native thinker. Entry mode and the drain preserve it. */
@@ -460,14 +490,14 @@ static void recorder_transition_contract(void)
     player[0].native_input_pending.press = FLAG_ATTACK;
     player[0].native_input_pending.release = FLAG_ATTACK;
     player[0].playkeys = FLAG_ATTACK;
-    CHECK(player_input_prepare_update(&update, 1, A_REC_PLAY));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_PLAY) == INPUT_REPLAY_READY);
     CHECK(!update.tick_driven && legacy_mode == A_REC_STOP && legacy_retain);
     CHECK(player[0].native_input_pending.press == FLAG_ATTACK);
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     CHECK(!update.tick_driven && player_input_legacy_draining);
     CHECK(player[0].native_input_pending.release == FLAG_ATTACK);
     player_native_input_finish(&player[0]);
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     CHECK(update.tick_driven && !player_input_legacy_draining && captures == 1);
 
     /* UI entry overrides draining and the native compatibility retention. */
@@ -475,7 +505,7 @@ static void recorder_transition_contract(void)
     player_input_legacy_draining = 1;
     player[0].native_input_pending.press = FLAG_ATTACK;
     _pause = 2;
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     CHECK(!update.tick_driven && !legacy_retain && !player_input_legacy_draining);
     CHECK(!player[0].native_input_pending.press);
 }
@@ -517,23 +547,23 @@ static void presentation_and_pause_contract(void)
     host_edges = FLAG_SCREENSHOT | FLAG_START | FLAG_ATTACK;
     input_all_consume = FLAG_ATTACK;
     key_script_consume = FLAG_START;
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
-    CHECK(player_input_begin_tick(&update));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
     CHECK(!(update.presentation_keys & FLAG_ATTACK));
     CHECK(update.presentation_keys & FLAG_SCREENSHOT);
     CHECK(!player_input_pause_requested());
     CHECK(player[0].playkeys == FLAG_SCREENSHOT);
-    player_input_commit_tick(&update);
-    CHECK(player_input_begin_tick(&update));
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
     CHECK(player[0].newkeys == 0 && player[0].playkeys == 0);
     CHECK(update.presentation_keys & FLAG_SCREENSHOT);
-    player_input_commit_tick(&update);
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
 
     /* Rendering without another admitted tick cannot repeat an earlier
      * presentation request or overwrite the last completed tick's masks. */
     bothnewkeys = FLAG_SCREENSHOT;
     player[0].newkeys = FLAG_START;
-    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP));
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
     CHECK(!update.applied && !update.presentation_keys);
     CHECK(player[0].newkeys == FLAG_START);
 
@@ -557,6 +587,109 @@ static void presentation_and_pause_contract(void)
     CHECK(player_input_pause_requested());
 }
 
+static void playback_boundary_contract(void)
+{
+    s_player_input_update update;
+    fixture_reset();
+    playback_selected = fixture_context = 1;
+    next_tick_id = 71;
+    context_id = 19;
+    host_edges = FLAG_ATTACK;
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+    CHECK(strcmp(phase_trace, "IP+") == 0 && !captures);
+    CHECK(host_edges == FLAG_ATTACK && legacy_retain == -1 && legacy_mode == -1);
+    clear_trace();
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
+    CHECK(strcmp(phase_trace, "ANK") == 0);
+    CHECK(update.tick_id == 71 && update.context_id == 19);
+    ++_time;
+    eof_on_finish = 1;
+    player[0].native_input_pending.press = FLAG_ATTACK;
+    player[0].native_input_pending.release = FLAG_ATTACK;
+    clear_trace();
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_EOF);
+    CHECK(strcmp(phase_trace, "FP") == 0 && commits == 1);
+    CHECK(finished_outcome == INPUT_TICK_ADVANCED && finished_time == 101);
+    CHECK(next_tick_id == 72 && !update.active_tick && playback_selected);
+    CHECK(player[0].native_input_pending.press == FLAG_ATTACK);
+    CHECK(player[0].native_input_pending.release == FLAG_ATTACK);
+
+    /* EOF is a source boundary, including the final tick of an outer update.
+     * It cannot manufacture a neutral/drain tick, switch to the host, reset
+     * the context, or invoke the legacy refresh when the world is paused. */
+    _pause = 1;
+    clear_trace();
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_EOF);
+    CHECK(strcmp(phase_trace, "IP") == 0 && fixture_context);
+    CHECK(!update.applied && !update.active_tick && !captures && commits == 1);
+    CHECK(applications == 1 && native_calls == 1 && legacy_mode == -1);
+    CHECK(host_edges == FLAG_ATTACK && !player_input_legacy_draining);
+    CHECK(player[0].native_input_pending.press == FLAG_ATTACK);
+
+    /* Standalone movie/menu callers bypass update(). Refuse their immediate
+     * path before it clears pending native state or repeats InputAll. */
+    expect_shutdown = 1;
+    clear_trace();
+    inputrefresh(A_REC_STOP);
+    CHECK(shutdown_calls == 1 && phase_count == 0 && fixture_context);
+    CHECK(native_calls == 1 && legacy_mode == -1 && playback_selected);
+    CHECK(player[0].native_input_pending.press == FLAG_ATTACK);
+
+    /* Empty segments take the same clean boundary before the first hook. */
+    fixture_reset();
+    playback_selected = playback_eof = 1;
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_EOF);
+    CHECK(strcmp(phase_trace, "IP") == 0 && !fixture_context);
+    CHECK(!captures && !applications && !native_calls && !key_calls && !commits);
+
+    /* An active recorded source cannot be overlaid by INP10 or immediate UI
+     * delivery. The caller must explicitly finish/switch the source first. */
+    fixture_reset();
+    playback_selected = fixture_context = 1;
+    CHECK(player_input_prepare_update(&update, 1, A_REC_PLAY) == INPUT_REPLAY_ERROR);
+    CHECK(strcmp(phase_trace, "IP") == 0 && legacy_mode == -1);
+    CHECK(!captures && !applications && fixture_context);
+    clear_trace();
+    CHECK(player_input_prepare_update(&update, 0, A_REC_STOP) == INPUT_REPLAY_ERROR);
+    CHECK(strcmp(phase_trace, "IP") == 0 && legacy_mode == -1);
+
+    fixture_reset();
+    playback_selected = fixture_context = 1;
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+    playback_eof = 1;
+    clear_trace();
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_EOF);
+    CHECK(strcmp(phase_trace, "A") == 0 && !update.applied && !update.active_tick);
+    CHECK(!native_calls && !key_calls && !commits);
+
+    /* Completion divergence is terminal after effects: it cannot advance a
+     * cursor or leave an active admission for the engine to commit again. */
+    fixture_reset();
+    playback_selected = fixture_context = 1;
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
+    fail_finish = 1;
+    clear_trace();
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_ERROR);
+    CHECK(strcmp(phase_trace, "F") == 0 && !commits && !update.active_tick);
+    CHECK(!fixture_active && finished_time == _time);
+    CHECK(player_input_commit_tick(&update, INPUT_TICK_ADVANCED) == INPUT_REPLAY_READY);
+    CHECK(strcmp(phase_trace, "F") == 0 && !commits);
+
+    fixture_reset();
+    playback_selected = fixture_context = 1;
+    eof_on_finish = 1;
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+    cancel_phase = FIXTURE_PHASE_NATIVE;
+    CHECK(player_input_begin_tick(&update) == INPUT_REPLAY_READY);
+    CHECK(player_input_end_changed_context(&update));
+    CHECK(finished_outcome == INPUT_TICK_CONTEXT_RETIRED && finished_time == 0);
+    CHECK(commits == 1 && playback_eof && playback_selected && !fixture_context);
+    clear_trace();
+    CHECK(player_input_prepare_update(&update, 1, A_REC_STOP) == INPUT_REPLAY_EOF);
+    CHECK(strcmp(phase_trace, "IP") == 0 && !fixture_context && commits == 1);
+}
+
 int main(void)
 {
     policy_contract();
@@ -566,6 +699,7 @@ int main(void)
     recorder_transition_contract();
     key_callback_cancellation_contract();
     presentation_and_pause_contract();
+    playback_boundary_contract();
     printf("input tick engine checks passed: %u\n", checks);
     return 0;
 }

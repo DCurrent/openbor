@@ -63,7 +63,7 @@ for name in ('player_native_input_finish', 'player_native_input_fence',
              'player_input_tick_context_valid', 'player_input_commit_tick',
              'player_input_end_changed_context', 'player_input_pause_requested',
              'inputrefresh', 'execute_keyscripts'):
-    matches = list(re.finditer(r'(?m)^(?:static )?(?:int|void) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
+    matches = list(re.finditer(r'(?m)^(?:static )?(?:int|void|e_input_replay_result) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected exactly one production definition of {name}')
     match = matches[0]

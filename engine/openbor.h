@@ -21,6 +21,7 @@
 #include    <stdint.h>
 #include    "source/player_input.h"
 #include    "source/native_input.h"
+#include    "source/legacy_input_recorder.h"
 #include    "source/gamelib/entity_pool.h"
 #include    "source/gamelib/meshmap.h"
 #include    "source/gamelib/meshmap_entity.h"
@@ -340,44 +341,7 @@ typedef enum
     IN_PAIN_BLOCK = (1 << 2)
 } e_inpain_state;
 
-// PLAY/REC INPUT vars
-typedef struct InputKeys
-{
-    key_mask_t keys[MAX_PLAYERS];
-    key_mask_t newkeys[MAX_PLAYERS];
-    key_mask_t releasekeys[MAX_PLAYERS];
-    key_mask_t playkeys[MAX_PLAYERS];
-    uint64_t time;
-    uint64_t interval;
-    uint64_t synctime;
-} RecKeys;
-
-typedef enum
-{
-    A_REC_STOP,
-    A_REC_REC,
-    A_REC_PLAY,
-    A_REC_FREE,
-} a_recstatus;
-
-typedef struct PlayRecStatus {
-  char filename[MAX_ARG_LEN];
-  char path[MAX_ARG_LEN];
-  int status; // 0 = stop / 1 = rec / 2 = play
-  int begin;
-  uint64_t starttime;
-  uint64_t endtime;
-  uint64_t synctime; // Next playback record; equals count while recording.
-  uint64_t totsynctime; // Number of initialized records, never a last index.
-  uint64_t cseed;
-  uint64_t seed;
-  unsigned ticks;
-  FILE *handle;
-  RecKeys *buffer;
-  size_t buffer_capacity; // Allocated records, independent of count/cursor.
-} a_playrecstatus;
-
-extern a_playrecstatus *playrecstatus;
+/* Legacy recorder types and public API live in legacy_input_recorder.h. */
 
 // Caskey, Damon V.
 // 2019-03-29
@@ -5091,13 +5055,6 @@ void openborMain(int argc, char **argv);
 int64_t getValidInt(const char *text, const char *file, const char *cmd);
 float getValidFloat(const char *text, const char *file, const char *cmd);
 int dograb(entity *attacker, entity *target, e_dograb_adjustcheck adjustcheck);
-int stopRecordInputs(void);
-int startRecordInputs(a_recstatus status, const char *path, const char *filename);
-int recordInputs(void);
-int playRecordedInputs(void);
-int freeRecordedInputs(void);
-a_playrecstatus* init_input_recorder(void);
-void free_input_recorder(void);
 void goto_mainmenu(int);
 
 /**

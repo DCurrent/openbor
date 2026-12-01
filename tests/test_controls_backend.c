@@ -15,6 +15,23 @@
 
 static Uint8 keyboard[SDL_NUM_SCANCODES];
 static unsigned keyboard_reads, event_polls, joystick_polls, tick_reads;
+static unsigned relative_calls, text_calls, cursor_calls;
+static int relative_stub, relative_result, relative_enabled, recording_capture_failure;
+static int fixture_relative_mode(SDL_bool enabled)
+{
+    int result;
+    ++relative_calls;
+    result = relative_stub ? relative_result : SDL_SetRelativeMouseMode(enabled);
+    if(result == 0) relative_enabled = enabled;
+    return result;
+}
+static void fixture_start_text(void) { ++text_calls; SDL_StartTextInput(); }
+static void fixture_stop_text(void) { ++text_calls; SDL_StopTextInput(); }
+static int fixture_show_cursor(int visible) { ++cursor_calls; return SDL_ShowCursor(visible); }
+static int fixture_recording_capture(s_input_recording *recording, const s_input_tick_view *view)
+{
+    return !recording_capture_failure && input_recording_capture(recording, view);
+}
 static const Uint8 *fixture_keyboard(int *count)
 {
     ++keyboard_reads;
@@ -40,11 +57,21 @@ static Uint32 fixture_ticks(void)
 #define SDL_PollEvent fixture_poll_event
 #define SDL_JoystickUpdate fixture_joystick_update
 #define SDL_GetTicks fixture_ticks
+#define SDL_SetRelativeMouseMode fixture_relative_mode
+#define SDL_StartTextInput fixture_start_text
+#define SDL_StopTextInput fixture_stop_text
+#define SDL_ShowCursor fixture_show_cursor
+#define input_recording_capture fixture_recording_capture
 #include "../engine/sdl/control.c"
 #undef SDL_GetKeyboardState
 #undef SDL_PollEvent
 #undef SDL_JoystickUpdate
 #undef SDL_GetTicks
+#undef SDL_SetRelativeMouseMode
+#undef SDL_StartTextInput
+#undef SDL_StopTextInput
+#undef SDL_ShowCursor
+#undef input_recording_capture
 #undef main
 
 int default_keys[MAX_BTN_NUM];
@@ -2603,6 +2630,499 @@ static void input_tick_shortcut_contract(void)
     input_cleanup();
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Record the assigned source before hooks, then replay from its controlled
+ * input baseline while unrelated host input remains pending. Native masks
+ * and complete callback values must match; no platform read belongs to replay.
+ */
+typedef struct s_recording_native_result
+{
+    uint64_t held, pressed, released, cancelled;
+} s_recording_native_result;
+
+static void recording_native_result(s_recording_native_result *result, int compare)
+{
+    int player;
+    for(player = 0; player < MAX_PLAYERS; ++player)
+    {
+        s_recording_native_result current = {
+            controls[player].keyflags, controls[player].newkeyflags,
+            controls[player].releasedkeyflags, controls[player].cancelledkeyflags
+        };
+        if(compare) CHECK(memcmp(&result[player], &current, sizeof(current)) == 0);
+        else result[player] = current;
+        controls[player].cancelledkeyflags = 0; /* Engine consumes cancellation at admission. */
+    }
+}
+
+static void recording_reset_delivery(void)
+{
+    early_count = normal_count = 0;
+    memset(normal_per_player, 0, sizeof(normal_per_player));
+    memset(normal_events, 0, sizeof(normal_events));
+}
+
+static void recording_setup(void)
+{
+    int player;
+    input_setup();
+    for(player = 0; player < MAX_PLAYERS; ++player)
+        CHECK(control_input_set_processing(player, INPUT_PROCESS_ALL));
+}
+
+static void input_recording_roundtrip_contract(void)
+{
+    s_input_recording recording = {0}, copy = {0};
+    s_recording_native_result expected[2][MAX_PLAYERS];
+    s_player_input_event delivered[256];
+    s_input_tick_view foreign = {0};
+    unsigned delivered_count, reads, polls, joys, ticks;
+    uint64_t first_id, context, replay_id, replay_context;
+    SDL_Event focus = {0};
+    recording_setup();
+    input_recording_init(&recording);
+    input_recording_init(&copy);
+    CHECK(control_input_set_text(0, 1));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[1], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_B);
+    control_setkey(&default_control, FLAG_SPECIAL, SDL_SCANCODE_C);
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 500, 0));
+    reads = keyboard_reads; polls = event_polls; ticks = tick_reads;
+    CHECK(control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+    CHECK(keyboard_reads == reads && event_polls == polls && tick_reads == ticks);
+    CHECK(recording.record_count == 0 && !recording.staged_valid);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    text_event("owned \xc3\xa9");
+    mouse_motion_event(70, 90, 3, 4);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    CHECK(!recording.record_count && !normal_count);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 500, &first_id, &context) == INPUT_REPLAY_READY);
+    CHECK(recording.staged_valid && !recording.record_count);
+    CHECK(recording.staged.packet.frame.events != input_assigned_view.frame->events);
+    CHECK(recording.staged.packet.frame.observations != input_assigned_view.frame->observations);
+    CHECK(controls[0].newkeyflags == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(controls[0].releasedkeyflags == FLAG_ATTACK && controls[0].keyflags == FLAG_JUMP);
+    recording_native_result(expected[0], 0);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 501));
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 501, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(normal_events[normal_count - 1].type == INPUT_EVENT_KEY_HOLD);
+    recording_native_result(expected[1], 0);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 502));
+    CHECK(control_stop_input_recording());
+    CHECK(recording.state == INPUT_RECORDING_STOPPED && recording.record_count == 2);
+    CHECK(recording.records[0].packet.frame.event_count == 5);
+    CHECK(recording.records[1].packet.frame.event_count == 0);
+    delivered_count = normal_count;
+    memcpy(delivered, normal_events, sizeof(delivered));
+
+    /* Dirty local state/configuration cannot become the replay baseline. */
+    key_event(SDL_KEYUP, SDL_SCANCODE_B);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    focus.type = SDL_WINDOWEVENT;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    CHECK(SDL_PushEvent(&focus) == 1);
+    fixture_update();
+    CHECK(!input_observed_devices.focused);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_Z);
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    recording_reset_delivery();
+    reads = keyboard_reads; polls = event_polls; joys = joystick_polls; ticks = tick_reads;
+    CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 500));
+    CHECK(control_input_playback_active() && control_input_get_owner(INPUT_DEVICE_KEYBOARD) == 0);
+    CHECK(controls[0].settings[flag_to_index(FLAG_JUMP)] == SDL_SCANCODE_B);
+    CHECK(input_safe_devices.focused && !input_safe_devices.keyboard[SDL_SCANCODE_C]);
+    CHECK(control_start_input_recording(&copy, pointers, MAX_PLAYERS));
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 500, &replay_id, &replay_context) == INPUT_REPLAY_READY);
+    CHECK(replay_id == first_id && replay_context == context);
+    recording_native_result(expected[0], 1);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 501));
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 501, NULL, NULL) == INPUT_REPLAY_READY);
+    recording_native_result(expected[1], 1);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 502));
+    CHECK(control_stop_input_recording());
+    CHECK(copy.record_count == recording.record_count && copy.state == INPUT_RECORDING_STOPPED);
+    CHECK(copy.records[0].packet.frame.events != recording.records[0].packet.frame.events);
+    CHECK(normal_count == delivered_count && memcmp(delivered, normal_events,
+        delivered_count * sizeof(*delivered)) == 0);
+
+    foreign.frame = &recording.records[0].packet.frame;
+    foreign.world_time = 500;
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, foreign.frame, 500));
+    CHECK(!control_apply_input_tick(pointers, MAX_PLAYERS, &foreign));
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_EOF);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 502, NULL, NULL) == INPUT_REPLAY_EOF);
+    fixture_update();
+    input_update();
+    CHECK(keyboard_reads == reads && event_polls == polls && joystick_polls == joys && tick_reads == ticks);
+    CHECK(normal_count == delivered_count && controls[0].keyflags == FLAG_JUMP);
+    CHECK(control_input_playback_active());
+    CHECK(control_stop_input_playback());
+    CHECK(!control_input_playback_active() && !controls[0].keyflags);
+    input_cleanup();
+    input_recording_free(&copy);
+    input_recording_free(&recording);
+}
+
+static void input_recording_fences_contract(void)
+{
+    s_input_recording recording = {0};
+    s_recording_native_result expected[3][MAX_PLAYERS];
+    s_player_input_event delivered[256];
+    unsigned delivered_count, reads, polls, joys, ticks;
+    int player, iteration;
+    recording_setup();
+    input_recording_init(&recording);
+    for(player = 0; player < 2; ++player)
+    {
+        control_setkey(&controls[player], FLAG_ATTACK, SDL_SCANCODE_A);
+        control_setkey(&controls[player], FLAG_JUMP, SDL_SCANCODE_B);
+        control_setkey(&controls[player], FLAG_SPECIAL, SDL_SCANCODE_Y);
+    }
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 600, 0));
+    CHECK(control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    input_test_mode = 14;
+    for(iteration = 0; iteration < 3; ++iteration)
+    {
+        if(iteration == 2)
+            CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+        CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 600 + iteration, NULL, NULL) == INPUT_REPLAY_READY);
+        recording_native_result(expected[iteration], 0);
+        CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 601 + iteration));
+    }
+    CHECK(expected[2][0].held == FLAG_ATTACK && expected[2][0].pressed == FLAG_JUMP);
+    CHECK(expected[2][0].cancelled == FLAG_SPECIAL);
+    CHECK(expected[2][1].pressed == (FLAG_SPECIAL | FLAG_JUMP));
+    CHECK(control_stop_input_recording());
+    CHECK(recording.records[2].packet.fence_count == 2);
+    CHECK(recording.records[2].packet.fences[0].preserve_baseline == 1);
+    delivered_count = normal_count;
+    memcpy(delivered, normal_events, sizeof(delivered));
+    recording_reset_delivery();
+    memset(keyboard, 1, sizeof(keyboard));
+    reads = keyboard_reads; polls = event_polls; joys = joystick_polls; ticks = tick_reads;
+    CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 600));
+    input_test_mode = 14; /* Same hooks attempt the same nested loading polls. */
+    for(iteration = 0; iteration < 3; ++iteration)
+    {
+        CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+        CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 600 + iteration, NULL, NULL) == INPUT_REPLAY_READY);
+        recording_native_result(expected[iteration], 1);
+        CHECK(!input_tick_timeline.future.frame.event_count &&
+              !input_tick_timeline.future.frame.observation_count && !input_tick_timeline.future.fence_count);
+        CHECK(!input_tick_timeline.pending.frame.observation_count && !input_tick_timeline.pending.fence_count);
+        CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 601 + iteration));
+    }
+    CHECK(normal_count == delivered_count && memcmp(delivered, normal_events,
+        delivered_count * sizeof(*delivered)) == 0);
+    CHECK(keyboard_reads == reads && event_polls == polls && joystick_polls == joys && tick_reads == ticks);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_EOF);
+    CHECK(control_stop_input_playback());
+    input_cleanup();
+    input_recording_free(&recording);
+}
+
+static int recording_mode_results[4], recording_mode_count;
+static const s_input_recording *recording_callback_source;
+
+static void recording_modes_hook(s_player_input *input, s_player_input_event *event, void *context)
+{
+    early_input(input, event, context);
+    if(event->type != INPUT_EVENT_KEY_PRESS || event->code != SDL_SCANCODE_X) return;
+    recording_mode_results[0] = control_input_set_text(0, 1);
+    recording_mode_results[1] = control_input_set_cursor(0, 1);
+    recording_mode_results[2] = control_input_set_mouse_mode(0, 1);
+    recording_mode_results[3] = control_input_set_mouse_mode(0, 0);
+    ++recording_mode_count;
+}
+
+static void recording_lifecycle_hook(s_player_input *input, s_player_input_event *event, void *context)
+{
+    early_input(input, event, context);
+    if(event->type != INPUT_EVENT_KEY_PRESS) return;
+    CHECK(!control_reset_live_input_context(pointers, MAX_PLAYERS, 700, 0));
+    CHECK(!control_start_input_playback(recording_callback_source, pointers, MAX_PLAYERS, 700));
+    CHECK(!control_stop_input_playback());
+}
+
+static void input_recording_modes_contract(void)
+{
+    s_input_recording recording = {0};
+    s_input_frame empty = {0};
+    s_input_tick_view view = {0};
+    SDL_Event shortcut = {0};
+    unsigned host_relative, host_text, host_cursor, flips, exits;
+    int supported, expected[4];
+    recording_setup();
+    input_recording_init(&recording);
+    control_set_input_callbacks(recording_modes_hook, normal_input, NULL);
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_RETURN);
+    relative_stub = 1;
+    for(supported = 0; supported <= 1; ++supported)
+    {
+        relative_result = 0;
+        CHECK(control_input_set_text(0, 0));
+        CHECK(control_input_set_cursor(0, 0));
+        CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 650, supported));
+        CHECK(control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+        shortcut.type = SDL_KEYDOWN;
+        shortcut.key.keysym.scancode = SDL_SCANCODE_RETURN;
+        shortcut.key.keysym.mod = KMOD_LALT;
+        CHECK(SDL_PushEvent(&shortcut) == 1);
+        key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+        key_event(SDL_KEYDOWN, SDL_SCANCODE_F10);
+        key_event(SDL_KEYUP, SDL_SCANCODE_F10);
+        key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
+        key_event(SDL_KEYUP, SDL_SCANCODE_X);
+        flips = fullscreen_flips; exits = shutdowns;
+        CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+        CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 650, NULL, NULL) == INPUT_REPLAY_READY);
+        CHECK(fullscreen_flips == flips + 1 && shutdowns == exits + 1);
+        CHECK(!controls[0].newkeyflags && !controls[0].releasedkeyflags);
+        CHECK(recording_mode_results[0] && recording_mode_results[1] && recording_mode_results[3]);
+        CHECK(recording_mode_results[2] == supported);
+        memcpy(expected, recording_mode_results, sizeof(expected));
+        CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 651));
+        CHECK(control_stop_input_recording());
+        CHECK(recording.state == INPUT_RECORDING_STOPPED);
+        CHECK(fixture_relative_mode(SDL_TRUE) == 0); /* Host mode differs from descriptor. */
+        flips = fullscreen_flips; exits = shutdowns;
+        host_relative = relative_calls; host_text = text_calls; host_cursor = cursor_calls;
+        relative_result = -1; /* Replay must not ask this changed host capability. */
+        CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 650));
+        CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 650, NULL, NULL) == INPUT_REPLAY_READY);
+        CHECK(memcmp(expected, recording_mode_results, sizeof(expected)) == 0);
+        CHECK(fullscreen_flips == flips && shutdowns == exits);
+        CHECK(relative_calls == host_relative && text_calls == host_text && cursor_calls == host_cursor);
+        CHECK(!controls[0].newkeyflags && !controls[0].releasedkeyflags);
+        CHECK(!input_tick_timeline.future.fence_count && !input_tick_timeline.pending.fence_count);
+        CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 651));
+        relative_result = 0;
+        CHECK(control_stop_input_playback());
+        CHECK(relative_enabled == SDL_FALSE && relative_calls == host_relative + 1);
+    }
+    CHECK(recording_mode_count == 4);
+    CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 650));
+    relative_result = -1;
+    CHECK(!control_stop_input_playback() && input_source_failed);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
+    {
+        unsigned reads = keyboard_reads, polls = event_polls, callbacks = normal_count;
+        empty.devices.focused = 1;
+        view.frame = &empty;
+        fixture_update();
+        input_update();
+        CHECK(!control_collect_input(pointers, MAX_PLAYERS, &empty));
+        CHECK(!control_apply_input(pointers, MAX_PLAYERS, &empty, 660));
+        CHECK(!control_apply_input_tick(pointers, MAX_PLAYERS, &view));
+        CHECK(!control_set_tick_context(1));
+        CHECK(keyboard_reads == reads && event_polls == polls && normal_count == callbacks);
+    }
+    CHECK(!control_reset_live_input_context(pointers, MAX_PLAYERS, 660, 1));
+    CHECK(input_source_failed);
+    relative_result = 0;
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_X);
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 660, 1));
+    key_event(SDL_KEYUP, SDL_SCANCODE_X);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 660, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(controls[0].newkeyflags == FLAG_JUMP);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 661));
+    input_frame_free(&empty);
+    relative_stub = 0;
+    input_cleanup();
+    input_recording_free(&recording);
+}
+
+static void input_recording_lifecycle_contract(void)
+{
+    s_input_recording recording = {0}, empty = {0};
+    s_input_frame frame = {0};
+    unsigned before, reads, polls;
+    uint64_t next_sequence;
+    recording_setup();
+    input_recording_init(&recording);
+    input_recording_init(&empty);
+    CHECK(!control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 700, 0));
+    control_reset_player_input(0, INPUT_DEVICE_KEYBOARD, -1);
+    CHECK(!control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 700, 0));
+    frame.devices.focused = 1;
+    CHECK(control_apply_input(pointers, MAX_PLAYERS, &frame, 700));
+    CHECK(!control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 700, 0));
+    CHECK(control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    input_test_mode = 12;
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 700, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(!control_tick_context_active() && recording.staged_valid && recording.stop_requested);
+    before = shutdowns;
+    control_commit_tick_input();
+    CHECK(shutdowns == before + 1 && recording.staged_valid && !recording.record_count);
+    CHECK(control_finish_tick_input(INPUT_TICK_CONTEXT_RETIRED, 700));
+    CHECK(recording.state == INPUT_RECORDING_STOPPED && recording.record_count == 1);
+    CHECK(recording.records[0].completion.outcome == INPUT_TICK_CONTEXT_RETIRED);
+    CHECK(!control_start_input_playback(&recording, pointers, MAX_PLAYERS, 701));
+    recording_callback_source = &recording;
+    control_set_input_callbacks(recording_lifecycle_hook, normal_input, NULL);
+    reads = keyboard_reads; polls = event_polls;
+    CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 700));
+    input_test_mode = 12;
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 700, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(control_finish_tick_input(INPUT_TICK_CONTEXT_RETIRED, 700));
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_EOF);
+    CHECK(keyboard_reads == reads && event_polls == polls && control_input_playback_active());
+
+    /* Wrong completion is terminal; it cannot advance or select live input. */
+    CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 700));
+    input_test_mode = 12;
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 700, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(!control_finish_tick_input(INPUT_TICK_ADVANCED, 701));
+    CHECK(input_replay.index == 0 && control_input_playback_active());
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_ERROR);
+    CHECK(control_stop_input_playback());
+    control_set_input_callbacks(early_input, normal_input, NULL);
+
+    /* A failed passive observer leaves the original live admission intact. */
+    key_event(SDL_KEYUP, SDL_SCANCODE_X);
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 710, 0));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    CHECK(control_start_input_recording(&empty, pointers, MAX_PLAYERS));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    recording_capture_failure = 1;
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 710, NULL, NULL) == INPUT_REPLAY_READY);
+    recording_capture_failure = 0;
+    CHECK(empty.state == INPUT_RECORDING_FAILED && !input_recording);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK && controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 711));
+    CHECK(control_tick_context_active());
+    CHECK(!control_start_input_playback(&empty, pointers, MAX_PLAYERS, 710));
+
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 720, 0));
+    CHECK(control_start_input_recording(&empty, pointers, MAX_PLAYERS));
+    CHECK(control_stop_input_recording());
+    CHECK(empty.state == INPUT_RECORDING_STOPPED && empty.record_count == 0);
+    before = normal_count;
+    reads = keyboard_reads; polls = event_polls;
+    CHECK(control_start_input_playback(&empty, pointers, MAX_PLAYERS, 720));
+    next_sequence = player_inputs[0].next_sequence;
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_EOF);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 720, NULL, NULL) == INPUT_REPLAY_EOF);
+    CHECK(normal_count == before && player_inputs[0].next_sequence == next_sequence);
+    CHECK(keyboard_reads == reads && event_polls == polls);
+    CHECK(control_stop_input_playback());
+    input_frame_free(&frame);
+    input_cleanup();
+    input_recording_free(&empty);
+    input_recording_free(&recording);
+}
+
+static void input_recording_ownership_contract(void)
+{
+    s_input_recording recording = {0};
+    s_recording_native_result expected[2][MAX_PLAYERS];
+    s_player_input_event delivered[256];
+    unsigned delivered_count;
+    int iteration;
+    recording_setup();
+    input_recording_init(&recording);
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[1], FLAG_ATTACK, SDL_SCANCODE_A);
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 750, 0));
+    CHECK(control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    mouse_motion_event(40, 50, 4, 5);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    input_test_mode = 7;
+    for(iteration = 0; iteration < 2; ++iteration)
+    {
+        CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 750 + iteration, NULL, NULL) == INPUT_REPLAY_READY);
+        recording_native_result(expected[iteration], 0);
+        CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 751 + iteration));
+    }
+    CHECK(control_input_get_owner(INPUT_DEVICE_KEYBOARD) == 1);
+    CHECK(normal_count == 1 && normal_events[0].type == INPUT_EVENT_MOUSE_MOVE);
+    CHECK(control_stop_input_recording());
+    CHECK(recording.records[0].packet.frame.event_count == 3);
+    CHECK(recording.records[0].packet.frame.events[0].event.handled == 0);
+    CHECK(recording.records[1].packet.fence_count == 2);
+    delivered_count = normal_count;
+    memcpy(delivered, normal_events, sizeof(delivered));
+    recording_reset_delivery();
+    CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 750));
+    CHECK(control_input_get_owner(INPUT_DEVICE_KEYBOARD) == 0);
+    input_test_mode = 7;
+    for(iteration = 0; iteration < 2; ++iteration)
+    {
+        CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 750 + iteration, NULL, NULL) == INPUT_REPLAY_READY);
+        recording_native_result(expected[iteration], 1);
+        CHECK(!input_tick_timeline.future.fence_count && !input_tick_timeline.pending.fence_count);
+        CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, 751 + iteration));
+    }
+    CHECK(control_input_get_owner(INPUT_DEVICE_KEYBOARD) == 1);
+    CHECK(normal_count == delivered_count && memcmp(delivered, normal_events,
+        delivered_count * sizeof(*delivered)) == 0);
+    CHECK(control_stop_input_playback());
+    input_cleanup();
+    input_recording_free(&recording);
+}
+
+static void recording_teardown_hook(s_player_input *input, s_player_input_event *event, void *context)
+{
+    int player;
+    (void)input;
+    (void)context;
+    if(event->type != INPUT_EVENT_KEY_PRESS) return;
+    for(player = 0; player < MAX_PLAYERS; ++player)
+        control_set_player_input(player, NULL);
+    CHECK(input_assigned_active && input_release_pending);
+    CHECK(input_assigned_view.frame && input_assigned_view.frame->event_count == 2);
+}
+
+static void input_recording_teardown_contract(void)
+{
+    s_input_recording recording = {0};
+    unsigned reads, polls;
+    recording_setup();
+    input_recording_init(&recording);
+    CHECK(control_reset_live_input_context(pointers, MAX_PLAYERS, 780, 0));
+    CHECK(control_start_input_recording(&recording, pointers, MAX_PLAYERS));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_prepare_tick_input(pointers, MAX_PLAYERS) == INPUT_REPLAY_READY);
+    control_set_input_callbacks(recording_teardown_hook, normal_input, NULL);
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 780, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(recording.staged_valid && !normal_count && input_release_pending);
+    CHECK(control_finish_tick_input(INPUT_TICK_CONTEXT_RETIRED, 780));
+    CHECK(recording.state == INPUT_RECORDING_STOPPED && recording.record_count == 1);
+    CHECK(!input_tick_timeline.initialized && !input_release_pending && !input_recording);
+    input_cleanup();
+    recording_setup();
+    control_set_input_callbacks(recording_teardown_hook, normal_input, NULL);
+    reads = keyboard_reads; polls = event_polls;
+    CHECK(control_start_input_playback(&recording, pointers, MAX_PLAYERS, 780));
+    CHECK(control_begin_tick_input(pointers, MAX_PLAYERS, 780, NULL, NULL) == INPUT_REPLAY_READY);
+    CHECK(control_input_playback_active() && input_release_pending && !normal_count);
+    CHECK(control_finish_tick_input(INPUT_TICK_CONTEXT_RETIRED, 780));
+    CHECK(!control_input_playback_active() && !input_release_pending);
+    CHECK(keyboard_reads == reads && event_polls == polls);
+    CHECK(recording.record_count == 1 && recording.records[0].packet.frame.event_count == 2);
+    input_cleanup();
+    input_recording_free(&recording);
+}
+
 static void input_cancellation_contract(void)
 {
     s_player_input *input = &player_inputs[0];
@@ -3281,6 +3801,12 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "input_tick_supplied") == 0) input_tick_supplied_contract();
     else if(strcmp(argv[1], "input_tick_controller") == 0) input_tick_controller_contract();
     else if(strcmp(argv[1], "input_tick_shortcut") == 0) input_tick_shortcut_contract();
+    else if(strcmp(argv[1], "input_recording_roundtrip") == 0) input_recording_roundtrip_contract();
+    else if(strcmp(argv[1], "input_recording_fences") == 0) input_recording_fences_contract();
+    else if(strcmp(argv[1], "input_recording_modes") == 0) input_recording_modes_contract();
+    else if(strcmp(argv[1], "input_recording_lifecycle") == 0) input_recording_lifecycle_contract();
+    else if(strcmp(argv[1], "input_recording_ownership") == 0) input_recording_ownership_contract();
+    else if(strcmp(argv[1], "input_recording_teardown") == 0) input_recording_teardown_contract();
     else if(strcmp(argv[1], "input_cancellation") == 0) input_cancellation_contract();
     else if(strcmp(argv[1], "input_mouse") == 0) input_mouse_contract();
     else if(strcmp(argv[1], "pointer") == 0) pointer_contract();

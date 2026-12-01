@@ -88,6 +88,8 @@ for test_mode in desktop android; do
         input_tick_aggregate input_tick_nested input_tick_fences input_tick_processing
         input_tick_nested_policy
         input_tick_context input_tick_focus input_tick_supplied input_tick_controller input_tick_shortcut
+        input_recording_roundtrip input_recording_fences input_recording_modes input_recording_lifecycle
+        input_recording_ownership input_recording_teardown
         input_cancellation input_mouse pointer)
     if [[ $test_mode == android ]]; then
         test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)
@@ -95,7 +97,7 @@ for test_mode in desktop android; do
     fi
     "$test_compiler" "${test_flags[@]}" "${test_mode_flags[@]}" \
         tests/test_controls_backend.c engine/sdl/joysticks.c engine/source/player_input.c \
-        engine/source/input_timeline.c "${test_sdl_libs[@]}" \
+        engine/source/input_timeline.c engine/source/input_recording.c "${test_sdl_libs[@]}" \
         "${test_link_flags[@]}" -o "$test_build_dir/test_controls_$test_mode"
     for test_case in "${test_cases[@]}"; do
         test_log="$test_build_dir/${test_mode}_${test_case}.log"

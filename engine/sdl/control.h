@@ -14,6 +14,7 @@
 #include "joysticks.h"
 #include "player_input.h"
 #include "input_timeline.h"
+#include "input_recording.h"
 
 #define	CONTROL_ESC                 SDL_SCANCODE_ESCAPE
 #define	CONTROL_DEFAULT1_START		SDL_SCANCODE_RETURN
@@ -152,7 +153,39 @@ int control_tick_context_active(void);
 int control_capture_tick_input(s_playercontrols **playercontrols, int numplayers);
 int control_apply_tick_input(s_playercontrols **playercontrols, int numplayers,
     uint64_t time, uint64_t *tick_id, uint64_t *context_id);
+/* Unrecorded-live compatibility only: assumes an ordinary +1 world advance.
+ * Recorded/playback sources require the explicit completion API below. */
 void control_commit_tick_input(void);
+/* Damon V. Caskey - 2026-12-01
+ * Source selection and recording are independent. Preparation captures live
+ * input once per outer update, but only peeks at a playback cursor. READY,
+ * EOF and ERROR are distinct; playback stays selected at EOF or failure until
+ * an explicit stop. Finish reports the actual engine outcome after hooks and
+ * simulation, including a context retired before its world advanced.
+ */
+e_input_replay_result control_prepare_tick_input(s_playercontrols **playercontrols,
+    int numplayers);
+e_input_replay_result control_begin_tick_input(s_playercontrols **playercontrols,
+    int numplayers, uint64_t time, uint64_t *tick_id, uint64_t *context_id);
+int control_finish_tick_input(e_input_tick_outcome outcome, uint64_t world_time);
+int control_input_playback_active(void);
+/* These C-only entry points support a controlled fresh-context recording.
+ * Reset deliberately polls once for a held baseline, discards earlier source
+ * history and resets input delivery state. The caller separately restores its
+ * game world; this is not a world save/restore API. The fixed relative-mode
+ * capability is part of the start contract. Attach is passive and requires
+ * this fresh boundary before the first capture/admission. Playback restores
+ * recorded input configuration/baseline, never local physical state.
+ * Caller-owned recordings must outlive an attachment or playback cursor.
+ */
+int control_reset_live_input_context(s_playercontrols **playercontrols,
+    int numplayers, uint64_t world_time, int relative_mouse_supported);
+int control_start_input_recording(s_input_recording *recording,
+    s_playercontrols **playercontrols, int numplayers);
+int control_stop_input_recording(void);
+int control_start_input_playback(const s_input_recording *recording,
+    s_playercontrols **playercontrols, int numplayers, uint64_t world_time);
+int control_stop_input_playback(void);
 int control_apply_input_tick(s_playercontrols **playercontrols, int numplayers,
     const s_input_tick_view *view);
 void control_set_player_input(int player_index, s_player_input *input);
