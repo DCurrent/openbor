@@ -120,20 +120,20 @@ void control_update_input(s_playercontrols **playercontrols, int numplayers,
 /*
  * Damon V. Caskey
  * 2026-11-30
- * Collect platform input without running creator hooks. Events are staged
- * in their owning player queues; held devices and one dispatch clock are
- * copied into caller-owned storage. Apply consumes the supplied snapshot
- * and staged events without polling physical devices. Virtual sources must
- * supply both parts at this same boundary, before any hooks execute.
- * Pair collection and application in order: these queues are shared staging,
- * not event batches owned by each snapshot. Reentrant application defers to
- * the next normal boundary and preserves its pending focus observation.
+ * Collect a complete owned frame without running creator hooks. Initialize
+ * caller storage before first use; successful collection replaces its previous
+ * contents, including accumulated loading-time observations. Retained frames
+ * have independent events and routing. Apply stages working copies without
+ * merging live pending input or changing the supplied frame. Reentrant apply
+ * and invalid input return false before dispatch. Normal wrappers retain
+ * observations collected from a callback for the next safe application.
  */
 int control_collect_input(s_playercontrols **playercontrols, int numplayers,
-                          s_input_device_state *devices);
-void control_apply_input(s_playercontrols **playercontrols, int numplayers,
-                         const s_input_device_state *devices, uint64_t time);
+                          s_input_frame *frame);
+int control_apply_input(s_playercontrols **playercontrols, int numplayers,
+                        const s_input_frame *frame, uint64_t time);
 void control_set_player_input(int player_index, s_player_input *input);
+void control_reset_player_input(int player_index, e_input_device device, int slot);
 void control_set_input_callbacks(player_input_callback early,
                                  player_input_callback normal, void *context);
 int control_input_get_owner(int device);

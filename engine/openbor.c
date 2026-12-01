@@ -929,7 +929,7 @@ static void player_state_reset_all(void)
     player_input_system_init();
     for(index = 0; index < MAX_PLAYERS; ++index)
     {
-        player_input_reset(&player[index].input);
+        control_reset_player_input(index, INPUT_DEVICE_NONE, -1);
         memset(&player[index], 0, offsetof(s_player, input));
     }
 }

@@ -45,9 +45,9 @@ static int lastjoy;                             // Last joystick button/axis/hat
 /*
  * Damon V. Caskey
  * 2026-11-30
- * Device collection never executes creator code. Each registered player owns
- * its pending records; control_update_input drains them at the engine's safe
- * input boundary. Ordinary loading polls leave those records pending.
+ * Device collection never executes creator code. The live frame builder owns
+ * pending observations until the safe boundary detaches a complete frame.
+ * Player queues hold working copies only while that frame is being applied.
  */
 static s_player_input *input_players[MAX_PLAYERS];
 static s_playercontrols *input_bindings[MAX_PLAYERS];
@@ -58,13 +58,17 @@ static int input_keyboard_player, input_mouse_player;
 static int input_window_focused = 1;
 static int input_focus_regained;
 /* Device observation and application have separate ownership. Loading polls
- * may collect another snapshot while a previous focus reset awaits dispatch.
+ * may build another frame while a previous frame is being dispatched.
  * Ownership changes use the active snapshot, including inside creator hooks,
  * rather than asking the platform for a newer keyboard state. */
-static int input_pending_focus_regained;
+static s_input_frame input_live_pending, input_live_frame;
+static int input_collection_failed;
+static int input_release_pending;
 static s_input_device_state input_last_devices;
 static const s_input_device_state *input_active_devices;
+static const s_input_frame *input_active_frame;
 static unsigned char input_shortcut_keys[PLAYER_INPUT_KEY_COUNT];
+static unsigned char input_host_shortcut_keys[PLAYER_INPUT_KEY_COUNT];
 static uint64_t input_controller_physical[JOY_LIST_TOTAL];
 static unsigned char input_consumed_keys[MAX_PLAYERS][PLAYER_INPUT_KEY_COUNT];
 static uint64_t input_consumed_controllers[MAX_PLAYERS][JOY_LIST_TOTAL];
@@ -90,30 +94,77 @@ extern int stretch;
 
 static void input_append(s_player_input *input, const s_player_input_event *event)
 {
-    if(input && !player_input_enqueue(input, event))
-        borShutdown(1, "Unable to allocate player input event queue.");
+    if(input && !input_collection_failed &&
+       !input_frame_append(&input_live_pending, input->player_index, event))
+    {
+        input_collection_failed = 1;
+        borShutdown(1, "Unable to collect player input frame.");
+    }
+}
+
+/* Release the backend's retained frame buffers after the final player leaves.
+ * Detached caller-owned frames have independent lifetimes. Teardown requested
+ * from a callback waits until its active frame finishes application. */
+static void input_release_unused_frames(void)
+{
+    int player_index;
+    for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
+        if(input_players[player_index])
+        {
+            input_release_pending = 0;
+            return;
+        }
+    if(input_active_devices || input_active_frame)
+    {
+        input_release_pending = 1;
+        return;
+    }
+    input_frame_free(&input_live_pending);
+    input_frame_free(&input_live_frame);
+    input_collection_failed = 0;
+    input_release_pending = 0;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Explicit player/device resets cancel both mutable delivery state and live
+ * observations which have not yet become a detached source frame. Historical
+ * frames remain intact and keep their original destination player indexes.
+ */
+void control_reset_player_input(int player_index, e_input_device device, int slot)
+{
+    if(player_index < 0 || player_index >= MAX_PLAYERS) return;
+    input_frame_discard_device(&input_live_pending, player_index, device, slot);
+    player_input_reset_device(input_players[player_index], device, slot);
 }
 
 void control_set_player_input(int player_index, s_player_input *input)
 {
     if(player_index < 0 || player_index >= MAX_PLAYERS) return;
     if(input_players[player_index] == input) return;
+    /* Replacement can occur before a later player's staged batch is visited.
+     * Cancel that old object's working events as well as its live observations,
+     * so registering the object again cannot resurrect an obsolete batch. */
+    player_input_reset(input_players[player_index]);
+    input_frame_discard_device(&input_live_pending, player_index, INPUT_DEVICE_NONE, -1);
     input_players[player_index] = input;
+    if(!input) input_bindings[player_index] = NULL;
+    memset(&input_native_sources[player_index], 0, sizeof(input_native_sources[player_index]));
+    memset(input_consumed_keys[player_index], 0, sizeof(input_consumed_keys[player_index]));
+    memset(input_consumed_controllers[player_index], 0, sizeof(input_consumed_controllers[player_index]));
     input_previous_processing[player_index] = input ? input->processing : 0;
     if(input && player_index == input_keyboard_player && !input->text_active)
         SDL_StopTextInput();
     if(!input)
     {
-        input_bindings[player_index] = NULL;
-        memset(&input_native_sources[player_index], 0, sizeof(input_native_sources[player_index]));
-        memset(input_consumed_keys[player_index], 0, sizeof(input_consumed_keys[player_index]));
-        memset(input_consumed_controllers[player_index], 0, sizeof(input_consumed_controllers[player_index]));
         if(player_index == input_keyboard_player) SDL_StopTextInput();
         if(player_index == input_mouse_player)
         {
             SDL_SetRelativeMouseMode(SDL_FALSE);
             SDL_ShowCursor(SDL_DISABLE);
         }
+        input_release_unused_frames();
     }
 }
 
@@ -152,7 +203,7 @@ int control_input_set_owner(int device, int player_index)
     if(previous == player_index) return 1;
     if(previous >= 0 && input_players[previous])
     {
-        player_input_reset_device(input_players[previous], device, -1);
+        control_reset_player_input(previous, device, -1);
         if(device == INPUT_DEVICE_KEYBOARD)
         {
             input_players[previous]->text_active = 0;
@@ -172,7 +223,7 @@ int control_input_set_owner(int device, int player_index)
     }
     if(player_index >= 0)
     {
-        player_input_reset_device(input_players[player_index], device, -1);
+        control_reset_player_input(player_index, device, -1);
         if(device == INPUT_DEVICE_KEYBOARD)
         {
             input_players[player_index]->text_active = 0;
@@ -212,7 +263,7 @@ int control_input_set_mouse_mode(int player_index, int relative)
     if(player_index < 0 || player_index >= MAX_PLAYERS ||
        player_index != input_mouse_player || !(input = input_players[player_index])) return 0;
     if(SDL_SetRelativeMouseMode(relative ? SDL_TRUE : SDL_FALSE) < 0) return 0;
-    player_input_reset_device(input, INPUT_DEVICE_MOUSE, -1);
+    control_reset_player_input(player_index, INPUT_DEVICE_MOUSE, -1);
     input->mouse_relative = relative != 0;
     if(!relative) SDL_ShowCursor(input->cursor_visible ? SDL_ENABLE : SDL_DISABLE);
     return 1;
@@ -329,13 +380,14 @@ static void input_pointer_position(s_player_input_event *event,
             &event->x, &event->y, &event->dx, &event->dy);
 }
 
-static int input_native_shortcut(const s_player_input_event *event)
+static int input_native_shortcut(const s_player_input_event *event,
+                                unsigned char *shortcut_keys)
 {
     if(event->type != INPUT_EVENT_KEY_PRESS) return 0;
     if(event->code == SDL_SCANCODE_RETURN &&
        (event->modifiers & (KMOD_LALT | KMOD_RALT)))
     {
-        input_shortcut_keys[event->code] = 1;
+        shortcut_keys[event->code] = 1;
         video_fullscreen_flip();
         return 1;
     }
@@ -369,7 +421,8 @@ static void input_dispatch_early(s_player_input *input,
         input_shortcut_keys[event->code] = 0;
     if(input_early_callback) input_early_callback(input, event, input_callback_context);
     if(!event->handled && event->device == INPUT_DEVICE_KEYBOARD &&
-       player_input_keyboard_allowed(input, event->code) && input_native_shortcut(event))
+       player_input_keyboard_allowed(input, event->code) &&
+       input_native_shortcut(event, input_shortcut_keys))
         event->handled = 1;
     input_record_consumed(input, event);
 }
@@ -437,8 +490,9 @@ static void input_collect_sdl_event(const SDL_Event *source)
             event.type = source->type == SDL_KEYUP ? INPUT_EVENT_KEY_RELEASE :
                 source->key.repeat ? INPUT_EVENT_KEY_REPEAT : INPUT_EVENT_KEY_PRESS;
             if(event.code < 0 || event.code >= PLAYER_INPUT_KEY_COUNT) return;
+            if(source->type == SDL_KEYUP) input_host_shortcut_keys[event.code] = 0;
             if(input_keyboard_player >= 0) owner = input_players[input_keyboard_player];
-            if(!owner) input_native_shortcut(&event);
+            if(!owner) input_native_shortcut(&event, input_host_shortcut_keys);
             break;
 
         case SDL_TEXTINPUT:
@@ -1392,6 +1446,7 @@ static void input_finish_native(int player_index, s_playercontrols *controls,
            devices->focused && !(cancelled_sources & INPUT_NATIVE_SOURCE_KEYBOARD) &&
            code >= 0 && code < PLAYER_INPUT_KEY_COUNT &&
            !input_consumed_keys[player_index][code] && !input_shortcut_keys[code] &&
+           !devices->keyboard_suppressed[code] &&
            (!input || player_input_keyboard_allowed(input, code)))
             valid_releases |= flag;
         for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
@@ -1425,21 +1480,23 @@ static void input_finish_native(int player_index, s_playercontrols *controls,
  * Freeze platform state after pumping all pending events and before creator
  * code can run. SDL's keyboard pointer aliases mutable platform storage; even
  * a callback which causes another poll must not change the native device state
- * being applied. Normalized pointer/text/controller events keep their existing
- * copied player queues and collection-time routing.
+ * being applied. The live builder retains every normalized source observation
+ * and its original recipient until a complete frame takes ownership of them.
  */
-int control_collect_input(s_playercontrols **playercontrols, int numplayers,
-                          s_input_device_state *devices)
+static int input_collect_live(s_playercontrols **playercontrols, int numplayers)
 {
     const Uint8 *keyboard;
+    s_input_device_state *devices = &input_live_pending.devices;
+    int focus_regained = devices->focus_regained;
     int player, slot, count = 0;
-    if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS || !devices)
+    if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS || input_collection_failed)
         return 0;
 
     for(player = 0; player < numplayers; ++player)
         input_bindings[player] = playercontrols[player];
 
     getPads();
+    if(input_collection_failed) return 0;
     memset(devices, 0, sizeof(*devices));
     keyboard = SDL_GetKeyboardState(&count);
     if(keyboard && count > 0)
@@ -1447,6 +1504,10 @@ int control_collect_input(s_playercontrols **playercontrols, int numplayers,
         if(count > PLAYER_INPUT_KEY_COUNT) count = PLAYER_INPUT_KEY_COUNT;
         memcpy(devices->keyboard, keyboard, (size_t)count);
     }
+    for(slot = 0; slot < PLAYER_INPUT_KEY_COUNT; ++slot)
+        if(!devices->keyboard[slot]) input_host_shortcut_keys[slot] = 0;
+    memcpy(devices->keyboard_suppressed, input_host_shortcut_keys,
+           sizeof(devices->keyboard_suppressed));
     for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
         devices->controllers[slot] = joysticks[slot].Data;
 #ifdef ANDROID
@@ -1455,12 +1516,27 @@ int control_collect_input(s_playercontrols **playercontrols, int numplayers,
 #endif
     devices->ticks = SDL_GetTicks();
     devices->focused = input_window_focused;
-    devices->focus_regained = input_focus_regained;
+    devices->focus_regained = focus_regained || input_focus_regained;
     devices->controllers_enabled = usejoy;
 
-    /* Transfer this observation to the snapshot. Native-only loading applies
-     * preserve it separately until queued RESET events can safely dispatch. */
+    /* Loading polls retain regain in the builder with its queued RESET.
+     * Explicit application must never inherit a newer live focus observation. */
     input_focus_regained = 0;
+    return 1;
+}
+
+int control_collect_input(s_playercontrols **playercontrols, int numplayers,
+                          s_input_frame *frame)
+{
+    if(!input_frame_valid_storage(frame) || frame == input_active_frame ||
+       frame == &input_live_pending)
+        return 0;
+    if(!input_collect_live(playercontrols, numplayers)) return 0;
+
+    /* Ownership exchange keeps the output independent without another event
+     * copy. Reuse the caller's previous allocation as the empty live builder. */
+    input_frame_swap(frame, &input_live_pending);
+    input_frame_reset(&input_live_pending);
     return 1;
 }
 
@@ -1489,23 +1565,8 @@ static void control_apply_input_common(s_playercontrols **playercontrols,
     s_input_dispatch_target targets[MAX_PLAYERS];
     if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS || !devices)
         return;
-    if(input_active_devices)
-    {
-        /* Loading from a callback still pumps host events. Defer applying
-         * those newer values so an intervening release cannot turn the outer
-         * snapshot's held action into another press, or consume cancellation.
-         * Its queued records and focus observation belong to the next batch. */
-        input_pending_focus_regained |= devices->focus_regained;
-        return;
-    }
+    if(input_active_devices) return;
     current = *devices;
-    input_pending_focus_regained |= current.focus_regained;
-    current.focus_regained = input_pending_focus_regained;
-    /* Retire only the focus observation entering this safe dispatch. Hooks
-     * may trigger a loading poll which queues a newer RESET; that observation
-     * must remain pending for the next boundary instead of being cleared when
-     * this older application returns. Native-only polls keep the latch. */
-    if(dispatch) input_pending_focus_regained = 0;
     input_active_devices = &current;
 
     if(dispatch)
@@ -1576,7 +1637,8 @@ static void control_apply_input_common(s_playercontrols **playercontrols,
 		{
 			t = pcontrols->settings[i];
             if(current.focused && t >= SDLK_FIRST && t < SDLK_LAST &&
-               !input_shortcut_keys[t] && (!input || player_input_keyboard_allowed(input, t))){
+               !input_shortcut_keys[t] && !current.keyboard_suppressed[t] &&
+               (!input || player_input_keyboard_allowed(input, t))){
                 if(current.keyboard[t])
                 {
                     k |= (UINT64_C(1)<<i);
@@ -1593,7 +1655,8 @@ static void control_apply_input_common(s_playercontrols **playercontrols,
             {
                 t = default_control.settings[i];
                 if(current.focused && t >= SDLK_FIRST && t < SDLK_LAST &&
-                   !input_shortcut_keys[t] && (!input || player_input_keyboard_allowed(input, t))){
+                   !input_shortcut_keys[t] && !current.keyboard_suppressed[t] &&
+                   (!input || player_input_keyboard_allowed(input, t))){
                     if(current.keyboard[t])
                     {
                         k |= (UINT64_C(1)<<i);
@@ -1646,25 +1709,88 @@ static void control_apply_input_common(s_playercontrols **playercontrols,
     input_active_devices = NULL;
 }
 
-void control_apply_input(s_playercontrols **playercontrols, int numplayers,
-                         const s_input_device_state *devices, uint64_t time)
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Validate and stage the entire frame before any callback can consume or
+ * cancel its working records. Input hooks only mutate those player queues;
+ * the source remains reusable after restoring an equivalent application state.
+ * Failed staging rolls back logical queue contents and sequence counters.
+ */
+int control_apply_input(s_playercontrols **playercontrols, int numplayers,
+                        const s_input_frame *frame, uint64_t time)
 {
-    control_apply_input_common(playercontrols, numplayers, devices, 1, time);
+    struct
+    {
+        size_t event_count;
+        uint64_t next_sequence;
+    } previous[MAX_PLAYERS];
+    size_t index;
+    int player_index;
+    if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS ||
+       !input_frame_valid_storage(frame) || input_active_devices || input_active_frame)
+        return 0;
+
+    for(index = 0; index < frame->event_count; ++index)
+    {
+        const s_input_frame_event *record = &frame->events[index];
+        e_input_event_type type = record->event.type;
+        player_index = record->player_index;
+        if(player_index < 0 || player_index >= MAX_PLAYERS ||
+           !input_players[player_index] || !input_players[player_index]->initialized ||
+           type == INPUT_EVENT_KEY_HOLD || type == INPUT_EVENT_MOUSE_BUTTON_HOLD ||
+           type == INPUT_EVENT_CONTROLLER_HOLD) return 0;
+    }
+    for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
+        if(input_players[player_index])
+        {
+            previous[player_index].event_count = input_players[player_index]->event_count;
+            previous[player_index].next_sequence = input_players[player_index]->next_queued_sequence;
+        }
+    for(index = 0; index < frame->event_count; ++index)
+    {
+        const s_input_frame_event *record = &frame->events[index];
+        if(!player_input_enqueue(input_players[record->player_index], &record->event))
+        {
+            for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
+                if(input_players[player_index])
+                {
+                    s_player_input *input = input_players[player_index];
+                    input->event_count = previous[player_index].event_count;
+                    input->next_queued_sequence = previous[player_index].next_sequence;
+                    if(!input->event_count) input->event_head = 0;
+                }
+            return 0;
+        }
+    }
+    input_active_frame = frame;
+    control_apply_input_common(playercontrols, numplayers, &frame->devices, 1, time);
+    input_active_frame = NULL;
+    if(input_release_pending) input_release_unused_frames();
+    return 1;
 }
 
 void control_update(s_playercontrols **playercontrols, int numplayers)
 {
-    s_input_device_state devices;
-    if(control_collect_input(playercontrols, numplayers, &devices))
-        control_apply_input_common(playercontrols, numplayers, &devices, 0, 0);
+    if(input_collect_live(playercontrols, numplayers) && !input_active_devices)
+        control_apply_input_common(playercontrols, numplayers,
+            &input_live_pending.devices, 0, 0);
 }
 
 void control_update_input(s_playercontrols **playercontrols, int numplayers,
                          uint64_t time)
 {
-    s_input_device_state devices;
-    if(control_collect_input(playercontrols, numplayers, &devices))
-        control_apply_input(playercontrols, numplayers, &devices, time);
+    if(input_active_devices || input_active_frame)
+    {
+        input_collect_live(playercontrols, numplayers);
+        return;
+    }
+    if(control_collect_input(playercontrols, numplayers, &input_live_frame))
+    {
+        if(!control_apply_input(playercontrols, numplayers, &input_live_frame, time))
+            borShutdown(1, "Unable to apply player input frame.");
+        input_frame_reset(&input_live_frame);
+    }
 }
 
 void control_rumble(int port, int ratio, int msec)

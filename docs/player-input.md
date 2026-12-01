@@ -6,44 +6,65 @@ controller bindings. The new keyboard/text and mouse event routes are opt-in.
 
 ## Device collection and application
 
-Device collection copies events into an ordered player queue. Script execution
-happens at the engine input refresh boundary, before mapped game controls are
-composed. Loading-time polls append events without executing these scripts.
-
 Physical collection and input application have separate engine entry points.
-`control_collect_input()` polls the platform, queues normalized events for
-their original player recipients, and copies held device state into an
-`s_input_device_state`. `control_apply_input()` dispatches those queued events
-and composes native controls using the supplied snapshot. The normal live
-input path calls both in order.
+`control_collect_input()` polls the platform and returns an owned `s_input_frame`:
+the device snapshot together with ordered source events and their original
+destination player indexes. Capturing another frame cannot change a retained
+frame's events, text, routing, or device values.
 
 The snapshot contains shared keyboard state, normalized controller masks,
 logical touch actions, focus state, controller enablement, and one timestamp
-for hold delivery. Native mapping and ownership changes use the same frozen
-keyboard state, including changes requested from an input hook. Several
-players can continue using shared keyboard bindings while only the keyboard
-owner receives raw keyboard and text callbacks.
+for hold delivery. Suppression from host shortcuts handled without a keyboard
+owner is copied with the snapshot. Creator handling and processing config
+remain application state. Several players can continue using shared keyboard
+bindings while only the keyboard owner receives raw keyboard/text callbacks.
 
-Changing physical device state while hooks execute cannot change the native
-snapshot already being applied. The next collection supplies the new held
-values. Processing config and bindings are still evaluated after the hooks,
-so creators retain control over admission of the current input. Loading-time
-polls apply native controls without running these hooks, and preserve focus
-recovery cancellation until safe event dispatch resumes.
+`control_apply_input()` validates the recipients and stages working copies of
+all source events before running any hooks. Player queues own those mutable
+copies. Consuming an event or changing ownership can cancel its remaining
+working events without editing the source frame or redirecting its records to
+another player. Callback scheduling remains the existing player order; source
+records retain collection order within the frame and each player's delivery.
+Native mapping and ownership changes use the frame's frozen device values.
+Processing config and bindings are evaluated after the hooks, preserving their
+control over admission of current input.
 
-If a hook triggers a loading-time poll, that poll stages its new events without
-applying another native refresh inside the current one. Every player's queue
-cutoff is captured before the first hook, so those newer events wait until the
-next refresh even when their recipient has not yet run this time.
+Loading polls accumulate source observations in a private live builder and
+apply only its latest native device state. Safe collection detaches that
+builder before callbacks start. Loading polls reached from a callback build
+the following frame and cannot perform another native refresh inside the
+current one. Focus recovery stays with its pending reset records. Explicit
+application takes its source from the supplied frame, without adding or
+automatically draining observations from the newer live builder.
 
-This is a source boundary for virtual input. Ordered events are still staged
-separately in each player's queue, so the held-device snapshot alone is not a
-complete replay frame. The legacy recorder format is unchanged. Host effects
-such as fullscreen, cursor, and relative-mouse requests still need a separate
-policy before rollback resimulation can safely repeat arbitrary input hooks.
-Engine callers must pair collection and application in order; collecting two
-snapshots into shared event queues does not create two independently replayable
-batches.
+Explicit ownership, mouse-mode, player reset, and unregister operations discard
+matching observations still in the live builder. Frames already returned to a
+caller retain their original values and recipients. Reapplying a retained frame
+requires the appropriate application state; copying source input does not
+restore players, scripts, input admission history, or the rest of the world.
+
+### Engine frame ownership
+
+Initialize an engine frame with `input_frame_init()` or zero initialization
+before its first use. Successful collection replaces its previous contents.
+`input_frame_copy()` makes an independent deep copy; assigning an owning frame
+struct does not. `input_frame_reset()` clears the frame while retaining peak
+event capacity, and `input_frame_free()` releases its storage. Collection and
+application return true on success. Invalid frames or failed staging return
+false before callbacks run. Reentrant explicit application returns false and
+leaves the caller's frame available for a later safe boundary.
+
+Source records contain physical transitions, repeats, committed/composition
+text, normalized pointer values, and resets. The frame builder rejects generated
+HOLD events and clears delivery-only fields such as handled, sequence, held
+duration, and simulation time. Dispatch regenerates them from the supplied
+frame and application state.
+
+These are in-memory frames for input refreshes. Assignment to individual
+simulation ticks and a portable recording format are subsequent steps; the
+legacy recorder is unchanged. Host effects such as fullscreen, cursor, and
+relative-mouse requests also need an explicit policy before rollback can repeat
+arbitrary input hooks.
 
 ## Hook order
 

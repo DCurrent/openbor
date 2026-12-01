@@ -78,6 +78,8 @@ for test_mode in desktop android; do
     test_cases=(keyboard joysticks capacity input_keyboard input_controller
         input_snapshot_collect input_snapshot_apply input_snapshot_owner input_snapshot_nested
         input_snapshot_later_player
+        input_frame_independent input_frame_replay input_frame_routing input_frame_pending
+        input_frame_loading input_frame_shortcuts input_frame_registration input_frame_validation
         input_cancellation input_mouse pointer)
     if [[ $test_mode == android ]]; then
         test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)

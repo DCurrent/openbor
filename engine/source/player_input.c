@@ -293,30 +293,173 @@ static int valid_text(const char text[PLAYER_INPUT_TEXT_SIZE])
     return i < PLAYER_INPUT_TEXT_SIZE;
 }
 
+/* Source frames and delivery queues share normalization and validation.
+ * Validation uses event values only, without a live player or its state.
+ * Damon V. Caskey - 2026-11-30 */
+static int copy_event(s_player_input_event *copy,
+    const s_player_input_event *event)
+{
+    if(!event
+        || event->type <= INPUT_EVENT_NONE || event->type >= INPUT_EVENT_END)
+        return 0;
+    *copy = *event;
+    if(copy->type == INPUT_EVENT_RESET)
+    {
+        if(copy->device < INPUT_DEVICE_NONE || copy->device > INPUT_DEVICE_CONTROLLER
+            || (copy->device == INPUT_DEVICE_CONTROLLER
+                && (copy->device_index < -1
+                    || copy->device_index >= PLAYER_INPUT_CONTROLLER_COUNT)))
+            return 0;
+    }
+    else copy->device = event_device(copy->type);
+    if(is_press(copy->type) || is_release(copy->type) || is_hold(copy->type)
+        || copy->type == INPUT_EVENT_KEY_REPEAT)
+    {
+        if(copy->device == INPUT_DEVICE_KEYBOARD
+            && (copy->code < 0 || copy->code >= PLAYER_INPUT_KEY_COUNT)) return 0;
+        if(copy->device == INPUT_DEVICE_MOUSE
+            && (copy->code <= 0 || copy->code >= PLAYER_INPUT_MOUSE_BUTTON_COUNT))
+            return 0;
+        if(copy->device == INPUT_DEVICE_CONTROLLER
+            && (copy->device_index < 0
+                || copy->device_index >= PLAYER_INPUT_CONTROLLER_COUNT
+                || copy->code < 0
+                || copy->code >= PLAYER_INPUT_CONTROLLER_BUTTON_COUNT)) return 0;
+    }
+    if((copy->type == INPUT_EVENT_TEXT_INPUT
+        || copy->type == INPUT_EVENT_TEXT_EDITING) && !valid_text(copy->text))
+        return 0;
+    return 1;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Frame storage belongs to its producer. Application reads const source
+ * values and uses separate delivery copies, so hooks cannot consume or edit
+ * a frame retained for another application. Capacity survives resets; failed
+ * growth leaves both its previous values and allocation intact.
+ */
+void input_frame_init(s_input_frame *frame)
+{
+    if(frame) memset(frame, 0, sizeof(*frame));
+}
+
+void input_frame_reset(s_input_frame *frame)
+{
+    if(!frame) return;
+    memset(&frame->devices, 0, sizeof(frame->devices));
+    frame->event_count = 0;
+}
+
+void input_frame_free(s_input_frame *frame)
+{
+    if(!frame) return;
+    (free)(frame->events);
+    memset(frame, 0, sizeof(*frame));
+}
+
+int input_frame_valid_storage(const s_input_frame *frame)
+{
+    return frame && frame->event_count <= frame->event_capacity
+        && frame->event_capacity <= SIZE_MAX / sizeof(*frame->events)
+        && ((frame->event_capacity && frame->events)
+            || (!frame->event_capacity && !frame->events));
+}
+
+int input_frame_reserve(s_input_frame *frame, size_t capacity)
+{
+    size_t grown_capacity, maximum = SIZE_MAX / sizeof(*frame->events);
+    s_input_frame_event *grown;
+    if(!input_frame_valid_storage(frame) || capacity > maximum) return 0;
+    if(capacity <= frame->event_capacity) return 1;
+    grown_capacity = frame->event_capacity ? frame->event_capacity
+        : PLAYER_INPUT_INITIAL_CAPACITY;
+    if(grown_capacity > maximum) grown_capacity = maximum;
+    while(grown_capacity < capacity)
+    {
+        if(grown_capacity > maximum / 2)
+        {
+            grown_capacity = capacity;
+            break;
+        }
+        grown_capacity *= 2;
+    }
+    grown = (realloc)(frame->events, grown_capacity * sizeof(*grown));
+    if(!grown) return 0;
+    frame->events = grown;
+    frame->event_capacity = grown_capacity;
+    return 1;
+}
+
+int input_frame_append(s_input_frame *frame, int player_index,
+    const s_player_input_event *event)
+{
+    s_player_input_event copy;
+    if(!input_frame_valid_storage(frame) || player_index < 0
+        || !copy_event(&copy, event) || is_hold(copy.type)
+        || frame->event_count == SIZE_MAX) return 0;
+    /* The caller may append an existing frame record. Copy before reserve,
+     * which can move the array containing that argument. */
+    copy.handled = 0;
+    copy.time = copy.sequence = copy.queued_sequence = copy.held_ticks = 0;
+    if(!input_frame_reserve(frame, frame->event_count + 1)) return 0;
+    frame->events[frame->event_count].player_index = player_index;
+    frame->events[frame->event_count].event = copy;
+    ++frame->event_count;
+    return 1;
+}
+
+int input_frame_copy(s_input_frame *destination, const s_input_frame *source)
+{
+    if(!input_frame_valid_storage(destination)
+        || !input_frame_valid_storage(source)) return 0;
+    if(destination == source) return 1;
+    if(!input_frame_reserve(destination, source->event_count)) return 0;
+    if(source->event_count)
+        memcpy(destination->events, source->events,
+            source->event_count * sizeof(*source->events));
+    destination->devices = source->devices;
+    destination->event_count = source->event_count;
+    return 1;
+}
+
+void input_frame_swap(s_input_frame *first, s_input_frame *second)
+{
+    s_input_frame temporary;
+    if(!first || !second || first == second) return;
+    temporary = *first;
+    *first = *second;
+    *second = temporary;
+}
+
+void input_frame_discard_device(s_input_frame *frame, int player_index,
+    e_input_device device, int slot)
+{
+    size_t index, retained = 0;
+    if(!input_frame_valid_storage(frame) || player_index < 0
+        || device < INPUT_DEVICE_NONE || device > INPUT_DEVICE_CONTROLLER
+        || (device == INPUT_DEVICE_CONTROLLER
+            && (slot < -1 || slot >= PLAYER_INPUT_CONTROLLER_COUNT))) return;
+    for(index = 0; index < frame->event_count; ++index)
+    {
+        const s_input_frame_event *record = &frame->events[index];
+        if(record->player_index != player_index
+            || !matches_device(&record->event, device, slot))
+        {
+            if(retained != index) frame->events[retained] = *record;
+            ++retained;
+        }
+    }
+    frame->event_count = retained;
+}
+
 int player_input_enqueue(s_player_input *input,
     const s_player_input_event *event)
 {
     size_t i, capacity;
     s_player_input_event copy, *grown;
-    if(!input || !input->initialized || !event
-        || event->type <= INPUT_EVENT_NONE || event->type >= INPUT_EVENT_END)
-        return 0;
-    copy = *event;
-    if(copy.type == INPUT_EVENT_RESET)
-    {
-        if(copy.device < INPUT_DEVICE_NONE || copy.device > INPUT_DEVICE_CONTROLLER
-            || (copy.device == INPUT_DEVICE_CONTROLLER
-                && (copy.device_index < -1
-                    || copy.device_index >= PLAYER_INPUT_CONTROLLER_COUNT)))
-            return 0;
-    }
-    else copy.device = event_device(copy.type);
-    if((is_press(copy.type) || is_release(copy.type) || is_hold(copy.type)
-        || copy.type == INPUT_EVENT_KEY_REPEAT) && !event_button(input, &copy))
-        return 0;
-    if((copy.type == INPUT_EVENT_TEXT_INPUT
-        || copy.type == INPUT_EVENT_TEXT_EDITING) && !valid_text(copy.text))
-        return 0;
+    if(!input || !input->initialized || !copy_event(&copy, event)) return 0;
     if(input->event_count == input->event_capacity)
     {
         capacity = input->event_capacity ? input->event_capacity * 2

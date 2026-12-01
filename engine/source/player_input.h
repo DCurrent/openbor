@@ -86,14 +86,16 @@ typedef enum e_input_state
  * Controller slots retain their normalized digital layout, and touch already
  * supplies logical actions. No platform-owned memory or handles belong here.
  *
- * Ordered device events remain in the owning players' queues. Those records
- * and this snapshot form the source of an input refresh; the snapshot alone
- * is not a complete recording. Processing config and callback results remain
- * application state, so an early hook can still change the current route.
+ * An input frame pairs this snapshot with its ordered, routed source events.
+ * Processing config and callback results remain application state, so an
+ * early hook can still change the current route.
  */
 typedef struct s_input_device_state
 {
     unsigned char keyboard[PLAYER_INPUT_KEY_COUNT];
+    /* Host shortcuts consumed during collection travel with physical state.
+     * Creator handling and processing gates remain application state. */
+    unsigned char keyboard_suppressed[PLAYER_INPUT_KEY_COUNT];
     uint64_t controllers[PLAYER_INPUT_CONTROLLER_COUNT];
     uint64_t touch;
     uint64_t ticks;
@@ -127,6 +129,30 @@ typedef struct s_player_input_event
     uint64_t held_ticks;
     int handled;
 } s_player_input_event;
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Owned source values for one input refresh, before creator hooks run. The
+ * builder appends in collection order and resolves each recipient then; the
+ * backend validates that recipient against its registered player count.
+ * Consumers receive a const frame and copy events into mutable delivery
+ * queues. No queue storage, device handles, or platform text is borrowed.
+ * This is an in-memory refresh boundary, not a disk format or tick timeline.
+ */
+typedef struct s_input_frame_event
+{
+    int player_index;
+    s_player_input_event event;
+} s_input_frame_event;
+
+typedef struct s_input_frame
+{
+    s_input_device_state devices;
+    s_input_frame_event *events;
+    size_t event_count;
+    size_t event_capacity;
+} s_input_frame;
 
 typedef struct s_player_input_button
 {
@@ -179,6 +205,28 @@ typedef struct s_player_input
 
 typedef void (*player_input_callback)(s_player_input *input,
     s_player_input_event *event, void *context);
+
+/* Initialize fresh/cleared storage. Reset retains the allocated capacity;
+ * free releases it and clears the object. Owning frames must not be shallow
+ * copied. Reserve, append, and deep copy leave the destination unchanged on
+ * failure. Append rejects synthesized HOLD events and clears delivery fields.
+ */
+void input_frame_init(s_input_frame *frame);
+void input_frame_reset(s_input_frame *frame);
+void input_frame_free(s_input_frame *frame);
+/* Check owned-storage metadata before exchanging buffers at an API boundary.
+ * Event content and backend-specific recipient bounds are checked separately. */
+int input_frame_valid_storage(const s_input_frame *frame);
+int input_frame_reserve(s_input_frame *frame, size_t capacity);
+int input_frame_append(s_input_frame *frame, int player_index,
+    const s_player_input_event *event);
+int input_frame_copy(s_input_frame *destination, const s_input_frame *source);
+void input_frame_swap(s_input_frame *first, s_input_frame *second);
+/* Filter only a mutable live builder. Published frames remain unchanged by
+ * ownership/reset actions; their application queues handle cancellation.
+ */
+void input_frame_discard_device(s_input_frame *frame, int player_index,
+    e_input_device device, int slot);
 
 void player_input_init(s_player_input *input, int player_index);
 void player_input_reset(s_player_input *input);
