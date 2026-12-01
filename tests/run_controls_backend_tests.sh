@@ -28,7 +28,7 @@ else
     read -r -a test_sdl_flags <<< "$(pkg-config --cflags sdl2)"
     read -r -a test_sdl_libs <<< "$(pkg-config --libs sdl2)"
 fi
-test_link_flags=(-Wl,--gc-sections -lm)
+test_link_flags=(-Wl,--gc-sections -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -lm)
 if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
     test_link_flags+=("${test_extra_links[@]}")
@@ -91,6 +91,7 @@ for test_mode in desktop android; do
         input_recording_roundtrip input_recording_fences input_recording_modes input_recording_lifecycle
         input_recording_ownership input_recording_teardown
         input_session_lifecycle input_session_abort input_session_roundtrip input_session_recovery input_session_teardown
+        input_checkpoint_roundtrip input_checkpoint_guards input_checkpoint_attachments input_checkpoint_allocations
         input_cancellation input_mouse pointer)
     if [[ $test_mode == android ]]; then
         test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)

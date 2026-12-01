@@ -17,6 +17,35 @@
 #include "input_recording_file.h"
 #include "input_recording_session.h"
 
+/* Damon V. Caskey - 2026-12-01
+ * Fail only allocations inside an explicitly watched checkpoint operation.
+ * Linking these seams also covers player queue copies in their own C file. */
+static unsigned checkpoint_allocation_calls, checkpoint_allocation_failure;
+static int checkpoint_allocations_watched;
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *pointer, size_t size);
+static int checkpoint_allocation_refused(void)
+{
+    if(!checkpoint_allocations_watched) return 0;
+    return ++checkpoint_allocation_calls == checkpoint_allocation_failure;
+}
+void *__wrap_malloc(size_t size)
+{
+    if(checkpoint_allocation_refused()) return NULL;
+    return __real_malloc(size);
+}
+void *__wrap_calloc(size_t count, size_t size)
+{
+    if(checkpoint_allocation_refused()) return NULL;
+    return __real_calloc(count, size);
+}
+void *__wrap_realloc(void *pointer, size_t size)
+{
+    if(checkpoint_allocation_refused()) return NULL;
+    return __real_realloc(pointer, size);
+}
+
 static Uint8 keyboard[SDL_NUM_SCANCODES];
 static unsigned keyboard_reads, event_polls, joystick_polls, tick_reads;
 static unsigned relative_calls, text_calls, cursor_calls;
@@ -4101,6 +4130,8 @@ static void layout_contract(void)
 }
 #endif
 
+#include "test_input_applied_checkpoint.inc"
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -4160,6 +4191,10 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "input_session_roundtrip") == 0) input_session_roundtrip_contract();
     else if(strcmp(argv[1], "input_session_recovery") == 0) input_session_recovery_contract();
     else if(strcmp(argv[1], "input_session_teardown") == 0) input_session_teardown_contract();
+    else if(strcmp(argv[1], "input_checkpoint_roundtrip") == 0) input_checkpoint_roundtrip_contract();
+    else if(strcmp(argv[1], "input_checkpoint_guards") == 0) input_checkpoint_guards_contract();
+    else if(strcmp(argv[1], "input_checkpoint_attachments") == 0) input_checkpoint_attachments_contract();
+    else if(strcmp(argv[1], "input_checkpoint_allocations") == 0) input_checkpoint_allocations_contract();
     else if(strcmp(argv[1], "input_cancellation") == 0) input_cancellation_contract();
     else if(strcmp(argv[1], "input_mouse") == 0) input_mouse_contract();
     else if(strcmp(argv[1], "pointer") == 0) pointer_contract();

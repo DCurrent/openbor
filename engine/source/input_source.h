@@ -46,6 +46,37 @@ typedef struct s_input_source_status
  * no-op. The snapshot is current only until the next backend operation. */
 void control_get_input_source_status(s_input_source_status *status);
 
+/* Damon V. Caskey - 2026-12-01
+ * Owned C-only checkpoint of player input and the backend's logical applied
+ * and preview projections. The opaque owner keeps independent player queues;
+ * initialize its pointer to NULL and release it with the matching function.
+ * Capture replaces a prior checkpoint only after every player copy succeeds.
+ */
+typedef struct s_input_applied_checkpoint s_input_applied_checkpoint;
+
+/* Capture/restore require an idle controlled live tick context, no recording
+ * observer/playback attachment or source/collection failure, and the complete
+ * registered player/control layout. Restore additionally requires the same
+ * context and registration/callback/control-object lifetime. Reusing an old
+ * address after unregister or rebind does not restore that lifetime.
+ *
+ * Operations are transactional across all players. Failed capture preserves
+ * the caller's old checkpoint; failed restore preserves every live value and
+ * allocation. Successful restore reuses adequate player queue allocations and
+ * invalidates source freshness rather than manufacturing a recording start.
+ *
+ * Device collection, pending/future timeline packets, the timeline baseline
+ * and forward identities, source cursors/owners, callbacks, SDL effects, engine
+ * native command history, and world state are excluded. Restoring this layer
+ * alone does not rewind gameplay or select a source. The caller supplies the
+ * matching world and subsequent assigned input through its own replay work.
+ */
+int control_input_checkpoint_capture(s_input_applied_checkpoint **checkpoint,
+    struct s_playercontrols **playercontrols, int numplayers);
+int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoint,
+    struct s_playercontrols **playercontrols, int numplayers);
+void control_input_checkpoint_free(s_input_applied_checkpoint **checkpoint);
+
 /* These C-only entry points support a controlled fresh-context recording.
  * Reset deliberately polls once for a held baseline, discards earlier source
  * history and resets input delivery state. The caller separately restores its

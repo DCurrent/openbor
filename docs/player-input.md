@@ -194,6 +194,67 @@ The focused regression runner is `tests/run_player_input_checkpoint_tests.sh`.
 It exercises capture, continuation, restore, and repeated continuation against
 the production input dispatcher, including ownership and failure boundaries.
 
+### Applied backend checkpoints
+
+The C-only `s_input_applied_checkpoint` owner extends that component copy to the
+backend's applied input state for the complete registered player layout. Keep
+the owner pointer initialized to `NULL`, and release it with its dedicated
+function:
+
+```c
+s_input_applied_checkpoint *checkpoint = NULL;
+if(control_input_checkpoint_capture(&checkpoint, controls, player_count))
+{
+    /* ... Apply retained source packets, then reach another idle boundary. ... */
+    if(!control_input_checkpoint_restore(checkpoint, controls, player_count))
+    {
+        /* Report failure. The previous applied state remains intact. */
+    }
+}
+control_input_checkpoint_free(&checkpoint);
+```
+
+Capture replaces an existing checkpoint only after the complete new state is
+owned. Restore prepares every player's replacement before publishing any of
+them. Allocation failure leaves the previous checkpoint and live applied state
+available; no earlier player is restored while a later player remains advanced.
+Successful restore reuses player queues with enough capacity, retaining their
+peak allocation instead of reallocating them on every restore.
+Freeing the checkpoint clears the caller's owner pointer and does not touch
+registered player objects.
+
+| Captured values | Purpose |
+| --- | --- |
+| Every player's logical input and pending working queue | Preserve device state, admission history, event identities, and retained delivery. |
+| Applied device baseline, native source masks and binding codes | Reproduce mapped actions and source-specific press, release, and cancellation behavior. |
+| Safe and preview projection caches, suppression and shortcut lifetimes | Prevent later input application or loading previews from leaking into restored mapping state. |
+| Keyboard/mouse ownership, logical modes, default/player bindings, and control masks | Restore the configuration and native results associated with that boundary. |
+
+Both operations require an idle controlled live-input context with a complete,
+compatible registered player/control layout and no attached recording or
+playback. Active dispatch, assigned ticks, source failure, incompatible owners,
+or conflicting queue ownership are rejected. Restoration additionally requires
+the original context and registration lifetime. Replacing players or callbacks,
+rebinding control objects, or retiring the backend invalidates an older
+checkpoint even if the same addresses are later reused. Restoring a checkpoint
+never recreates the fresh boundary required to attach a new recorder.
+
+Capture and restore perform no SDL polling, mode changes, or script callbacks.
+They leave physical device observation, host shortcut state, pending/future
+source packets, timeline baseline and forward tick/context identities, source
+selection, and script event-token lifetimes with their existing owners. Logical
+text, pointer, and cursor values are restored directly; host synchronization
+remains an explicit source-lifecycle operation.
+
+This is an applied-input checkpoint, not a complete simulation rewind. Engine
+native pending actions and command history, entity/script/RNG state, world
+clocks, and execution-effect policy still need coordinated restoration. Repeated
+gameplay callbacks also need a separate execution mode that prevents host
+effects or changes to forward live-input queues. The caller must provide that
+matching state and execution policy before treating repeated supplied input as
+a game-world replay. The controls backend regression suite exercises the
+production mapper with capture, continuation, restore, and repeated continuation.
+
 ## Simulation-tick delivery
 
 Normal active gameplay captures physical input once per outer `update()` and

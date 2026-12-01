@@ -54,6 +54,13 @@ static s_playercontrols *input_bindings[MAX_PLAYERS];
 static uint32_t input_previous_processing[MAX_PLAYERS];
 static player_input_callback input_early_callback, input_normal_callback;
 static void *input_callback_context;
+/* Damon V. Caskey - 2026-12-01
+ * Checkpoints borrow registered object identities, never their lifetimes.
+ * Keep this serial across teardown so reused addresses cannot revive an old
+ * checkpoint. Exhaustion disables checkpoints without affecting live input.
+ */
+static uint64_t input_checkpoint_lifecycle;
+static int input_checkpoint_lifecycle_exhausted;
 static int input_keyboard_player, input_mouse_player;
 static int input_window_focused = 1;
 static int input_focus_regained;
@@ -189,6 +196,24 @@ static void input_cancel_active_native(int player_index, e_input_device device,
                                       int slot);
 static uint32_t input_native_device_sources(e_input_device device, int slot);
 static void input_fail_recording(void);
+
+static void input_checkpoint_invalidate_lifecycle(void)
+{
+    if(input_checkpoint_lifecycle == UINT64_MAX)
+        input_checkpoint_lifecycle_exhausted = 1;
+    else
+        ++input_checkpoint_lifecycle;
+}
+
+static void input_checkpoint_bind_controls(int player_index,
+    s_playercontrols *controls)
+{
+    if(input_bindings[player_index] != controls)
+    {
+        input_checkpoint_invalidate_lifecycle();
+        input_bindings[player_index] = controls;
+    }
+}
 
 static int input_cancel_pending_device(int player_index, e_input_device device,
                                        int slot)
@@ -334,8 +359,9 @@ void control_set_player_input(int player_index, s_player_input *input)
      * so registering the object again cannot resurrect an obsolete batch. */
     player_input_reset(input_players[player_index]);
     input_cancel_active_native(player_index, INPUT_DEVICE_NONE, -1);
+    input_checkpoint_invalidate_lifecycle();
     input_players[player_index] = input;
-    if(!input) input_bindings[player_index] = NULL;
+    if(!input) input_checkpoint_bind_controls(player_index, NULL);
     memset(&input_native_sources[player_index], 0, sizeof(input_native_sources[player_index]));
     memset(&input_preview_sources[player_index], 0, sizeof(input_preview_sources[player_index]));
     memset(&input_safe_blocks[player_index], 0, sizeof(input_safe_blocks[player_index]));
@@ -360,6 +386,9 @@ void control_set_player_input(int player_index, s_player_input *input)
 void control_set_input_callbacks(player_input_callback early,
                                  player_input_callback normal, void *context)
 {
+    if(input_early_callback != early || input_normal_callback != normal ||
+       input_callback_context != context)
+        input_checkpoint_invalidate_lifecycle();
     input_early_callback = early;
     input_normal_callback = normal;
     input_callback_context = context;
@@ -1315,6 +1344,8 @@ destroy all SDL Joystick data.
 void control_exit()
 {
 	int i;
+
+    input_checkpoint_invalidate_lifecycle();
 	for(i = 0; i < JOY_LIST_TOTAL; i++)
     {
 		close_joystick(i);
@@ -2716,7 +2747,7 @@ static int input_collect_live(s_playercontrols **playercontrols, int numplayers)
         return 0;
 
     for(player = 0; player < numplayers; ++player)
-        input_bindings[player] = playercontrols[player];
+        input_checkpoint_bind_controls(player, playercontrols[player]);
 
     getPads();
     if(input_collection_failed) return 0;
@@ -2915,6 +2946,19 @@ static int input_apply_frame(s_playercontrols **playercontrols, int numplayers,
             return 0;
         }
     }
+    /* Supplied frames may use another control object without going through
+     * live collection. Fence that identity change too, even if a later frame
+     * returns to the original address and registered controls table. */
+    for(player_index = 0; player_index < numplayers; ++player_index)
+        if(input_bindings[player_index] != playercontrols[player_index] ||
+           (input_native_sources[player_index].controls &&
+            input_native_sources[player_index].controls != playercontrols[player_index]) ||
+           (input_preview_sources[player_index].controls &&
+            input_preview_sources[player_index].controls != playercontrols[player_index]))
+        {
+            input_checkpoint_invalidate_lifecycle();
+            break;
+        }
     if(input_recording && !input_assigned_active) input_fail_recording();
     input_context_fresh = 0;
     input_active_frame = frame;
@@ -3003,6 +3047,201 @@ void control_get_input_source_status(s_input_source_status *status)
     status->idle = input_source_idle();
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Own only the logical application layer. Device collection and the forward
+ * timeline continue to belong to their current owners while a caller repeats
+ * supplied input. Pointer fields below identify registered owners; the copied
+ * player queues are the only allocations this checkpoint owns.
+ */
+struct s_input_applied_checkpoint
+{
+    uint64_t lifecycle, context_id;
+    int player_count, relative_mouse_supported;
+    s_player_input *registered_players[MAX_PLAYERS];
+    s_playercontrols *registered_controls[MAX_PLAYERS];
+    s_player_input players[MAX_PLAYERS];
+    s_playercontrols controls[MAX_PLAYERS];
+    s_input_device_state safe_devices, last_devices;
+    s_input_native_sources native_sources[MAX_PLAYERS];
+    s_input_native_sources preview_sources[MAX_PLAYERS];
+    s_input_native_blocks safe_blocks[MAX_PLAYERS];
+    s_input_native_blocks preview_blocks[MAX_PLAYERS];
+    uint32_t previous_processing[MAX_PLAYERS];
+    unsigned char consumed_keys[MAX_PLAYERS][PLAYER_INPUT_KEY_COUNT];
+    uint64_t consumed_controllers[MAX_PLAYERS][JOY_LIST_TOTAL];
+    unsigned char shortcut_keys[PLAYER_INPUT_KEY_COUNT];
+    unsigned char safe_shortcuts[PLAYER_INPUT_KEY_COUNT];
+    int keyboard_owner, mouse_owner;
+    int default_settings[JOY_MAX_INPUTS];
+};
+
+static int input_checkpoint_boundary(s_playercontrols **controls, int count)
+{
+    int player, previous;
+    if(input_checkpoint_lifecycle_exhausted || !input_tick_enabled ||
+       !input_tick_timeline.initialized || !input_controlled_context ||
+       input_source_failed || input_collection_failed || input_release_pending ||
+       input_recording || input_playback_selected || input_replay.recording ||
+       !input_source_idle() || !input_source_players_valid(controls, count) ||
+       input_keyboard_player < -1 || input_mouse_player < -1) return 0;
+    for(player = 0; player < count; ++player)
+    {
+        s_player_input *input = input_players[player];
+        /* Valid self-copy checks queue metadata and the entire idle dispatch
+         * lifetime without allocation or changing either logical values or
+         * retained capacity. No other player may share this owning queue. */
+        if(!player_input_copy(input, input) || input_bindings[player] != controls[player] ||
+           (input_native_sources[player].controls &&
+            input_native_sources[player].controls != controls[player]) ||
+           (input_preview_sources[player].controls &&
+            input_preview_sources[player].controls != controls[player])) return 0;
+        for(previous = 0; previous < player; ++previous)
+            if(controls[player] == controls[previous] ||
+               (input->events && input->events == input_players[previous]->events))
+                return 0;
+    }
+    return 1;
+}
+
+void control_input_checkpoint_free(s_input_applied_checkpoint **checkpoint)
+{
+    int player;
+    s_input_applied_checkpoint *owned;
+    if(!checkpoint || !(owned = *checkpoint)) return;
+    for(player = 0; player < MAX_PLAYERS; ++player)
+        player_input_free(&owned->players[player]);
+    (free)(owned);
+    *checkpoint = NULL;
+}
+
+int control_input_checkpoint_capture(s_input_applied_checkpoint **checkpoint,
+    s_playercontrols **controls, int count)
+{
+    s_input_applied_checkpoint *captured;
+    int player;
+    if(!checkpoint || !input_checkpoint_boundary(controls, count)) return 0;
+    captured = (calloc)(1, sizeof(*captured));
+    if(!captured) return 0;
+    for(player = 0; player < count; ++player)
+    {
+        player_input_init(&captured->players[player], player);
+        if(!player_input_copy(&captured->players[player], input_players[player]))
+        {
+            control_input_checkpoint_free(&captured);
+            return 0;
+        }
+        captured->registered_players[player] = input_players[player];
+        captured->registered_controls[player] = controls[player];
+        captured->controls[player] = *controls[player];
+    }
+    captured->lifecycle = input_checkpoint_lifecycle;
+    captured->context_id = input_tick_timeline.context_id;
+    captured->player_count = count;
+    captured->relative_mouse_supported = input_relative_mouse_supported;
+    captured->safe_devices = input_safe_devices;
+    captured->last_devices = input_last_devices;
+    captured->keyboard_owner = input_keyboard_player;
+    captured->mouse_owner = input_mouse_player;
+    memcpy(captured->native_sources, input_native_sources, sizeof(input_native_sources));
+    memcpy(captured->preview_sources, input_preview_sources, sizeof(input_preview_sources));
+    memcpy(captured->safe_blocks, input_safe_blocks, sizeof(input_safe_blocks));
+    memcpy(captured->preview_blocks, input_preview_blocks, sizeof(input_preview_blocks));
+    memcpy(captured->previous_processing, input_previous_processing, sizeof(input_previous_processing));
+    memcpy(captured->consumed_keys, input_consumed_keys, sizeof(input_consumed_keys));
+    memcpy(captured->consumed_controllers, input_consumed_controllers, sizeof(input_consumed_controllers));
+    memcpy(captured->shortcut_keys, input_shortcut_keys, sizeof(input_shortcut_keys));
+    memcpy(captured->safe_shortcuts, input_safe_shortcuts, sizeof(input_safe_shortcuts));
+    memcpy(captured->default_settings, default_control.settings, sizeof(default_control.settings));
+    control_input_checkpoint_free(checkpoint);
+    *checkpoint = captured;
+    return 1;
+}
+
+int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoint,
+    s_playercontrols **controls, int count)
+{
+    s_player_input *grown[MAX_PLAYERS] = {0};
+    int player, saved;
+    if(!checkpoint || !input_checkpoint_boundary(controls, count) ||
+       checkpoint->player_count != count ||
+       checkpoint->lifecycle != input_checkpoint_lifecycle ||
+       checkpoint->context_id != input_tick_timeline.context_id ||
+       checkpoint->relative_mouse_supported != input_relative_mouse_supported) return 0;
+    for(player = 0; player < count; ++player)
+    {
+        if(checkpoint->registered_players[player] != input_players[player] ||
+           checkpoint->registered_controls[player] != controls[player]) return 0;
+        /* Checkpoint storage is independent. Reject a malformed live owner
+         * that borrowed any saved queue before a later commit could free it. */
+        for(saved = 0; saved < count; ++saved)
+            if(input_players[player]->events &&
+               input_players[player]->events == checkpoint->players[saved].events)
+                return 0;
+    }
+    /* Most completed ticks have no queued routes and need no allocation.
+     * Prepare every required growth separately before changing any player,
+     * so failure for a later player cannot leave an earlier one rewound. */
+    for(player = 0; player < count; ++player)
+        if(input_players[player]->event_capacity < checkpoint->players[player].event_count)
+        {
+            grown[player] = (calloc)(1, sizeof(*grown[player]));
+            if(!grown[player]) goto failed;
+            player_input_init(grown[player], player);
+            if(!player_input_copy(grown[player], &checkpoint->players[player])) goto failed;
+        }
+
+    /* All fallible work is complete. Publish into the existing registered
+     * player addresses without callbacks, allocation, or registration changes.
+     * Capture canonicalized each saved queue into one chronological span. */
+    for(player = 0; player < count; ++player)
+    {
+        s_player_input *input = input_players[player];
+        s_player_input_event *events = input->events;
+        size_t capacity = input->event_capacity;
+        if(grown[player])
+        {
+            *input = *grown[player];
+            (free)(grown[player]);
+            grown[player] = NULL;
+            (free)(events);
+        }
+        else
+        {
+            *input = checkpoint->players[player];
+            input->events = events;
+            input->event_capacity = capacity;
+            if(input->event_count)
+                memcpy(events, checkpoint->players[player].events,
+                    input->event_count * sizeof(*events));
+        }
+        *controls[player] = checkpoint->controls[player];
+    }
+    input_safe_devices = checkpoint->safe_devices;
+    input_last_devices = checkpoint->last_devices;
+    input_keyboard_player = checkpoint->keyboard_owner;
+    input_mouse_player = checkpoint->mouse_owner;
+    memcpy(input_native_sources, checkpoint->native_sources, sizeof(input_native_sources));
+    memcpy(input_preview_sources, checkpoint->preview_sources, sizeof(input_preview_sources));
+    memcpy(input_safe_blocks, checkpoint->safe_blocks, sizeof(input_safe_blocks));
+    memcpy(input_preview_blocks, checkpoint->preview_blocks, sizeof(input_preview_blocks));
+    memcpy(input_previous_processing, checkpoint->previous_processing, sizeof(input_previous_processing));
+    memcpy(input_consumed_keys, checkpoint->consumed_keys, sizeof(input_consumed_keys));
+    memcpy(input_consumed_controllers, checkpoint->consumed_controllers, sizeof(input_consumed_controllers));
+    memcpy(input_shortcut_keys, checkpoint->shortcut_keys, sizeof(input_shortcut_keys));
+    memcpy(input_safe_shortcuts, checkpoint->safe_shortcuts, sizeof(input_safe_shortcuts));
+    memcpy(default_control.settings, checkpoint->default_settings, sizeof(default_control.settings));
+    input_context_fresh = 0;
+    return 1;
+failed:
+    for(player = 0; player < count; ++player)
+        if(grown[player])
+        {
+            player_input_free(grown[player]);
+            (free)(grown[player]);
+        }
+    return 0;
+}
+
 /* Logical modes may have changed while replay deliberately skipped SDL.
  * Recovery from a failed live return must retry the same reconciliation. */
 static int input_source_sync_host_modes(void)
@@ -3069,7 +3308,7 @@ static void input_source_reset_application(s_playercontrols **controls, int coun
         controls[player]->keyflags = controls[player]->newkeyflags = 0;
         controls[player]->releasedkeyflags = controls[player]->cancelledkeyflags = 0;
         controls[player]->kb_break = 0;
-        input_bindings[player] = controls[player];
+        input_checkpoint_bind_controls(player, controls[player]);
         input_previous_processing[player] = input->processing;
         for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
             if(baseline->keyboard[code])
