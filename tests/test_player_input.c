@@ -475,6 +475,322 @@ static void native_source_cancellation(void)
     player_input_free(&input);
 }
 
+/* Damon V. Caskey - 2026-11-30
+ * Segmented delivery lets the backend follow physical observation boundaries
+ * without repeating transient resets or HOLD callbacks. Results describe the
+ * final native gate, independently of ordinary creator-event admission. */
+enum { SEGMENT_RECORD, SEGMENT_APPEND, SEGMENT_RESET_NORMAL,
+    SEGMENT_CONSUME_EARLY, SEGMENT_CONSUME_NORMAL,
+    SEGMENT_FREE_NORMAL, SEGMENT_REINIT_NORMAL,
+    SEGMENT_FREE_EARLY, SEGMENT_REINIT_EARLY };
+
+typedef struct segmented_fixture
+{
+    int mode;
+    unsigned early_count, normal_count, observed_count;
+    int check_nested;
+    s_player_input_event observed[32];
+    s_player_input_dispatch_result results[32];
+} segmented_fixture;
+
+static void segmented_early(s_player_input *input, s_player_input_event *event,
+    void *context)
+{
+    segmented_fixture *test = context;
+    ++test->early_count;
+    CHECK(player_input_event_is_current(input, event));
+    if(test->mode == SEGMENT_APPEND)
+    {
+        s_player_input_event deferred = make_event(INPUT_EVENT_KEY_PRESS, KEY_TEST + 1, 130);
+        test->mode = SEGMENT_RECORD;
+        CHECK(player_input_enqueue(input, &deferred));
+        /* The observer's original queue identity must survive creator work. */
+        event->queued_sequence = UINT64_MAX;
+    }
+    else if(test->mode == SEGMENT_CONSUME_EARLY)
+    {
+        test->mode = SEGMENT_RECORD;
+        event->handled = 1;
+    }
+    else if(test->mode == SEGMENT_FREE_EARLY || test->mode == SEGMENT_REINIT_EARLY)
+    {
+        int reinitialize = test->mode == SEGMENT_REINIT_EARLY;
+        test->mode = SEGMENT_RECORD;
+        player_input_free(input);
+        if(reinitialize) player_input_init(input, 3);
+    }
+}
+
+static void segmented_normal(s_player_input *input, s_player_input_event *event,
+    void *context)
+{
+    segmented_fixture *test = context;
+    ++test->normal_count;
+    CHECK(player_input_event_is_current(input, event));
+    if(test->mode == SEGMENT_RESET_NORMAL)
+    {
+        test->mode = SEGMENT_RECORD;
+        player_input_reset_device(input, event->device, event->device_index);
+    }
+    else if(test->mode == SEGMENT_CONSUME_NORMAL)
+    {
+        test->mode = SEGMENT_RECORD;
+        event->handled = 1;
+    }
+    else if(test->mode == SEGMENT_FREE_NORMAL || test->mode == SEGMENT_REINIT_NORMAL)
+    {
+        int reinitialize = test->mode == SEGMENT_REINIT_NORMAL;
+        test->mode = SEGMENT_RECORD;
+        player_input_free(input);
+        if(reinitialize) player_input_init(input, 3);
+    }
+}
+
+static void segmented_observer(s_player_input *input,
+    const s_player_input_event *event,
+    const s_player_input_dispatch_result *result, void *context)
+{
+    segmented_fixture *test = context;
+    CHECK(player_input_event_is_current(input, event)
+        || (result->cancelled && !input->dispatching && !input->current_event));
+    CHECK(test->observed_count < sizeof(test->observed) / sizeof(*test->observed));
+    test->observed[test->observed_count] = *event;
+    test->results[test->observed_count++] = *result;
+    if(test->check_nested)
+    {
+        test->check_nested = 0;
+        CHECK(!player_input_dispatch_begin(input, UINT64_MAX, 900, 900));
+        CHECK(!player_input_dispatch_step(input, UINT64_MAX,
+            segmented_early, segmented_normal, segmented_observer, context));
+        player_input_dispatch_end(input, segmented_early, segmented_normal,
+            segmented_observer, context);
+        CHECK(input->dispatching && player_input_event_is_current(input, event));
+    }
+}
+
+static size_t segmented_step(s_player_input *input, uint64_t boundary,
+    segmented_fixture *test)
+{
+    return player_input_dispatch_step(input, boundary, segmented_early,
+        segmented_normal, segmented_observer, test);
+}
+
+static void segmented_end(s_player_input *input, segmented_fixture *test)
+{
+    player_input_dispatch_end(input, segmented_early, segmented_normal,
+        segmented_observer, test);
+    CHECK(!input->dispatching && !input->current_event && !input->dispatch_boundary);
+}
+
+static void segmented_transients(void)
+{
+    s_player_input input;
+    segmented_fixture test = {0};
+    s_player_input_event event;
+    player_input_init(&input, 0);
+    CHECK(player_input_set_processing(&input, INPUT_PROCESS_ALL));
+    enqueue(&input, INPUT_EVENT_KEY_PRESS, KEY_TEST, 100);
+    event = make_event(INPUT_EVENT_MOUSE_MOVE, 0, 101);
+    event.dx = 3; event.dy = 4;
+    CHECK(player_input_enqueue(&input, &event));
+    event = make_event(INPUT_EVENT_MOUSE_WHEEL, 0, 102);
+    event.dx = 2; event.dy = -1;
+    CHECK(player_input_enqueue(&input, &event));
+    enqueue(&input, INPUT_EVENT_KEY_RELEASE, KEY_TEST, 103);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 7, 110));
+    CHECK(!player_input_dispatch_begin(&input, input.next_queued_sequence, 8, 120));
+    test.check_nested = 1;
+    CHECK(segmented_step(&input, 2, &test) == 1);
+    CHECK(input.keys[KEY_TEST].pressed && input.keys[KEY_TEST].raw_pressed);
+    CHECK(test.results[0].native_admitted && test.results[0].route_admitted);
+    CHECK(test.results[0].queued_sequence == 1);
+    CHECK(segmented_step(&input, 3, &test) == 1);
+    CHECK(input.mouse_dx == 3 && input.mouse_dy == 4 && input.keys[KEY_TEST].pressed);
+    CHECK(segmented_step(&input, 4, &test) == 1);
+    CHECK(input.mouse_dx == 3 && input.wheel_x == 2 && input.wheel_y == -1);
+    CHECK(!segmented_step(&input, 4, &test));
+    CHECK(test.observed_count == 3);
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 1);
+    CHECK(input.keys[KEY_TEST].pressed && input.keys[KEY_TEST].released && !input.keys[KEY_TEST].down);
+    CHECK(test.results[3].native_admitted && test.results[3].route_admitted);
+    segmented_end(&input, &test);
+    CHECK(test.observed_count == 4 && test.normal_count == 4);
+    segmented_end(&input, &test);
+    CHECK(test.observed_count == 4);
+    CHECK(player_input_dispatch_begin(&input, UINT64_MAX, 8, 120));
+    CHECK(!input.keys[KEY_TEST].pressed && !input.keys[KEY_TEST].released);
+    CHECK(!input.mouse_dx && !input.wheel_x && !input.wheel_y);
+    segmented_end(&input, &test);
+    player_input_free(&input);
+}
+
+static void segmented_cutoff_and_holds(void)
+{
+    s_player_input input;
+    segmented_fixture test = {0};
+    uint64_t captured;
+    player_input_init(&input, 0);
+    CHECK(player_input_set_processing(&input, INPUT_PROCESS_ALL));
+    enqueue(&input, INPUT_EVENT_KEY_PRESS, KEY_TEST, 100);
+    enqueue(&input, INPUT_EVENT_MOUSE_MOVE, 0, 101);
+    captured = input.next_queued_sequence;
+    CHECK(player_input_dispatch_begin(&input, UINT64_MAX, 1, 110));
+    CHECK(input.dispatch_boundary == captured);
+    test.mode = SEGMENT_APPEND;
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 2);
+    CHECK(test.observed_count == 2 && test.results[0].queued_sequence == 1);
+    CHECK(test.observed[0].queued_sequence == UINT64_MAX);
+    CHECK(!segmented_step(&input, UINT64_MAX, &test));
+    CHECK(input.event_count == 1 && !input.keys[KEY_TEST + 1].raw);
+    segmented_end(&input, &test);
+    CHECK(test.observed_count == 2);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 2, 140));
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 1);
+    CHECK(test.results[2].queued_sequence == captured);
+    CHECK(test.observed_count == 3);
+    segmented_end(&input, &test);
+    CHECK(test.observed_count == 4 && test.observed[3].type == INPUT_EVENT_KEY_HOLD);
+    CHECK(!test.results[3].queued_sequence && test.results[3].native_admitted);
+    segmented_end(&input, &test);
+    CHECK(test.observed_count == 4);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 3, 150));
+    CHECK(!segmented_step(&input, UINT64_MAX, &test));
+    CHECK(!segmented_step(&input, UINT64_MAX, &test));
+    segmented_end(&input, &test);
+    CHECK(test.observed_count == 6); /* Exactly one HOLD per held key. */
+    player_input_free(&input);
+}
+
+static void segmented_normal_reset(void)
+{
+    s_player_input input;
+    segmented_fixture test = {0};
+    s_player_input_event event;
+    player_input_init(&input, 0);
+    CHECK(player_input_set_processing(&input, INPUT_PROCESS_ALL));
+    enqueue(&input, INPUT_EVENT_KEY_PRESS, KEY_TEST, 100);
+    enqueue(&input, INPUT_EVENT_KEY_RELEASE, KEY_TEST, 101);
+    enqueue(&input, INPUT_EVENT_MOUSE_MOVE, 0, 102);
+    enqueue(&input, INPUT_EVENT_CONTROLLER_PRESS, 63, 103);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 1, 110));
+    test.mode = SEGMENT_RESET_NORMAL;
+    CHECK(segmented_step(&input, 2, &test) == 1);
+    CHECK(test.results[0].route_admitted && !test.results[0].native_admitted);
+    CHECK(test.results[0].cancelled && test.observed[0].handled);
+    CHECK(test.results[0].cancellation_after > test.results[0].cancellation_before);
+    CHECK(test.results[0].native_cancel_sources & INPUT_NATIVE_SOURCE_KEYBOARD);
+    CHECK(!input.keys[KEY_TEST].raw && !input.keys[KEY_TEST].down);
+    CHECK(!segmented_step(&input, 3, &test)); /* Expected release was cancelled. */
+    CHECK(segmented_step(&input, 4, &test) == 1);
+    CHECK(segmented_step(&input, 5, &test) == 1);
+    CHECK(test.results[2].native_admitted && !test.results[2].cancelled);
+    segmented_end(&input, &test);
+    CHECK(test.observed_count == 3);
+    player_input_reset(&input);
+    memset(&test, 0, sizeof(test));
+    event = make_event(INPUT_EVENT_RESET, 0, 120);
+    event.device = INPUT_DEVICE_NONE;
+    event.device_index = -1;
+    CHECK(player_input_enqueue(&input, &event));
+    enqueue(&input, INPUT_EVENT_KEY_PRESS, KEY_TEST, 121);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 2, 130));
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 2);
+    CHECK(test.results[0].cancelled && !test.results[0].route_admitted && !test.results[0].native_admitted);
+    CHECK(test.results[0].native_cancel_sources == INPUT_NATIVE_SOURCE_ALL);
+    CHECK(test.results[0].cancellation_after > test.results[0].cancellation_before);
+    CHECK(test.results[1].native_admitted && !test.results[1].cancelled);
+    CHECK(test.results[1].cancellation_before == test.results[0].cancellation_after);
+    segmented_end(&input, &test);
+    CHECK(test.observed_count == 2); /* RESET control record preserves fresh input. */
+    player_input_free(&input);
+}
+
+static void segmented_native_gates(void)
+{
+    s_player_input input;
+    segmented_fixture test = {0};
+    player_input_init(&input, 0);
+    enqueue(&input, INPUT_EVENT_KEY_PRESS, KEY_TEST, 100);
+    enqueue(&input, INPUT_EVENT_KEY_RELEASE, KEY_TEST, 101);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 1, 110));
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 2);
+    CHECK(!test.normal_count && !test.results[0].route_admitted && !test.results[1].route_admitted);
+    CHECK(test.results[0].native_admitted && test.results[1].native_admitted);
+    segmented_end(&input, &test);
+
+    CHECK(player_input_set_processing(&input, INPUT_PROCESS_KEYBOARD_EVENTS | INPUT_PROCESS_CONTROLLER));
+    enqueue(&input, INPUT_EVENT_KEY_PRESS, KEY_TEST, 120);
+    enqueue(&input, INPUT_EVENT_CONTROLLER_PRESS, 63, 121);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 2, 130));
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 2);
+    CHECK(test.results[2].route_admitted && test.results[3].route_admitted);
+    CHECK(!test.results[2].native_admitted && !test.results[3].native_admitted);
+    segmented_end(&input, &test);
+
+    /* Enabling native processing while physically held requires a release.
+     * The observer sees cleared latches, but its release result stays denied. */
+    CHECK(player_input_set_processing(&input, INPUT_PROCESS_ALL));
+    enqueue(&input, INPUT_EVENT_KEY_RELEASE, KEY_TEST, 140);
+    enqueue(&input, INPUT_EVENT_CONTROLLER_RELEASE, 63, 141);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 3, 150));
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 2);
+    CHECK(!test.results[4].native_admitted && !test.results[5].native_admitted);
+    CHECK(player_input_keyboard_allowed(&input, KEY_TEST));
+    CHECK(player_input_controller_allowed(&input, 0) & (UINT64_C(1) << 63));
+    segmented_end(&input, &test);
+
+    enqueue(&input, INPUT_EVENT_KEY_PRESS, KEY_TEST, 160);
+    enqueue(&input, INPUT_EVENT_KEY_RELEASE, KEY_TEST, 161);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 4, 170));
+    test.mode = SEGMENT_CONSUME_EARLY;
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 2);
+    CHECK(test.observed[6].handled && !test.results[6].route_admitted && !test.results[6].native_admitted);
+    CHECK(!test.results[7].native_admitted && player_input_keyboard_allowed(&input, KEY_TEST));
+    segmented_end(&input, &test);
+
+    enqueue(&input, INPUT_EVENT_CONTROLLER_PRESS, 63, 180);
+    enqueue(&input, INPUT_EVENT_CONTROLLER_RELEASE, 63, 181);
+    CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 5, 190));
+    CHECK(segmented_step(&input, input.next_queued_sequence - 1, &test) == 1);
+    CHECK(test.results[8].native_admitted);
+    test.mode = SEGMENT_CONSUME_NORMAL;
+    CHECK(segmented_step(&input, UINT64_MAX, &test) == 1);
+    CHECK(test.results[9].route_admitted && !test.results[9].native_admitted && test.observed[9].handled);
+    CHECK(player_input_controller_allowed(&input, 0) & (UINT64_C(1) << 63));
+    segmented_end(&input, &test);
+    player_input_free(&input);
+}
+
+static void segmented_lifecycle(void)
+{
+    int variant;
+    for(variant = 0; variant < 4; ++variant)
+    {
+        int reinitialize = variant & 1, early = variant >= 2;
+        s_player_input input;
+        segmented_fixture test = {0};
+        player_input_init(&input, 0);
+        CHECK(player_input_set_processing(&input, INPUT_PROCESS_ALL));
+        enqueue(&input, INPUT_EVENT_KEY_PRESS, KEY_TEST, 100);
+        enqueue(&input, INPUT_EVENT_KEY_RELEASE, KEY_TEST, 101);
+        CHECK(player_input_dispatch_begin(&input, input.next_queued_sequence, 1, 110));
+        test.mode = early
+            ? (reinitialize ? SEGMENT_REINIT_EARLY : SEGMENT_FREE_EARLY)
+            : (reinitialize ? SEGMENT_REINIT_NORMAL : SEGMENT_FREE_NORMAL);
+        CHECK(segmented_step(&input, UINT64_MAX, &test) == 1);
+        CHECK(test.observed_count == 1 && test.results[0].queued_sequence == 1);
+        CHECK(test.results[0].route_admitted == !early && test.results[0].cancelled);
+        CHECK(test.observed[0].handled && !test.results[0].native_admitted);
+        CHECK(input.initialized == reinitialize && !input.dispatching && !input.current_event);
+        CHECK(!input.event_count && !input.reset_game && !input.keys[KEY_TEST].raw);
+        CHECK(input.next_queued_sequence == (uint64_t)reinitialize);
+        CHECK(!segmented_step(&input, UINT64_MAX, &test));
+        segmented_end(&input, &test);
+        CHECK(test.observed_count == 1);
+        player_input_free(&input);
+    }
+}
+
 int main(void)
 {
     keyboard_edges();
@@ -487,6 +803,11 @@ int main(void)
     wrapped_growth();
     unobserved_release_duration();
     native_source_cancellation();
+    segmented_transients();
+    segmented_cutoff_and_holds();
+    segmented_normal_reset();
+    segmented_native_gates();
+    segmented_lifecycle();
     printf("player input core: %u checks passed\n", checks);
     return 0;
 }

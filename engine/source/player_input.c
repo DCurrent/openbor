@@ -728,15 +728,21 @@ static void consume_button(s_player_input *input,
 }
 
 static void dispatch_event(s_player_input *input, s_player_input_event *event,
-    player_input_callback early, player_input_callback normal, void *context)
+    player_input_callback early, player_input_callback normal,
+    player_input_observer observer, void *context)
 {
     s_player_input_button *button = event_button(input, event);
+    s_player_input_dispatch_result result = {0};
+    e_input_device device = event->device;
     uint64_t generation;
     int was_down = button ? button->down : 0;
     int was_blocked = button ? button->blocked : 0;
+    int was_native_blocked = button ? button->blocked || button->game_blocked : 0;
     int observed_press = button ? button->raw : 0;
-    int admitted;
+    int admitted, active;
 
+    result.queued_sequence = event->queued_sequence;
+    result.cancellation_before = input->cancellation_serial;
     event->time = input->dispatch_time;
     event->sequence = input->next_sequence++;
     if(!event->ticks) event->ticks = input->dispatch_ticks;
@@ -745,8 +751,14 @@ static void dispatch_event(s_player_input *input, s_player_input_event *event,
         /* Reset is a cancellation control record. The early hook can react
          * to focus loss; disabled ordinary routes still receive nothing. */
         reset_device_state(input, event->device, event->device_index);
+        result.cancelled = 1;
         input->current_event = event;
         if(early) early(input, event, context);
+        if(!input->initialized || !input->dispatching || input->current_event != event)
+            event->handled = 1;
+        result.cancellation_after = input->cancellation_serial;
+        result.native_cancel_sources = input->native_cancel_sources;
+        if(observer) observer(input, event, &result, context);
         input->current_event = NULL;
         return;
     }
@@ -784,14 +796,17 @@ static void dispatch_event(s_player_input *input, s_player_input_event *event,
         input->raw_mouse_inside = event->inside;
     }
 
-    generation = input->device_generation[event->device];
+    generation = input->device_generation[device];
     input->current_event = event;
     if(early) early(input, event, context);
     /* An owner change/reset inside the hook cancels the in-flight event as
      * well as the pending events for that device. */
-    if(generation != input->device_generation[event->device])
+    if(!input->initialized || !input->dispatching || input->current_event != event
+        || generation != input->device_generation[device])
+    {
         event->handled = 1;
-    if(event->handled) consume_button(input, button, event);
+        result.cancelled = 1;
+    }
     admitted = !event->handled && route_enabled(input, event);
     if(button && (was_blocked || button->blocked)) admitted = 0;
     if(button && (is_hold(event->type)
@@ -801,6 +816,7 @@ static void dispatch_event(s_player_input *input, s_player_input_event *event,
 
     if(admitted)
     {
+        result.route_admitted = 1;
         if(button && is_press(event->type))
             button->down = button->pressed = 1;
         else if(button && is_release(event->type))
@@ -825,25 +841,54 @@ static void dispatch_event(s_player_input *input, s_player_input_event *event,
             }
         }
         if(normal) normal(input, event, context);
-        if(event->handled) consume_button(input, button, event);
+        /* Normal hooks can also transfer/reset a device. Its current record
+         * must not reintroduce native input after that cancellation. */
+        if(!input->initialized || !input->dispatching || input->current_event != event
+            || generation != input->device_generation[device])
+        {
+            event->handled = 1;
+            result.cancelled = 1;
+        }
     }
-    if(button && is_release(event->type))
+    /* Teardown may clear or reinitialize the same containing player object.
+     * Its old delivery is cancelled; do not change the replacement's buttons
+     * or report a native action from the invalidated dispatch session. */
+    active = input->initialized && input->dispatching && input->current_event == event;
+    if(event->handled && active) consume_button(input, button, event);
+
+    /* Native keyboard/controller gates do not depend on ordinary event-route
+     * admission or its down state. Capture release eligibility before clearing
+     * blocked latches, then let the observer inspect final delivered state. */
+    if(active && button && !event->handled && !result.cancelled && !was_native_blocked)
+    {
+        if(device == INPUT_DEVICE_KEYBOARD)
+            result.native_admitted = player_input_keyboard_allowed(input, event->code);
+        else if(device == INPUT_DEVICE_CONTROLLER)
+            result.native_admitted =
+                (player_input_controller_allowed(input, event->device_index)
+                    & (UINT64_C(1) << event->code)) != 0;
+    }
+    if(active && button && is_release(event->type))
     {
         button->down = 0;
         button->blocked = button->game_blocked = 0;
     }
+    result.cancellation_after = input->cancellation_serial;
+    result.native_cancel_sources = input->native_cancel_sources;
+    if(observer) observer(input, event, &result, context);
     input->current_event = NULL;
 }
 
 static void dispatch_holds(s_player_input *input, s_player_input_button *buttons,
     int first, int count, e_input_event_type type, e_input_device device,
     int slot, player_input_callback early, player_input_callback normal,
-    void *context)
+    player_input_observer observer, void *context)
 {
     int i;
     for(i = first; i < count; ++i)
     {
         s_player_input_event event;
+        if(!input->initialized || !input->dispatching) return;
         if(!buttons[i].raw || buttons[i].raw_pressed) continue;
         memset(&event, 0, sizeof(event));
         event.type = type;
@@ -856,7 +901,7 @@ static void dispatch_holds(s_player_input *input, s_player_input_button *buttons
         event.x = input->raw_mouse_x;
         event.y = input->raw_mouse_y;
         event.inside = input->raw_mouse_inside;
-        dispatch_event(input, &event, early, normal, context);
+        dispatch_event(input, &event, early, normal, observer, context);
     }
 }
 
@@ -867,46 +912,78 @@ static void dispatch_holds(s_player_input *input, s_player_input_button *buttons
  * the first hook. New input from a nested loading poll must wait for the next
  * batch, including when its recipient is a player not yet visited this time.
  */
-void player_input_dispatch_until(s_player_input *input, uint64_t boundary,
-    uint64_t time, uint64_t ticks, player_input_callback early,
-    player_input_callback normal, void *context)
+int player_input_dispatch_begin(s_player_input *input, uint64_t boundary,
+    uint64_t time, uint64_t ticks)
 {
     int slot;
-    if(!input || !input->initialized || input->dispatching) return;
+    if(!input || !input->initialized || input->dispatching) return 0;
     input->dispatching = 1;
     input->dispatch_time = time;
     input->dispatch_ticks = ticks;
+    input->dispatch_boundary = boundary < input->next_queued_sequence
+        ? boundary : input->next_queued_sequence;
     clear_edges(input->keys, PLAYER_INPUT_KEY_COUNT);
     clear_edges(input->mouse_buttons, PLAYER_INPUT_MOUSE_BUTTON_COUNT);
     for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
         clear_edges(input->controllers[slot], PLAYER_INPUT_CONTROLLER_BUTTON_COUNT);
     input->mouse_dx = input->mouse_dy = input->wheel_x = input->wheel_y = 0;
+    return 1;
+}
+
+size_t player_input_dispatch_step(s_player_input *input, uint64_t boundary,
+    player_input_callback early, player_input_callback normal,
+    player_input_observer observer, void *context)
+{
+    size_t delivered = 0;
+    if(!input || !input->initialized || !input->dispatching || input->current_event)
+        return 0;
+    if(boundary > input->dispatch_boundary) boundary = input->dispatch_boundary;
 
     /* A callback may reset/filter the remaining queue or append new input.
      * Its new events belong to the next delivery boundary. */
-    while(input->event_count
+    while(input->initialized && input->dispatching && input->event_count
         && input->events[input->event_head].queued_sequence < boundary)
     {
         s_player_input_event event = input->events[input->event_head];
         input->event_head = (input->event_head + 1) % input->event_capacity;
         --input->event_count;
-        dispatch_event(input, &event, early, normal, context);
+        dispatch_event(input, &event, early, normal, observer, context);
+        ++delivered;
     }
     if(!input->event_count) input->event_head = 0;
-    if(early || normal)
+    return delivered;
+}
+
+void player_input_dispatch_end(s_player_input *input, player_input_callback early,
+    player_input_callback normal, player_input_observer observer, void *context)
+{
+    int slot;
+    if(!input || !input->initialized || !input->dispatching || input->current_event)
+        return;
+    if(early || normal || observer)
     {
         dispatch_holds(input, input->keys, 0, PLAYER_INPUT_KEY_COUNT,
-            INPUT_EVENT_KEY_HOLD, INPUT_DEVICE_KEYBOARD, 0, early, normal, context);
+            INPUT_EVENT_KEY_HOLD, INPUT_DEVICE_KEYBOARD, 0, early, normal, observer, context);
         dispatch_holds(input, input->mouse_buttons, 1,
             PLAYER_INPUT_MOUSE_BUTTON_COUNT, INPUT_EVENT_MOUSE_BUTTON_HOLD,
-            INPUT_DEVICE_MOUSE, 0, early, normal, context);
+            INPUT_DEVICE_MOUSE, 0, early, normal, observer, context);
         for(slot = 0; slot < PLAYER_INPUT_CONTROLLER_COUNT; ++slot)
             dispatch_holds(input, input->controllers[slot], 0,
                 PLAYER_INPUT_CONTROLLER_BUTTON_COUNT, INPUT_EVENT_CONTROLLER_HOLD,
-                INPUT_DEVICE_CONTROLLER, slot, early, normal, context);
+                INPUT_DEVICE_CONTROLLER, slot, early, normal, observer, context);
     }
     input->current_event = NULL;
     input->dispatching = 0;
+    input->dispatch_boundary = 0;
+}
+
+void player_input_dispatch_until(s_player_input *input, uint64_t boundary,
+    uint64_t time, uint64_t ticks, player_input_callback early,
+    player_input_callback normal, void *context)
+{
+    if(!player_input_dispatch_begin(input, boundary, time, ticks)) return;
+    player_input_dispatch_step(input, boundary, early, normal, NULL, context);
+    player_input_dispatch_end(input, early, normal, NULL, context);
 }
 
 void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,

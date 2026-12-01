@@ -17,6 +17,8 @@
 s_player player[MAX_PLAYERS];
 s_modelcache *model_cache;
 int noshare, credits, keyscriptrate, BGHEIGHT;
+entity *self, *textbox, *smartbomber;
+uint64_t _time;
 /* Constant lookup also owns dynamic animation aliases; this fixture queries
  * action constants and leaves those unrelated animation tables unallocated. */
 animation_id_t *animspecials, *animattacks, *animfollows, *animpains;
@@ -28,6 +30,16 @@ static s_player before[MAX_PLAYERS];
 static unsigned callbacks[MAX_PLAYERS];
 static unsigned checks;
 #define CHECK(value) do { assert(value); ++checks; } while(0)
+
+typedef enum e_input_script_fixture_action
+{
+    INPUT_SCRIPT_FIXTURE_NONE,
+    INPUT_SCRIPT_FIXTURE_CONSUME_PLAYKEYS,
+    INPUT_SCRIPT_FIXTURE_CONSUME_RELEASEKEYS
+} e_input_script_fixture_action;
+
+static e_input_script_fixture_action input_script_fixture_action;
+static void change_player_mask(int index, const char *property, key_mask_t mask);
 
 static const char *attack_names[] = {
     "attack", "attack2", "attack3", "attack4", "attack5", "attack6"
@@ -87,10 +99,63 @@ void execute_input_script_all(int index)
 {
     assert(index >= 0 && index < MAX_PLAYERS);
     ++callbacks[index];
+    if(input_script_fixture_action == INPUT_SCRIPT_FIXTURE_CONSUME_PLAYKEYS)
+        change_player_mask(index, "playkeys", 0);
+    else if(input_script_fixture_action == INPUT_SCRIPT_FIXTURE_CONSUME_RELEASEKEYS)
+        change_player_mask(index, "releasekeys", 0);
 }
 
 /* Generated from the production definition by the runner. */
 #include "controls_input_dispatch.inc"
+
+/* Use the real property mapping and setter so explicit creator writes cannot
+ * pass merely because the fixture directly updates the public player mask. */
+static void change_player_mask(int index, const char *property, key_mask_t mask)
+{
+    ScriptVariant player_index = {.vt = VT_INTEGER, .lVal = index};
+    ScriptVariant property_name = {0};
+    ScriptVariant value = {.vt = VT_INTEGER, .lVal = (LONG)mask};
+    ScriptVariant result = {0}, *output = &result;
+    ScriptVariant *arguments[] = {&player_index, &property_name, &value};
+    CHECK(ScriptVariant_ParseStringConstant(&property_name, property) == S_OK);
+    CHECK(openbor_changeplayerproperty(arguments, &output, 3) == S_OK);
+    ScriptVariant_Clear(&property_name);
+    ScriptVariant_Clear(&result);
+}
+
+static void change_player_entity(int index, entity *replacement)
+{
+    ScriptVariant player_index = {.vt = VT_INTEGER, .lVal = index};
+    ScriptVariant property_name = {0};
+    ScriptVariant value = {.vt = VT_PTR, .ptrVal = replacement};
+    ScriptVariant result = {0}, *output = &result;
+    ScriptVariant *arguments[] = {&player_index, &property_name, &value};
+    CHECK(ScriptVariant_ParseStringConstant(&property_name, "entity") == S_OK);
+    CHECK(openbor_changeplayerproperty(arguments, &output, 3) == S_OK);
+    ScriptVariant_Clear(&property_name);
+    ScriptVariant_Clear(&result);
+}
+
+static void native_fixture_reset(void)
+{
+    memset(player, 0, sizeof(player));
+    memset(callbacks, 0, sizeof(callbacks));
+    keyscriptrate = 0;
+    input_script_fixture_action = INPUT_SCRIPT_FIXTURE_NONE;
+}
+
+/* Preserve production refresh ordering while excluding host collection and
+ * command matching, whose own suites exercise those independent boundaries. */
+static void native_fixture_refresh(int index, const s_playercontrols *controls,
+    int playrecmode, int retain)
+{
+    s_player *target = &player[index];
+    player_native_input_sync_entity(target);
+    player_input_cancel_native(target, controls->cancelledkeyflags, playrecmode);
+    player_input_refresh_native(target, controls, playrecmode, retain);
+    execute_input_scripts(index);
+    player_input_commit_native(target);
+}
 
 static void dispatch_contract(void)
 {
@@ -369,6 +434,441 @@ static void extra_action_contract(void)
     }
 }
 
+/* Damon V. Caskey - 2026-11-30
+ * Each captured tap exposes fresh script edges once, while a native opportunity
+ * may occur only after several refreshes with no logic or thinker work. */
+static void native_fast_tap_contract(void)
+{
+    s_playercontrols controls = {0};
+    s_player *target = &player[0];
+    int skipped;
+    native_fixture_reset();
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->keys == 0 && target->newkeys == FLAG_ATTACK);
+    CHECK(target->releasekeys == FLAG_ATTACK && target->playkeys == FLAG_ATTACK);
+    CHECK(target->native_input_pending.press == FLAG_ATTACK);
+    CHECK(target->native_input_pending.release == FLAG_ATTACK);
+    CHECK(query_keys(0, 0, "attack", NULL) == 0);
+    CHECK(query_keys(0, 1, "attack", NULL) == FLAG_ATTACK);
+    CHECK(query_keys(0, 2, "attack", NULL) == FLAG_ATTACK);
+    CHECK(callbacks[0] == 1);
+
+    controls.newkeyflags = controls.releasedkeyflags = 0;
+    for(skipped = 0; skipped < THINK_SPEED; ++skipped)
+    {
+        native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+        CHECK(target->keys == 0 && target->newkeys == 0 && target->releasekeys == 0);
+        CHECK(target->playkeys == FLAG_ATTACK && target->native_input_pending.press == FLAG_ATTACK);
+        CHECK(target->native_input_pending.release == FLAG_ATTACK);
+        CHECK(query_keys(0, 1, "attack", NULL) == 0);
+        CHECK(query_keys(0, 2, "attack", NULL) == 0);
+        CHECK(callbacks[0] == 1);
+    }
+
+    player_native_input_finish(target);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+    CHECK(target->native_input_pending.release == 0);
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->playkeys == 0 && callbacks[0] == 1);
+
+    /* Native cleanup does not rewrite this refresh's public script edges.
+     * Subsequent catch-up opportunities see no native release to consume. */
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    player_native_input_finish(target);
+    CHECK(target->releasekeys == FLAG_ATTACK && target->newkeys == FLAG_ATTACK);
+    CHECK(target->native_input_pending.release == 0 && target->playkeys == 0);
+    player_native_input_finish(target);
+    CHECK(target->native_input_pending.release == 0 && target->playkeys == 0);
+
+    /* Held, unconsumed presses are allowed to remain after the opportunity,
+     * but its subsequent release must not create another pending press. */
+    controls.keyflags = controls.newkeyflags = FLAG_JUMP;
+    controls.releasedkeyflags = 0;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    player_native_input_finish(target);
+    CHECK(target->playkeys == FLAG_JUMP && target->native_input_pending.press == 0);
+    controls.keyflags = controls.newkeyflags = 0;
+    controls.releasedkeyflags = FLAG_JUMP;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+    CHECK(target->native_input_pending.release == FLAG_JUMP);
+}
+
+static void native_script_authority_contract(void)
+{
+    s_playercontrols controls = {0};
+    s_player *target = &player[0];
+    native_fixture_reset();
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    input_script_fixture_action = INPUT_SCRIPT_FIXTURE_CONSUME_PLAYKEYS;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(callbacks[0] == 1 && target->newkeys == FLAG_ATTACK);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+    input_script_fixture_action = INPUT_SCRIPT_FIXTURE_NONE;
+    controls.newkeyflags = controls.releasedkeyflags = 0;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+
+    /* Key scripts run after the InputAll commit. Their real property setter
+     * must remove the same pending press without a later refresh restoring it. */
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->playkeys == FLAG_ATTACK);
+    change_player_mask(0, "playkeys", 0);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+    controls.newkeyflags = controls.releasedkeyflags = 0;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->playkeys == 0);
+
+    /* Public releasekeys is already zero on this later refresh. Writing the
+     * same zero is nevertheless an explicit cancellation of native retention. */
+    CHECK(target->releasekeys == 0 && target->native_input_pending.release == FLAG_ATTACK);
+    change_player_mask(0, "releasekeys", 0);
+    CHECK(target->releasekeys == 0 && target->native_input_pending.release == 0);
+    player_input_commit_native(target);
+    CHECK(target->native_input_pending.release == 0);
+    change_player_mask(0, "releasekeys", FLAG_JUMP);
+    CHECK(target->releasekeys == FLAG_JUMP && target->native_input_pending.release == FLAG_JUMP);
+    player_native_input_finish(target);
+    CHECK(target->releasekeys == FLAG_JUMP && target->native_input_pending.release == 0);
+
+    input_script_fixture_action = INPUT_SCRIPT_FIXTURE_CONSUME_RELEASEKEYS;
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->releasekeys == 0 && target->native_input_pending.release == 0);
+    CHECK(target->playkeys == FLAG_ATTACK);
+    input_script_fixture_action = INPUT_SCRIPT_FIXTURE_NONE;
+}
+
+static void native_fence_contract(void)
+{
+    s_playercontrols controls = {0};
+    s_player *target = &player[0];
+    native_fixture_reset();
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    change_player_mask(0, "disablekeys", FLAG_ATTACK);
+    CHECK(target->native_input_pending.press == 0 && target->native_input_pending.release == 0);
+    player_native_input_finish(target);
+    CHECK(target->playkeys == 0);
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->keys == 0 && target->newkeys == 0 && target->releasekeys == 0);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+    CHECK(target->native_input_pending.release == 0);
+    change_player_mask(0, "disablekeys", 0);
+
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->playkeys == FLAG_ATTACK && target->native_input_pending.release == FLAG_ATTACK);
+    target->input.reset_game = 1;
+    target->command_input_count = target->command_input_index = 1;
+    /* The completed old tap has no held bit to cancel. A reset still ends
+     * that pending opportunity, while a fresh unaffected Jump survives. */
+    CHECK(target->keys == 0 && controls.cancelledkeyflags == 0);
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_JUMP;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(!target->input.reset_game && target->command_input_count == 0);
+    CHECK(target->playkeys == FLAG_JUMP && target->native_input_pending.press == FLAG_JUMP);
+    CHECK(target->releasekeys == FLAG_JUMP && target->native_input_pending.release == FLAG_JUMP);
+
+    controls.newkeyflags = controls.releasedkeyflags = 0;
+    controls.cancelledkeyflags = FLAG_JUMP;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+    CHECK(target->releasekeys == 0 && target->native_input_pending.release == 0);
+}
+
+static void native_entity_contract(void)
+{
+    static entity first, replacement;
+    s_playercontrols controls = {0};
+    s_player *target = &player[0];
+    native_fixture_reset();
+    target->ent = &first;
+    controls.keyflags = FLAG_JUMP;
+    controls.newkeyflags = FLAG_ATTACK | FLAG_JUMP;
+    controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->native_input_entity == &first && target->playkeys == (FLAG_ATTACK | FLAG_JUMP));
+    target->ent = &replacement;
+    player_native_input_sync_entity(target);
+    CHECK(target->native_input_entity == &replacement && target->playkeys == FLAG_JUMP);
+    CHECK(target->native_input_pending.press == 0 && target->native_input_pending.release == 0);
+
+    native_fixture_reset();
+    target->ent = &first;
+    controls.keyflags = 0;
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    change_player_entity(0, &first);
+    CHECK(target->playkeys == FLAG_ATTACK && target->native_input_pending.press == FLAG_ATTACK);
+    change_player_entity(0, &replacement);
+    CHECK(target->ent == &replacement && target->native_input_entity == &replacement);
+    CHECK(target->playkeys == 0 && !target->native_input_retaining);
+    CHECK(target->native_input_pending.press == 0 && target->native_input_pending.release == 0);
+    player_input_commit_native(target);
+    CHECK(target->native_input_pending.release == 0);
+    change_player_entity(0, NULL);
+    CHECK(target->ent == NULL && target->native_input_entity == NULL);
+}
+
+static void native_context_contract(void)
+{
+    s_playercontrols controls = {0};
+    s_player *target = &player[0];
+    native_fixture_reset();
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->native_input_pending.release == FLAG_ATTACK);
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_JUMP;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 0);
+    CHECK(target->playkeys == FLAG_JUMP && target->newkeys == FLAG_JUMP);
+    CHECK(target->releasekeys == FLAG_JUMP && !target->native_input_retaining);
+    CHECK(target->native_input_pending.press == 0 && target->native_input_pending.release == 0);
+    change_player_mask(0, "releasekeys", FLAG_ATTACK);
+    player_input_commit_native(target);
+    CHECK(target->releasekeys == FLAG_ATTACK && target->native_input_pending.release == 0);
+
+    controls.newkeyflags = controls.releasedkeyflags = 0;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->keys == 0 && target->newkeys == 0 && target->releasekeys == 0);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+    CHECK(target->native_input_pending.release == 0);
+}
+
+static void native_recorder_contract(void)
+{
+    s_playercontrols controls = {0};
+    s_player *target = &player[0];
+    native_fixture_reset();
+    /* Later decoded INP10 records may contain only the retained playkeys
+     * of a tap, with no new/held/release bit left in that record. */
+    target->playkeys = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_PLAY, 1);
+    CHECK(target->keys == 0 && target->newkeys == 0 && target->releasekeys == 0);
+    CHECK(target->playkeys == FLAG_ATTACK && target->native_input_pending.press == FLAG_ATTACK);
+    CHECK(callbacks[0] == 0);
+    change_player_mask(0, "playkeys", 0);
+    native_fixture_refresh(0, &controls, A_REC_PLAY, 1);
+    CHECK(target->playkeys == 0 && target->native_input_pending.press == 0);
+
+    target->playkeys = target->newkeys = target->releasekeys = FLAG_ATTACK;
+    target->input.reset_game = 1;
+    controls.cancelledkeyflags = FLAG_ATTACK;
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_JUMP;
+    native_fixture_refresh(0, &controls, A_REC_PLAY, 1);
+    CHECK(target->keys == 0 && !target->input.reset_game);
+    CHECK(target->newkeys == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(target->releasekeys == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(target->playkeys == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(target->native_input_pending.press == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(target->native_input_pending.release == (FLAG_ATTACK | FLAG_JUMP));
+    player_native_input_finish(target);
+    CHECK(target->playkeys == 0 && target->native_input_pending.release == 0);
+}
+
+/* Reproduce the native acceptance point without invoking animation, sound,
+ * or collision services: Attack was consumed, its ordinary charge timer was
+ * started, and the scheduled native opportunity has finished. */
+static void native_fixture_begin_charge(entity *actor, uint64_t time)
+{
+    s_playercontrols controls = {0};
+    native_fixture_reset();
+    memset(actor, 0, sizeof(*actor));
+    player[0].ent = actor;
+    _time = time;
+    controls.keyflags = controls.newkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(player[0].native_input_pending.charge_eligible == 0);
+    player[0].playkeys &= ~FLAG_ATTACK;
+    player_native_input_charge_start(&player[0], actor);
+    player_native_input_finish(&player[0]);
+    CHECK(player[0].native_input_pending.charge_eligible == FLAG_ATTACK);
+    CHECK(actor->stalltime == time);
+}
+
+/* Damon V. Caskey - 2026-11-30
+ * An eligible held charge survives ordinary opportunities and waits for a
+ * release. Explicit release cancellation and the script-writable stalltime
+ * remain authoritative; finishing never clears that shared entity timer. */
+static void native_charge_hold_contract(void)
+{
+    static entity actor;
+    const uint64_t start = 10, duration = 20;
+    s_playercontrols controls = {0};
+    s_player *target = &player[0];
+    native_fixture_begin_charge(&actor, start);
+    controls.keyflags = FLAG_ATTACK;
+    _time = start + duration;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->native_input_pending.charge_eligible == FLAG_ATTACK);
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    controls.keyflags = 0;
+    controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->native_input_pending.release == FLAG_ATTACK);
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    ++_time;
+    CHECK(player_native_input_charge_ready(target, &actor, duration));
+    change_player_mask(0, "releasekeys", 0);
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    change_player_mask(0, "releasekeys", FLAG_ATTACK);
+    CHECK(player_native_input_charge_ready(target, &actor, duration));
+
+    actor.stalltime = _time;
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    actor.stalltime = start;
+    CHECK(player_native_input_charge_ready(target, &actor, duration));
+    actor.stalltime = 0;
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    actor.stalltime = _time + 1;
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    actor.stalltime = start;
+
+    controls.releasedkeyflags = 0;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->releasekeys == 0 && target->native_input_pending.release == FLAG_ATTACK);
+    CHECK(player_native_input_charge_ready(target, &actor, duration));
+    player_native_input_finish(target);
+    CHECK(target->native_input_pending.charge_eligible == 0);
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    CHECK(actor.stalltime == start);
+}
+
+static void native_charge_cancelled_tap_contract(void)
+{
+    static entity actor;
+    const uint64_t start = 10, duration = 20, later = 100;
+    s_playercontrols controls = {0};
+    s_player *target = &player[0];
+    native_fixture_begin_charge(&actor, start);
+    _time = later;
+    controls.keyflags = FLAG_ATTACK;
+    target->input.reset_game = 1;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->native_input_pending.charge_eligible == 0);
+    CHECK(actor.stalltime == start);
+
+    /* The cancelled hold left an old shared timer. The complete new tap must
+     * perform its ordinary press, never spend that timer as a charged release. */
+    controls.keyflags = 0;
+    controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(target->playkeys == FLAG_ATTACK && target->native_input_pending.release == FLAG_ATTACK);
+    CHECK(actor.stalltime == start && later - start > duration);
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    target->playkeys &= ~FLAG_ATTACK;
+    player_native_input_charge_start(target, &actor);
+    CHECK(actor.stalltime == later && target->native_input_pending.charge_eligible == 0);
+    CHECK(!player_native_input_charge_ready(target, &actor, 0));
+    player_native_input_finish(target);
+
+    /* Release/repress ordering is coalesced at this native mask boundary.
+     * Fresh presses start over, then their still-held keys may earn a new charge. */
+    native_fixture_begin_charge(&actor, start);
+    _time = later;
+    controls.keyflags = controls.newkeyflags = controls.releasedkeyflags = FLAG_ATTACK;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(!player_native_input_charge_ready(target, &actor, duration));
+    target->playkeys &= ~FLAG_ATTACK;
+    player_native_input_charge_start(target, &actor);
+    player_native_input_finish(target);
+    CHECK(actor.stalltime == later && target->native_input_pending.charge_eligible == FLAG_ATTACK);
+    _time = later + duration + 1;
+    controls.keyflags = controls.newkeyflags = 0;
+    native_fixture_refresh(0, &controls, A_REC_STOP, 1);
+    CHECK(player_native_input_charge_ready(target, &actor, duration));
+}
+
+static void native_charge_fence_contract(void)
+{
+    typedef enum e_charge_fence_fixture
+    {
+        CHARGE_FENCE_CONTEXT,
+        CHARGE_FENCE_SOURCE_CANCEL,
+        CHARGE_FENCE_DISABLED,
+        CHARGE_FENCE_ENTITY_SETTER,
+        CHARGE_FENCE_ENTITY_SYNC,
+        CHARGE_FENCE_NO_RETENTION,
+        CHARGE_FENCE_END
+    } e_charge_fence_fixture;
+    static entity actor, replacement;
+    const uint64_t start = 10;
+    s_player *target = &player[0];
+    e_charge_fence_fixture fence;
+    for(fence = CHARGE_FENCE_CONTEXT; fence < CHARGE_FENCE_END; ++fence)
+    {
+        s_playercontrols controls = {0};
+        native_fixture_begin_charge(&actor, start);
+        switch(fence)
+        {
+            case CHARGE_FENCE_CONTEXT:
+                player_native_input_fence(target);
+                break;
+            case CHARGE_FENCE_SOURCE_CANCEL:
+                player_input_cancel_native(target, FLAG_ATTACK, A_REC_STOP);
+                break;
+            case CHARGE_FENCE_DISABLED:
+                change_player_mask(0, "disablekeys", FLAG_ATTACK);
+                break;
+            case CHARGE_FENCE_ENTITY_SETTER:
+                change_player_entity(0, &replacement);
+                break;
+            case CHARGE_FENCE_ENTITY_SYNC:
+                target->ent = &replacement;
+                player_native_input_sync_entity(target);
+                break;
+            case CHARGE_FENCE_NO_RETENTION:
+                controls.keyflags = FLAG_ATTACK;
+                native_fixture_refresh(0, &controls, A_REC_STOP, 0);
+                break;
+            default:
+                CHECK(0);
+        }
+        CHECK(target->native_input_pending.charge_eligible == 0);
+        CHECK(actor.stalltime == start);
+    }
+    _time = 0;
+}
+
+static void frozen_player_argument_contract(void)
+{
+    static entity subject, unrelated;
+    const uint64_t current_tick = 100;
+    memset(&subject, 0, sizeof(subject));
+    memset(&unrelated, 0, sizeof(unrelated));
+    subject.modeldata.type = unrelated.modeldata.type = TYPE_PLAYER;
+    textbox = smartbomber = NULL;
+    self = &unrelated;
+    _time = current_tick;
+    subject.frozen = 1;
+    subject.freezetime = current_tick + 1;
+    CHECK(is_frozen(&subject));
+    subject.frozen = 0;
+    unrelated.frozen = 1;
+    unrelated.freezetime = current_tick + 1;
+    CHECK(!is_frozen(&subject));
+    self = NULL;
+    CHECK(!is_frozen(&subject));
+    subject.frozen = 1;
+    subject.freezetime = current_tick;
+    CHECK(!is_frozen(&subject));
+    subject.frozen = 0;
+    textbox = &unrelated;
+    CHECK(is_frozen(&subject));
+    subject.modeldata.type = TYPE_TEXTBOX;
+    CHECK(!is_frozen(&subject));
+    subject.modeldata.type = TYPE_PLAYER;
+    textbox = NULL;
+    smartbomber = &unrelated;
+    CHECK(is_frozen(&subject));
+    smartbomber = &subject;
+    CHECK(!is_frozen(&subject));
+    self = textbox = smartbomber = NULL;
+    _time = 0;
+}
+
 static void constant_contract(void)
 {
     const struct { const char *name; LONG value; } constants[] = {
@@ -405,8 +905,18 @@ int main(void)
     input_cancellation_contract();
     selection_contract();
     extra_action_contract();
+    native_fast_tap_contract();
+    native_script_authority_contract();
+    native_fence_contract();
+    native_entity_contract();
+    native_context_contract();
+    native_recorder_contract();
+    native_charge_hold_contract();
+    native_charge_cancelled_tap_contract();
+    native_charge_fence_contract();
+    frozen_player_argument_contract();
     constant_contract();
     StrCache_Clear();
-    printf("Controls script tests passed: %u checks; six attack inputs, named constants, player-local callbacks, held/new/released queries, index validation and legacy conversion.\n", checks);
+    printf("Controls script tests passed: %u checks; player APIs, native opportunity retention, authoritative script writes, lifecycle fences and recorded taps.\n", checks);
     return 0;
 }

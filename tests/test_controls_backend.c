@@ -1581,6 +1581,548 @@ static void input_observation_validation_contract(void)
     input_cleanup();
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Native edges follow admitted physical observations even when a complete
+ * press/release occurs before the final snapshot. These fixtures keep source
+ * identities explicit and check the public pressed/released/held masks.
+ */
+enum native_edge_mode
+{
+    NATIVE_EDGE_RECORD,
+    NATIVE_EDGE_CONSUME_KEY_PRESS,
+    NATIVE_EDGE_CONSUME_KEY_RELEASE,
+    NATIVE_EDGE_CONSUME_CONTROLLER_PRESS,
+    NATIVE_EDGE_CONSUME_CONTROLLER_RELEASE,
+    NATIVE_EDGE_CANCEL_KEYBOARD,
+    NATIVE_EDGE_ENABLE_SHARED_KEYBOARD,
+    NATIVE_EDGE_REINITIALIZE
+};
+static enum native_edge_mode native_edge_test_mode;
+
+static void native_edge_early(s_player_input *input,
+    s_player_input_event *event, void *context)
+{
+    early_input(input, event, context);
+    if(native_edge_test_mode == NATIVE_EDGE_CANCEL_KEYBOARD
+        && event->type == INPUT_EVENT_CONTROLLER_PRESS)
+    {
+        native_edge_test_mode = NATIVE_EDGE_RECORD;
+        CHECK(player_input_set_processing(input,
+            input->processing & ~INPUT_PROCESS_KEYBOARD_BINDINGS));
+    }
+    if(native_edge_test_mode == NATIVE_EDGE_ENABLE_SHARED_KEYBOARD
+        && input->player_index == 0 && event->type == INPUT_EVENT_KEY_PRESS)
+    {
+        native_edge_test_mode = NATIVE_EDGE_RECORD;
+        CHECK(player_input_set_processing(&player_inputs[1],
+            player_inputs[1].processing | INPUT_PROCESS_KEYBOARD_BINDINGS));
+    }
+    if(native_edge_test_mode == NATIVE_EDGE_REINITIALIZE
+        && event->type == INPUT_EVENT_KEY_PRESS
+        && (event->code == SDL_SCANCODE_X || event->code == SDL_SCANCODE_RETURN))
+    {
+        int player_index = input->player_index;
+        native_edge_test_mode = NATIVE_EDGE_RECORD;
+        player_input_free(input);
+        player_input_init(input, player_index);
+        CHECK(player_input_set_processing(input, INPUT_PROCESS_ALL));
+    }
+}
+
+static void native_edge_normal(s_player_input *input,
+    s_player_input_event *event, void *context)
+{
+    normal_input(input, event, context);
+    if((native_edge_test_mode == NATIVE_EDGE_CONSUME_KEY_PRESS
+            && event->type == INPUT_EVENT_KEY_PRESS)
+        || (native_edge_test_mode == NATIVE_EDGE_CONSUME_KEY_RELEASE
+            && event->type == INPUT_EVENT_KEY_RELEASE)
+        || (native_edge_test_mode == NATIVE_EDGE_CONSUME_CONTROLLER_PRESS
+            && event->type == INPUT_EVENT_CONTROLLER_PRESS)
+        || (native_edge_test_mode == NATIVE_EDGE_CONSUME_CONTROLLER_RELEASE
+            && event->type == INPUT_EVENT_CONTROLLER_RELEASE))
+        event->handled = 1;
+}
+
+static void native_edge_frame_reset(s_input_frame *frame)
+{
+    input_frame_reset(frame);
+    frame->devices.focused = 1;
+    frame->devices.controllers_enabled = 1;
+    frame->devices.ticks = 100;
+}
+
+static size_t native_edge_event(s_input_frame *frame,
+    e_input_event_type type, e_input_device device, int slot, int code,
+    int player_index)
+{
+    s_input_observation observation = {0};
+    size_t index;
+    observation.type = INPUT_OBSERVATION_EVENT;
+    observation.focused = 1;
+    observation.ticks = 100 + frame->observation_count;
+    observation.data.event.type = type;
+    observation.data.event.device = device;
+    observation.data.event.device_index = slot;
+    observation.data.event.code = code;
+    CHECK(input_frame_append_observation(frame, &observation, &index));
+    if(player_index >= 0)
+        CHECK(input_frame_append_linked(frame, player_index,
+            &frame->observations[index].data.event, index));
+    return index;
+}
+
+static void native_edge_snapshot(s_input_frame *frame)
+{
+    s_input_observation observation = {0};
+    observation.type = INPUT_OBSERVATION_SNAPSHOT;
+    observation.focused = frame->devices.focused;
+    observation.ticks = frame->devices.ticks = 100 + frame->observation_count;
+    observation.data.snapshot = frame->devices;
+    CHECK(input_frame_append_observation(frame, &observation, NULL));
+}
+
+static void native_edge_baseline(s_input_frame *frame)
+{
+    input_frame_init(frame);
+    native_edge_frame_reset(frame);
+    native_edge_snapshot(frame);
+    apply_frame(frame, 200);
+    native_edge_frame_reset(frame);
+}
+
+static void native_edge_taps_contract(void)
+{
+    s_input_frame frame;
+    s_input_observation touch = {0};
+    unsigned callbacks;
+    input_setup();
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == 0);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK && controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(controls[0].cancelledkeyflags == 0 && normal_count == 0 && early_count == 2);
+    input_update();
+    CHECK(!controls[0].newkeyflags && !controls[0].releasedkeyflags);
+
+    native_edge_baseline(&frame);
+    control_setkey(&controls[0], FLAG_ATTACK6, JOY_LIST_FIRST + 64);
+    native_edge_event(&frame, INPUT_EVENT_CONTROLLER_PRESS, INPUT_DEVICE_CONTROLLER, 0, 63, 0);
+    native_edge_event(&frame, INPUT_EVENT_CONTROLLER_RELEASE, INPUT_DEVICE_CONTROLLER, 0, 63, 0);
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 201);
+    CHECK(!controls[0].keyflags && controls[0].newkeyflags == FLAG_ATTACK6);
+    CHECK(controls[0].releasedkeyflags == FLAG_ATTACK6 && !controls[0].cancelledkeyflags);
+
+    callbacks = early_count;
+    native_edge_frame_reset(&frame);
+    touch.type = INPUT_OBSERVATION_TOUCH;
+    touch.focused = 1;
+    touch.ticks = 120;
+    touch.data.touch = FLAG_ATTACK2;
+    CHECK(input_frame_append_observation(&frame, &touch, NULL));
+    touch.ticks = 121;
+    touch.data.touch = 0;
+    CHECK(input_frame_append_observation(&frame, &touch, NULL));
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 202);
+    CHECK(early_count == callbacks && !controls[0].keyflags);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK2 && controls[0].releasedkeyflags == FLAG_ATTACK2);
+
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, -1));
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    input_update();
+    CHECK(early_count == callbacks);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK && controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(controls[1].newkeyflags == FLAG_JUMP && controls[1].releasedkeyflags == FLAG_JUMP);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+static void native_edge_consumed_contract(void)
+{
+    s_input_frame frame;
+    int controller;
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_set_input_callbacks(native_edge_early, native_edge_normal, NULL);
+    native_edge_baseline(&frame);
+    for(controller = 0; controller < 2; ++controller)
+    {
+        e_input_event_type press = controller ? INPUT_EVENT_CONTROLLER_PRESS : INPUT_EVENT_KEY_PRESS;
+        e_input_event_type release = controller ? INPUT_EVENT_CONTROLLER_RELEASE : INPUT_EVENT_KEY_RELEASE;
+        e_input_device device = controller ? INPUT_DEVICE_CONTROLLER : INPUT_DEVICE_KEYBOARD;
+        int code = controller ? 0 : SDL_SCANCODE_A;
+        control_setkey(&controls[0], FLAG_ATTACK, controller ? JOY_LIST_FIRST + 1 : SDL_SCANCODE_A);
+        native_edge_test_mode = controller ? NATIVE_EDGE_CONSUME_CONTROLLER_PRESS : NATIVE_EDGE_CONSUME_KEY_PRESS;
+        native_edge_frame_reset(&frame);
+        native_edge_event(&frame, press, device, 0, code, 0);
+        native_edge_event(&frame, release, device, 0, code, 0);
+        native_edge_snapshot(&frame);
+        apply_frame(&frame, 210 + controller * 3);
+        CHECK(!controls[0].keyflags && !controls[0].newkeyflags && !controls[0].releasedkeyflags);
+
+        native_edge_test_mode = NATIVE_EDGE_RECORD;
+        native_edge_frame_reset(&frame);
+        native_edge_event(&frame, press, device, 0, code, 0);
+        if(controller) frame.devices.controllers[0] = 1;
+        else frame.devices.keyboard[code] = 1;
+        native_edge_snapshot(&frame);
+        apply_frame(&frame, 211 + controller * 3);
+        CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+        controls[0].cancelledkeyflags = 0;
+
+        native_edge_test_mode = controller ? NATIVE_EDGE_CONSUME_CONTROLLER_RELEASE : NATIVE_EDGE_CONSUME_KEY_RELEASE;
+        native_edge_frame_reset(&frame);
+        native_edge_event(&frame, release, device, 0, code, 0);
+        native_edge_snapshot(&frame);
+        apply_frame(&frame, 212 + controller * 3);
+        CHECK(!controls[0].keyflags && !controls[0].newkeyflags && !controls[0].releasedkeyflags);
+        CHECK(controls[0].cancelledkeyflags == FLAG_ATTACK);
+        controls[0].cancelledkeyflags = 0;
+    }
+    native_edge_test_mode = NATIVE_EDGE_RECORD;
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+static void native_edge_mixed_cancel_contract(void)
+{
+    s_input_frame frame;
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_set_input_callbacks(native_edge_early, native_edge_normal, NULL);
+    control_setkey(&controls[0], FLAG_ATTACK, JOY_LIST_FIRST + 1);
+    control_setkey(&default_control, FLAG_ATTACK, SDL_SCANCODE_C);
+    native_edge_baseline(&frame);
+    native_edge_test_mode = NATIVE_EDGE_CANCEL_KEYBOARD;
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_C, 0);
+    native_edge_event(&frame, INPUT_EVENT_CONTROLLER_PRESS, INPUT_DEVICE_CONTROLLER, 0, 0, 0);
+    native_edge_event(&frame, INPUT_EVENT_CONTROLLER_RELEASE, INPUT_DEVICE_CONTROLLER, 0, 0, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_C, 0);
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 220);
+    CHECK(!controls[0].keyflags && controls[0].newkeyflags == FLAG_ATTACK);
+    CHECK(controls[0].releasedkeyflags == FLAG_ATTACK && !controls[0].cancelledkeyflags);
+    CHECK(!(player_inputs[0].processing & INPUT_PROCESS_KEYBOARD_BINDINGS));
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+static void native_edge_reset_contract(void)
+{
+    s_input_frame frame;
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_B);
+    native_edge_baseline(&frame);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_RESET, INPUT_DEVICE_KEYBOARD, -1, 0, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_B, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_B, 0);
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 230);
+    CHECK(!controls[0].keyflags && controls[0].newkeyflags == FLAG_JUMP);
+    CHECK(controls[0].releasedkeyflags == FLAG_JUMP);
+    CHECK(controls[0].cancelledkeyflags == FLAG_ATTACK);
+
+    native_edge_frame_reset(&frame);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_RESET, INPUT_DEVICE_KEYBOARD, -1, 0, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 231);
+    CHECK(!controls[0].keyflags && controls[0].newkeyflags == FLAG_ATTACK);
+    CHECK(controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(controls[0].cancelledkeyflags == 0);
+
+    control_setkey(&controls[0], FLAG_ATTACK3, JOY_LIST_FIRST + 2);
+    native_edge_frame_reset(&frame);
+    native_edge_event(&frame, INPUT_EVENT_CONTROLLER_PRESS, INPUT_DEVICE_CONTROLLER, 0, 1, 0);
+    native_edge_event(&frame, INPUT_EVENT_CONTROLLER_RELEASE, INPUT_DEVICE_CONTROLLER, 0, 1, 0);
+    native_edge_event(&frame, INPUT_EVENT_RESET, INPUT_DEVICE_CONTROLLER, 0, 0, 0);
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 232);
+    CHECK(controls[0].keyflags == 0 && controls[0].newkeyflags == 0);
+    CHECK(controls[0].releasedkeyflags == 0 && controls[0].cancelledkeyflags == FLAG_ATTACK3);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+static void native_edge_modified_key(Uint32 type, SDL_Scancode code, Uint16 modifiers)
+{
+    SDL_Event event = {0};
+    event.type = type;
+    event.key.keysym.scancode = code;
+    event.key.keysym.mod = modifiers;
+    keyboard[code] = type == SDL_KEYDOWN;
+    CHECK(SDL_PushEvent(&event) == 1);
+}
+
+static void native_edge_shortcut_contract(void)
+{
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    CHECK(player_input_set_processing(&player_inputs[1], INPUT_PROCESS_ALL));
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_RETURN);
+    control_setkey(&controls[1], FLAG_ATTACK, SDL_SCANCODE_RETURN);
+    control_setkey(&default_control, FLAG_JUMP, SDL_SCANCODE_A);
+
+    /* Player 0's native projection must see a later owner's shortcut result.
+     * Suppressed configured Return also cannot hide a fallback A tap. */
+    native_edge_modified_key(SDL_KEYDOWN, SDL_SCANCODE_RETURN, KMOD_LALT);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    input_update();
+    CHECK(fullscreen_flips == 1 && normal_per_player[0] == 0);
+    CHECK(!controls[0].keyflags && controls[0].newkeyflags == FLAG_JUMP);
+    CHECK(controls[0].releasedkeyflags == FLAG_JUMP);
+    CHECK(!controls[1].newkeyflags && !controls[1].releasedkeyflags);
+
+    /* Plain Return lifetimes surrounding the shortcut remain admitted even
+     * though they share the same scancode and final released snapshot. */
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_RETURN);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    native_edge_modified_key(SDL_KEYDOWN, SDL_SCANCODE_RETURN, KMOD_RALT);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_RETURN);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    input_update();
+    CHECK(fullscreen_flips == 2);
+    CHECK(!controls[0].keyflags && controls[0].newkeyflags == FLAG_ATTACK);
+    CHECK(controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(controls[1].newkeyflags == FLAG_ATTACK && controls[1].releasedkeyflags == FLAG_ATTACK);
+    input_cleanup();
+}
+
+static void native_edge_validation_contract(void)
+{
+    s_input_frame frame;
+    s_input_frame_event temporary;
+    uint64_t queue_sequence;
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    native_edge_baseline(&frame);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_snapshot(&frame);
+    temporary = frame.events[0];
+    frame.events[0] = frame.events[1];
+    frame.events[1] = temporary;
+    CHECK(input_frame_valid(&frame));
+    queue_sequence = player_inputs[0].next_queued_sequence;
+    CHECK(!control_apply_input(pointers, MAX_PLAYERS, &frame, 240));
+    CHECK(!early_count && !normal_count && !player_inputs[0].event_count);
+    CHECK(player_inputs[0].next_queued_sequence == queue_sequence);
+    temporary = frame.events[0];
+    frame.events[0] = frame.events[1];
+    frame.events[1] = temporary;
+    apply_frame(&frame, 240);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK && controls[0].releasedkeyflags == FLAG_ATTACK);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+static void native_edge_legacy_contract(void)
+{
+    s_input_frame frame;
+    s_player_input_event event = {0};
+    input_frame_init(&frame);
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    native_edge_frame_reset(&frame);
+    event.type = INPUT_EVENT_KEY_PRESS;
+    event.code = SDL_SCANCODE_A;
+    CHECK(input_frame_append(&frame, 0, &event));
+    event.type = INPUT_EVENT_KEY_RELEASE;
+    CHECK(input_frame_append(&frame, 0, &event));
+    apply_frame(&frame, 250);
+    CHECK(normal_count == 2 && !frame.observation_count);
+    CHECK(!controls[0].keyflags && !controls[0].newkeyflags && !controls[0].releasedkeyflags);
+    native_edge_frame_reset(&frame);
+    frame.devices.keyboard[SDL_SCANCODE_A] = 1;
+    apply_frame(&frame, 251);
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    native_edge_frame_reset(&frame);
+    apply_frame(&frame, 252);
+    CHECK(!controls[0].keyflags && !controls[0].newkeyflags && controls[0].releasedkeyflags == FLAG_ATTACK);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+/* Damon V. Caskey - 2026-11-30
+ * Safe admission commits the preview baseline as well as native held state.
+ * Loading must not reinterpret a hook's completed processing change as a new
+ * enable operation and block the fresh shared key admitted by that hook. */
+static void native_edge_preview_contract(void)
+{
+    unsigned callbacks;
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    CHECK(player_input_set_processing(&player_inputs[1],
+        INPUT_PROCESS_ALL & ~INPUT_PROCESS_KEYBOARD_BINDINGS));
+    control_set_input_callbacks(native_edge_early, native_edge_normal, NULL);
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_A);
+    input_update();
+
+    native_edge_test_mode = NATIVE_EDGE_ENABLE_SHARED_KEYBOARD;
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    CHECK(controls[1].keyflags == FLAG_JUMP && controls[1].newkeyflags == FLAG_JUMP);
+    CHECK(controls[1].releasedkeyflags == 0 && controls[1].cancelledkeyflags == 0);
+    CHECK(player_inputs[1].processing & INPUT_PROCESS_KEYBOARD_BINDINGS);
+    CHECK(normal_per_player[1] == 0);
+
+    callbacks = early_count;
+    fixture_update();
+    CHECK(early_count == callbacks);
+    CHECK(controls[1].keyflags == FLAG_JUMP && controls[1].newkeyflags == 0);
+    CHECK(controls[1].releasedkeyflags == 0 && controls[1].cancelledkeyflags == 0);
+    input_update();
+    CHECK(controls[1].keyflags == FLAG_JUMP && controls[1].newkeyflags == 0);
+    CHECK(controls[1].releasedkeyflags == 0 && controls[1].cancelledkeyflags == 0);
+    CHECK(player_input_keyboard_allowed(&player_inputs[1], SDL_SCANCODE_A));
+
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[1].keyflags == 0 && controls[1].newkeyflags == 0);
+    CHECK(controls[1].releasedkeyflags == FLAG_JUMP && controls[1].cancelledkeyflags == 0);
+    input_cleanup();
+}
+
+/* Damon V. Caskey - 2026-11-30
+ * Reusing a player's address inside a hook ends the old admission lifetime.
+ * Existing holds and later captured routes cannot reach the replacement. */
+static void native_edge_lifecycle_contract(void)
+{
+    s_input_frame frame;
+    s_input_observation shortcut = {0};
+    size_t origin;
+    unsigned callbacks, flips;
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_set_input_callbacks(native_edge_early, native_edge_normal, NULL);
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, JOY_LIST_FIRST + 1);
+    control_setkey(&controls[0], FLAG_ATTACK2, SDL_SCANCODE_B);
+    native_edge_baseline(&frame);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_CONTROLLER_PRESS, INPUT_DEVICE_CONTROLLER, 0, 0, 0);
+    frame.devices.keyboard[SDL_SCANCODE_A] = 1;
+    frame.devices.controllers[0] = UINT64_C(1);
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 260);
+    CHECK(controls[0].keyflags == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(controls[0].newkeyflags == (FLAG_ATTACK | FLAG_JUMP));
+    callbacks = normal_count;
+
+    native_edge_frame_reset(&frame);
+    native_edge_test_mode = NATIVE_EDGE_REINITIALIZE;
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_X, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_CONTROLLER_RELEASE, INPUT_DEVICE_CONTROLLER, 0, 0, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_B, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_B, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_X, 0);
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 261);
+    CHECK(normal_count == callbacks);
+    CHECK(controls[0].keyflags == 0 && controls[0].newkeyflags == 0);
+    CHECK(controls[0].releasedkeyflags == 0);
+    CHECK(controls[0].cancelledkeyflags == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(player_inputs[0].initialized && !player_inputs[0].dispatching);
+    CHECK(player_inputs[0].event_count == 0 && !player_inputs[0].keys[SDL_SCANCODE_B].raw);
+
+    /* The host shortcut wrapper is part of the old delivery too. It must
+     * stop before applying Alt+Return after the external hook reinitializes. */
+    native_edge_frame_reset(&frame);
+    native_edge_test_mode = NATIVE_EDGE_REINITIALIZE;
+    shortcut.type = INPUT_OBSERVATION_EVENT;
+    shortcut.focused = 1;
+    shortcut.ticks = 101;
+    shortcut.data.event.type = INPUT_EVENT_KEY_PRESS;
+    shortcut.data.event.device = INPUT_DEVICE_KEYBOARD;
+    shortcut.data.event.code = SDL_SCANCODE_RETURN;
+    shortcut.data.event.modifiers = KMOD_LALT;
+    CHECK(input_frame_append_observation(&frame, &shortcut, &origin));
+    CHECK(input_frame_append_linked(&frame, 0,
+        &frame.observations[origin].data.event, origin));
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_RETURN, 0);
+    native_edge_snapshot(&frame);
+    flips = fullscreen_flips;
+    apply_frame(&frame, 262);
+    CHECK(fullscreen_flips == flips && normal_count == callbacks);
+    CHECK(controls[0].keyflags == 0 && controls[0].newkeyflags == 0);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+/* Damon V. Caskey - 2026-11-30
+ * Regain snapshots can reveal keys already held outside the window without
+ * any key event. Those baselines stay blocked while a real post-regain press
+ * in the same poll remains eligible for native controls. */
+static void native_edge_focus_contract(void)
+{
+    SDL_Event focus = {0};
+    SDL_Event repeat = {0};
+    input_setup();
+    CHECK(player_input_set_processing(&player_inputs[0], INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_B);
+    control_setkey(&controls[0], FLAG_SPECIAL, SDL_SCANCODE_C);
+    control_setkey(&controls[1], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_B);
+    control_setkey(&controls[1], FLAG_SPECIAL, SDL_SCANCODE_C);
+    input_update();
+
+    focus.type = SDL_WINDOWEVENT;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    CHECK(SDL_PushEvent(&focus) == 1);
+    input_update();
+    keyboard[SDL_SCANCODE_A] = 1;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    CHECK(SDL_PushEvent(&focus) == 1);
+    repeat.type = SDL_KEYDOWN;
+    repeat.key.keysym.scancode = SDL_SCANCODE_C;
+    repeat.key.repeat = 1;
+    keyboard[SDL_SCANCODE_C] = 1;
+    CHECK(SDL_PushEvent(&repeat) == 1);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_JUMP && controls[0].newkeyflags == FLAG_JUMP);
+    CHECK(controls[0].releasedkeyflags == 0 && controls[1].keyflags == FLAG_JUMP);
+    CHECK(controls[1].newkeyflags == FLAG_JUMP && controls[1].releasedkeyflags == 0);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_JUMP && controls[0].newkeyflags == 0);
+    CHECK(controls[1].keyflags == FLAG_JUMP && controls[1].newkeyflags == 0);
+
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_B);
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    input_update();
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    CHECK(controls[1].keyflags == FLAG_ATTACK && controls[1].newkeyflags == FLAG_ATTACK);
+    input_cleanup();
+}
+
 static void input_cancellation_contract(void)
 {
     s_player_input *input = &player_inputs[0];
@@ -1959,6 +2501,34 @@ static void finger(Uint32 type, SDL_FingerID id, int button)
 }
 
 /* Damon V. Caskey - 2026-11-30
+ * Hit testing emits a complete tap even when no touch remains at poll end. */
+static void native_edge_touch_contract(void)
+{
+    SDL_Event focus = {0};
+    input_setup();
+    setup_touch_default();
+    finger(SDL_FINGERDOWN, 41, SDID_ATTACK5);
+    finger(SDL_FINGERUP, 41, SDID_ATTACK5);
+    input_update();
+    CHECK(!controls[0].keyflags && controls[0].newkeyflags == FLAG_ATTACK5);
+    CHECK(controls[0].releasedkeyflags == FLAG_ATTACK5);
+    CHECK(!controls[1].newkeyflags && !controls[1].releasedkeyflags);
+    finger(SDL_FINGERDOWN, 42, SDID_ATTACK);
+    focus.type = SDL_WINDOWEVENT;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    CHECK(SDL_PushEvent(&focus) == 1);
+    input_update();
+    CHECK(!controls[0].keyflags && !controls[0].newkeyflags && !controls[0].releasedkeyflags);
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    CHECK(SDL_PushEvent(&focus) == 1);
+    finger(SDL_FINGERDOWN, 43, SDID_ATTACK2);
+    finger(SDL_FINGERUP, 43, SDID_ATTACK2);
+    input_update();
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK2 && controls[0].releasedkeyflags == FLAG_ATTACK2);
+    input_cleanup();
+}
+
+/* Damon V. Caskey - 2026-11-30
  * Android hit testing contributes ordered logical masks, including a tap or
  * movement between buttons that completes before the final device snapshot. */
 static void input_observation_touch_contract(void)
@@ -2185,10 +2755,21 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "input_observation_loading") == 0) input_observation_loading_contract();
     else if(strcmp(argv[1], "input_observation_nested") == 0) input_observation_nested_contract();
     else if(strcmp(argv[1], "input_observation_validation") == 0) input_observation_validation_contract();
+    else if(strcmp(argv[1], "native_edge_taps") == 0) native_edge_taps_contract();
+    else if(strcmp(argv[1], "native_edge_consumed") == 0) native_edge_consumed_contract();
+    else if(strcmp(argv[1], "native_edge_mixed_cancel") == 0) native_edge_mixed_cancel_contract();
+    else if(strcmp(argv[1], "native_edge_reset") == 0) native_edge_reset_contract();
+    else if(strcmp(argv[1], "native_edge_shortcut") == 0) native_edge_shortcut_contract();
+    else if(strcmp(argv[1], "native_edge_validation") == 0) native_edge_validation_contract();
+    else if(strcmp(argv[1], "native_edge_legacy") == 0) native_edge_legacy_contract();
+    else if(strcmp(argv[1], "native_edge_preview") == 0) native_edge_preview_contract();
+    else if(strcmp(argv[1], "native_edge_lifecycle") == 0) native_edge_lifecycle_contract();
+    else if(strcmp(argv[1], "native_edge_focus") == 0) native_edge_focus_contract();
     else if(strcmp(argv[1], "input_cancellation") == 0) input_cancellation_contract();
     else if(strcmp(argv[1], "input_mouse") == 0) input_mouse_contract();
     else if(strcmp(argv[1], "pointer") == 0) pointer_contract();
 #ifdef ANDROID
+    else if(strcmp(argv[1], "native_edge_touch") == 0) native_edge_touch_contract();
     else if(strcmp(argv[1], "input_observation_touch") == 0) input_observation_touch_contract();
     else if(strcmp(argv[1], "touch") == 0) touch_contract();
     else if(strcmp(argv[1], "layout") == 0) layout_contract();

@@ -82,11 +82,79 @@ typedef struct s_input_native_sources
 } s_input_native_sources;
 static s_input_native_sources input_native_sources[MAX_PLAYERS];
 
-typedef struct s_input_dispatch_target
+/* Damon V. Caskey - 2026-11-30
+ * Loading may preview native held controls without admitting creator input.
+ * Safe application keeps its own baseline and captures native candidates
+ * while callbacks run. Projection waits until every player's hooks finish,
+ * including a later keyboard owner's decision about a global shortcut.
+ */
+typedef struct s_input_native_blocks
 {
+    unsigned char keyboard[PLAYER_INPUT_KEY_COUNT];
+    uint64_t controllers[JOY_LIST_TOTAL], touch;
+} s_input_native_blocks;
+
+typedef struct s_input_native_candidates
+{
+    s_input_native_sources configured;
+    uint64_t fallback;
+    int fallback_codes[JOY_MAX_INPUTS];
+} s_input_native_candidates;
+
+typedef struct s_input_native_sample
+{
+    s_input_native_candidates candidates;
+    size_t observation_index;
+    uint32_t cancelled_sources;
+    uint64_t consumed_keyboard[PLAYER_INPUT_KEY_COUNT / 64];
+    uint64_t consumed_controllers[JOY_LIST_TOTAL];
+    uint64_t closed_keyboard[PLAYER_INPUT_KEY_COUNT / 64];
+    uint64_t closed_controllers[JOY_LIST_TOTAL], closed_touch;
+} s_input_native_sample;
+
+typedef struct s_input_native_walk
+{
+    int player_index, compatibility, saw_focus_regain, focus_regain_pending;
+    s_playercontrols *controls;
     s_player_input *input;
-    uint64_t boundary;
-} s_input_dispatch_target;
+    s_input_device_state devices;
+    s_input_native_blocks blocked;
+    s_input_native_sample *samples;
+    size_t sample_count, sample_capacity, observation_index;
+    uint32_t pending_cancel, discarded_sources;
+    unsigned observed_routes;
+    uint64_t first_route_sequence, boundary;
+    uint64_t closed_keyboard[PLAYER_INPUT_KEY_COUNT / 64];
+    uint64_t closed_controllers[JOY_LIST_TOTAL], closed_touch;
+    uint64_t fresh_keyboard[PLAYER_INPUT_KEY_COUNT / 64];
+    uint64_t fresh_controllers[JOY_LIST_TOTAL], fresh_touch;
+} s_input_native_walk;
+
+#define INPUT_NATIVE_BASELINE (SIZE_MAX - 1)
+#define INPUT_NATIVE_KEY_WORDS (PLAYER_INPUT_KEY_COUNT / 64)
+
+typedef struct s_input_native_edges
+{
+    uint64_t keyboard_pressed[PLAYER_INPUT_KEY_COUNT];
+    uint64_t keyboard_released[PLAYER_INPUT_KEY_COUNT];
+    uint64_t controller_pressed[JOY_LIST_TOTAL][JOY_MAX_INPUTS];
+    uint64_t controller_released[JOY_LIST_TOTAL][JOY_MAX_INPUTS];
+    uint64_t touch_pressed, touch_released;
+} s_input_native_edges;
+
+static s_input_device_state input_safe_devices;
+static s_input_native_blocks input_safe_blocks[MAX_PLAYERS];
+static s_input_native_sources input_preview_sources[MAX_PLAYERS];
+static s_input_native_blocks input_preview_blocks[MAX_PLAYERS];
+static s_input_native_walk input_native_walks[MAX_PLAYERS];
+static int input_native_walk_active;
+static unsigned char input_safe_shortcuts[PLAYER_INPUT_KEY_COUNT];
+static unsigned char *input_observation_shortcuts;
+static uint64_t *input_projected_shortcuts;
+static size_t input_shortcut_capacity;
+
+static void input_cancel_active_native(int player_index, e_input_device device,
+                                      int slot);
 
 extern SDL_Window *window;
 extern s_videomodes stored_videomodes;
@@ -160,6 +228,17 @@ static void input_release_unused_frames(void)
     }
     input_frame_free(&input_live_pending);
     input_frame_free(&input_live_frame);
+    for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
+    {
+        (free)(input_native_walks[player_index].samples);
+        input_native_walks[player_index].samples = NULL;
+        input_native_walks[player_index].sample_capacity = 0;
+    }
+    (free)(input_observation_shortcuts);
+    (free)(input_projected_shortcuts);
+    input_observation_shortcuts = NULL;
+    input_projected_shortcuts = NULL;
+    input_shortcut_capacity = 0;
     input_collection_failed = 0;
     input_release_pending = 0;
 }
@@ -176,6 +255,7 @@ void control_reset_player_input(int player_index, e_input_device device, int slo
     if(player_index < 0 || player_index >= MAX_PLAYERS) return;
     input_frame_discard_device(&input_live_pending, player_index, device, slot);
     player_input_reset_device(input_players[player_index], device, slot);
+    input_cancel_active_native(player_index, device, slot);
 }
 
 void control_set_player_input(int player_index, s_player_input *input)
@@ -186,10 +266,14 @@ void control_set_player_input(int player_index, s_player_input *input)
      * Cancel that old object's working events as well as its live observations,
      * so registering the object again cannot resurrect an obsolete batch. */
     player_input_reset(input_players[player_index]);
+    input_cancel_active_native(player_index, INPUT_DEVICE_NONE, -1);
     input_frame_discard_device(&input_live_pending, player_index, INPUT_DEVICE_NONE, -1);
     input_players[player_index] = input;
     if(!input) input_bindings[player_index] = NULL;
     memset(&input_native_sources[player_index], 0, sizeof(input_native_sources[player_index]));
+    memset(&input_preview_sources[player_index], 0, sizeof(input_preview_sources[player_index]));
+    memset(&input_safe_blocks[player_index], 0, sizeof(input_safe_blocks[player_index]));
+    memset(&input_preview_blocks[player_index], 0, sizeof(input_preview_blocks[player_index]));
     memset(input_consumed_keys[player_index], 0, sizeof(input_consumed_keys[player_index]));
     memset(input_consumed_controllers[player_index], 0, sizeof(input_consumed_controllers[player_index]));
     input_previous_processing[player_index] = input ? input->processing : 0;
@@ -458,23 +542,54 @@ static void input_record_consumed(s_player_input *input, const s_player_input_ev
 static void input_dispatch_early(s_player_input *input,
                                 s_player_input_event *event, void *context)
 {
+    int player_index = input->player_index;
+    e_input_device device = event->device;
+    uint64_t generation = input->device_generation[device];
     (void)context;
     if(event->type == INPUT_EVENT_KEY_RELEASE &&
        event->code >= 0 && event->code < PLAYER_INPUT_KEY_COUNT)
         input_shortcut_keys[event->code] = 0;
     if(input_early_callback) input_early_callback(input, event, input_callback_context);
+    /* Hooks can replace/reset this delivery before the core resumes. Check
+     * its original identity now so an obsolete event cannot execute a host
+     * shortcut or record consumption against the replacement player. */
+    if(!input->initialized || !input->dispatching || input->current_event != event ||
+       input->player_index != player_index || player_index < 0 || player_index >= MAX_PLAYERS ||
+       input_players[player_index] != input || input->device_generation[device] != generation)
+    {
+        event->handled = 1;
+        return;
+    }
     if(!event->handled && event->device == INPUT_DEVICE_KEYBOARD &&
        player_input_keyboard_allowed(input, event->code) &&
        input_native_shortcut(event, input_shortcut_keys))
+    {
         event->handled = 1;
+        if(input_native_walk_active && event->code == SDL_SCANCODE_RETURN)
+        {
+            size_t index = input_native_walks[input->player_index].observation_index;
+            if(input_active_frame && index < input_active_frame->observation_count)
+                input_observation_shortcuts[index] = 1;
+        }
+    }
     input_record_consumed(input, event);
 }
 
 static void input_dispatch_normal(s_player_input *input,
                                  s_player_input_event *event, void *context)
 {
+    int player_index = input->player_index;
+    e_input_device device = event->device;
+    uint64_t generation = input->device_generation[device];
     (void)context;
     if(input_normal_callback) input_normal_callback(input, event, input_callback_context);
+    if(!input->initialized || !input->dispatching || input->current_event != event ||
+       input->player_index != player_index || player_index < 0 || player_index >= MAX_PLAYERS ||
+       input_players[player_index] != input || input->device_generation[device] != generation)
+    {
+        event->handled = 1;
+        return;
+    }
     input_record_consumed(input, event);
 }
 
@@ -1215,6 +1330,7 @@ void control_setkey(s_playercontrols * pcontrols, u64 flag, int key)
 	if(!pcontrols || !flag || (flag & (flag - 1))) return;
 	pcontrols->settings[flag_to_index(flag)] = key;
 	pcontrols->keyflags = pcontrols->newkeyflags = 0;
+    pcontrols->releasedkeyflags = pcontrols->cancelledkeyflags = 0;
 }
 
 #if ANDROID
@@ -1497,12 +1613,835 @@ int control_scankey()
  * cancelling one source cannot erase another source's genuine release.
  * Cancellation survives loading polls until inputrefresh consumes it.
  */
+static uint32_t input_native_device_sources(e_input_device device, int slot)
+{
+    if(device == INPUT_DEVICE_NONE) return INPUT_NATIVE_SOURCE_ALL;
+    if(device == INPUT_DEVICE_KEYBOARD) return INPUT_NATIVE_SOURCE_KEYBOARD;
+    if(device == INPUT_DEVICE_CONTROLLER)
+    {
+        uint32_t sources = 0;
+        int first = slot < 0 ? 0 : slot;
+        int last = slot < 0 ? JOY_LIST_TOTAL : slot + 1;
+        for(; first < last && first < JOY_LIST_TOTAL; ++first)
+            if(first >= 0) sources |= INPUT_NATIVE_SOURCE_CONTROLLER(first);
+        return sources;
+    }
+    return 0;
+}
+
+static uint64_t input_native_combined(const s_input_native_sources *sources)
+{
+    uint64_t combined = sources->keyboard | sources->touch;
+    int slot;
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot) combined |= sources->controllers[slot];
+    return combined;
+}
+
+static void input_block_native_sources(s_input_native_walk *walk,
+    uint32_t sources, const s_player_input_event *fresh)
+{
+    s_player_input *input = input_players[walk->player_index];
+    int code, slot;
+    if(sources & INPUT_NATIVE_SOURCE_KEYBOARD)
+        for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+            if(walk->devices.keyboard[code] &&
+               !(fresh && fresh->type == INPUT_EVENT_KEY_PRESS && fresh->code == code) &&
+               !(walk->compatibility && input && input->keys[code].raw_pressed &&
+                 player_input_keyboard_allowed(input, code)))
+            {
+                walk->blocked.keyboard[code] = 1;
+                if(input_native_walk_active && input) input->keys[code].game_blocked = 1;
+            }
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        if(sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot))
+        {
+            uint64_t held = walk->devices.controllers[slot];
+            if(fresh && fresh->type == INPUT_EVENT_CONTROLLER_PRESS &&
+               fresh->device_index == slot)
+                held &= ~(UINT64_C(1) << fresh->code);
+            if(walk->compatibility && input)
+            {
+                uint64_t allowed = player_input_controller_allowed(input, slot);
+                for(code = 0; code < JOY_MAX_INPUTS; ++code)
+                    if(input->controllers[slot][code].raw_pressed &&
+                       (allowed & (UINT64_C(1) << code)))
+                        held &= ~(UINT64_C(1) << code);
+            }
+            walk->blocked.controllers[slot] |= held;
+            if(input_native_walk_active && input)
+                for(code = 0; code < JOY_MAX_INPUTS; ++code)
+                    if(held & (UINT64_C(1) << code)) input->controllers[slot][code].game_blocked = 1;
+        }
+    if(sources & INPUT_NATIVE_SOURCE_TOUCH) walk->blocked.touch |= walk->devices.touch;
+}
+
+static void input_cancel_active_native(int player_index, e_input_device device,
+                                      int slot)
+{
+    s_input_native_walk *walk;
+    uint32_t sources;
+    if(!input_native_walk_active || player_index < 0 || player_index >= MAX_PLAYERS)
+        return;
+    walk = &input_native_walks[player_index];
+    sources = input_native_device_sources(device, slot);
+    walk->pending_cancel |= sources;
+    walk->discarded_sources |= sources;
+    input_block_native_sources(walk, sources, NULL);
+}
+
+static int input_native_key_allowed(const s_input_native_walk *walk,
+                                    const s_player_input *input, int code)
+{
+    return code >= SDLK_FIRST && code < SDLK_LAST &&
+        !(walk->discarded_sources & INPUT_NATIVE_SOURCE_KEYBOARD) &&
+        !walk->blocked.keyboard[code] && !walk->devices.keyboard_suppressed[code] &&
+        (!input || player_input_keyboard_allowed(input, code));
+}
+
+/* Keep configured and fallback candidates separate until projection. A later
+ * raw owner's shortcut can remove a configured key and expose a fallback. */
+static void input_native_candidates(s_input_native_walk *walk,
+                                    s_input_native_candidates *candidates)
+{
+    s_player_input *input = input_players[walk->player_index];
+    s_playercontrols *controls = walk->controls;
+    int action, slot, code;
+    memset(candidates, 0, sizeof(*candidates));
+    if(!controls || !walk->devices.focused) return;
+    for(action = 0; action < JOY_MAX_INPUTS; ++action)
+    {
+        uint64_t flag = UINT64_C(1) << action;
+        code = controls->settings[action];
+        if(input_native_key_allowed(walk, input, code) && walk->devices.keyboard[code])
+        {
+            candidates->configured.keyboard |= flag;
+            candidates->configured.keyboard_codes[action] = code;
+        }
+        if(walk->player_index == 0)
+        {
+            code = default_control.settings[action];
+            if(input_native_key_allowed(walk, input, code) && walk->devices.keyboard[code])
+            {
+                candidates->fallback |= flag;
+                candidates->fallback_codes[action] = code;
+            }
+        }
+    }
+    if(walk->devices.controllers_enabled)
+        for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        {
+            uint64_t allowed = input ? player_input_controller_allowed(input, slot) : UINT64_MAX;
+            uint64_t held = walk->devices.controllers[slot] & allowed &
+                ~walk->blocked.controllers[slot];
+            if(walk->discarded_sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot)) held = 0;
+            for(action = 0; action < JOY_MAX_INPUTS; ++action)
+            {
+                if(controls->settings[action] > JOY_LIST_FIRST &&
+                   controls->settings[action] <= JOY_LIST_LAST)
+                {
+                    code = controls->settings[action] - JOY_LIST_FIRST - 1;
+                    if(code / JOY_MAX_INPUTS == slot && (held & (UINT64_C(1) << (code % JOY_MAX_INPUTS))))
+                    {
+                        candidates->configured.controllers[slot] |= UINT64_C(1) << action;
+                        candidates->configured.controller_codes[action] = code;
+                    }
+                }
+            }
+        }
+    if(walk->player_index == 0 && !(walk->discarded_sources & INPUT_NATIVE_SOURCE_TOUCH) &&
+       (!input || (input->processing & INPUT_PROCESS_GAME)))
+        candidates->configured.touch = walk->devices.touch & ~walk->blocked.touch;
+}
+
+static int input_native_reserve_samples(s_input_native_walk *walk, size_t count)
+{
+    s_input_native_sample *grown;
+    size_t capacity = walk->sample_capacity ? walk->sample_capacity : 8;
+    if(count > SIZE_MAX / sizeof(*grown)) return 0;
+    if(count <= walk->sample_capacity) return 1;
+    while(capacity < count)
+    {
+        if(capacity > SIZE_MAX / sizeof(*grown) / 2)
+        {
+            capacity = count;
+            break;
+        }
+        capacity *= 2;
+    }
+    grown = (realloc)(walk->samples, capacity * sizeof(*grown));
+    if(!grown) return 0;
+    walk->samples = grown;
+    walk->sample_capacity = capacity;
+    return 1;
+}
+
+static void input_native_capture(s_input_native_walk *walk,
+    const s_player_input_event *event, const s_player_input_dispatch_result *result)
+{
+    s_input_native_sample *sample;
+    s_player_input *input = input_players[walk->player_index];
+    const s_player_input_event *fresh = result && result->native_admitted ? event : NULL;
+    int code, slot;
+    uint32_t cancelled = walk->pending_cancel | (input ? input->native_cancel_sources : 0);
+    if(walk->sample_count >= walk->sample_capacity)
+    {
+        borShutdown(1, "Unable to retain native input admission.");
+        return;
+    }
+    sample = &walk->samples[walk->sample_count++];
+    memset(sample, 0, sizeof(*sample));
+    sample->observation_index = walk->observation_index;
+    sample->cancelled_sources = cancelled;
+    walk->pending_cancel = 0;
+    if(input) input->native_cancel_sources = 0;
+    input_block_native_sources(walk, cancelled, fresh);
+    if(event && result && !result->native_admitted)
+    {
+        if(event->device == INPUT_DEVICE_KEYBOARD && event->type >= INPUT_EVENT_KEY_PRESS &&
+           event->type <= INPUT_EVENT_KEY_REPEAT)
+            input_consumed_keys[walk->player_index][event->code] = 1;
+        if(event->device == INPUT_DEVICE_CONTROLLER && event->type >= INPUT_EVENT_CONTROLLER_PRESS &&
+           event->type <= INPUT_EVENT_CONTROLLER_HOLD)
+            input_consumed_controllers[walk->player_index][event->device_index] |= UINT64_C(1) << event->code;
+    }
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+    {
+        if(input_consumed_keys[walk->player_index][code])
+        {
+            sample->consumed_keyboard[code / 64] |= UINT64_C(1) << (code % 64);
+            walk->blocked.keyboard[code] = walk->devices.keyboard[code] != 0;
+        }
+        if(!walk->devices.keyboard[code])
+        {
+            walk->blocked.keyboard[code] = 0;
+            if(input)
+                input->keys[code].blocked = input->keys[code].game_blocked = 0;
+        }
+    }
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+    {
+        sample->consumed_controllers[slot] = input_consumed_controllers[walk->player_index][slot];
+        walk->blocked.controllers[slot] |= sample->consumed_controllers[slot] & walk->devices.controllers[slot];
+        walk->blocked.controllers[slot] &= walk->devices.controllers[slot];
+        if(input)
+            for(code = 0; code < JOY_MAX_INPUTS; ++code)
+                if(!(walk->devices.controllers[slot] & (UINT64_C(1) << code)))
+                    input->controllers[slot][code].blocked = input->controllers[slot][code].game_blocked = 0;
+    }
+    walk->blocked.touch &= walk->devices.touch;
+    memset(input_consumed_keys[walk->player_index], 0, sizeof(input_consumed_keys[walk->player_index]));
+    memset(input_consumed_controllers[walk->player_index], 0, sizeof(input_consumed_controllers[walk->player_index]));
+    input_native_candidates(walk, &sample->candidates);
+}
+
+static void input_native_observer(s_player_input *input,
+    const s_player_input_event *event, const s_player_input_dispatch_result *result,
+    void *context)
+{
+    s_input_native_walk *walk = context;
+    ++walk->observed_routes;
+    if(!input->initialized || !input->dispatching || input->current_event != event ||
+       input->player_index != walk->player_index || input_players[walk->player_index] != input)
+    {
+        input_cancel_active_native(walk->player_index, INPUT_DEVICE_NONE, -1);
+        return;
+    }
+    if(walk->compatibility)
+    {
+        if(event->handled || result->cancelled) input_record_consumed(input, event);
+        return;
+    }
+    input_native_capture(walk, event, result);
+}
+
+static void input_native_close_observation(s_input_native_walk *walk)
+{
+    s_input_native_sample *sample;
+    input_native_capture(walk, NULL, NULL);
+    sample = &walk->samples[walk->sample_count - 1];
+    memcpy(sample->closed_keyboard, walk->closed_keyboard, sizeof(sample->closed_keyboard));
+    memcpy(sample->closed_controllers, walk->closed_controllers, sizeof(sample->closed_controllers));
+    sample->closed_touch = walk->closed_touch;
+    memset(walk->closed_keyboard, 0, sizeof(walk->closed_keyboard));
+    memset(walk->closed_controllers, 0, sizeof(walk->closed_controllers));
+    walk->closed_touch = 0;
+}
+
+static void input_native_capture_baseline(s_input_native_walk *walk)
+{
+    const s_input_native_sources *previous = &input_native_sources[walk->player_index];
+    s_input_native_candidates *candidates;
+    int action, slot;
+    input_native_capture(walk, NULL, NULL);
+    candidates = &walk->samples[walk->sample_count - 1].candidates;
+    /* Process preexisting cancellation before a fresh unowned source arrives.
+     * Baseline reconciliation cannot invent a press for a new player/binding
+     * from a physical hold which has not yet been observed in this frame. */
+    for(action = 0; action < JOY_MAX_INPUTS; ++action)
+    {
+        uint64_t flag = UINT64_C(1) << action;
+        if(previous->controls != walk->controls || !(previous->keyboard & flag) ||
+           previous->keyboard_codes[action] != candidates->configured.keyboard_codes[action])
+            candidates->configured.keyboard &= ~flag;
+        if(previous->controls != walk->controls || !(previous->keyboard & flag) ||
+           previous->keyboard_codes[action] != candidates->fallback_codes[action])
+            candidates->fallback &= ~flag;
+        for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+            if(previous->controls != walk->controls || !(previous->controllers[slot] & flag) ||
+               previous->controller_codes[action] != candidates->configured.controller_codes[action])
+                candidates->configured.controllers[slot] &= ~flag;
+    }
+    candidates->configured.touch &= previous->controls == walk->controls ? previous->touch : 0;
+}
+
+static int input_native_reserve_shortcuts(size_t observations)
+{
+    unsigned char *marks;
+    uint64_t *projected;
+    size_t count;
+    if(observations > SIZE_MAX - 2) return 0;
+    count = observations + 2;
+    if(count > SIZE_MAX / (INPUT_NATIVE_KEY_WORDS * sizeof(*projected))) return 0;
+    if(count > input_shortcut_capacity)
+    {
+        marks = (realloc)(input_observation_shortcuts, count * sizeof(*marks));
+        if(!marks) return 0;
+        input_observation_shortcuts = marks;
+        projected = (realloc)(input_projected_shortcuts,
+            count * INPUT_NATIVE_KEY_WORDS * sizeof(*projected));
+        if(!projected) return 0;
+        input_projected_shortcuts = projected;
+        input_shortcut_capacity = count;
+    }
+    memset(input_observation_shortcuts, 0, count * sizeof(*marks));
+    return 1;
+}
+
+/* Native Alt+Return handling is decided by the captured keyboard owner.
+ * Build its physical lifetime after all hooks, so a later owner cannot
+ * invalidate an earlier player's separate plain Return tap or fallback key. */
+static void input_native_project_shortcuts(const s_input_frame *frame)
+{
+    uint64_t current[INPUT_NATIVE_KEY_WORDS] = {0};
+    size_t index;
+    int code;
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+        if(input_safe_shortcuts[code]) current[code / 64] |= UINT64_C(1) << (code % 64);
+    memcpy(input_projected_shortcuts + frame->observation_count * INPUT_NATIVE_KEY_WORDS,
+           current, sizeof(current));
+    for(index = 0; index < frame->observation_count; ++index)
+    {
+        const s_input_observation *observation = &frame->observations[index];
+        if(observation->type == INPUT_OBSERVATION_EVENT)
+        {
+            const s_player_input_event *event = &observation->data.event;
+            if(event->type == INPUT_EVENT_KEY_RELEASE)
+                current[event->code / 64] &= ~(UINT64_C(1) << (event->code % 64));
+            else if(input_observation_shortcuts[index])
+                current[event->code / 64] |= UINT64_C(1) << (event->code % 64);
+        }
+        else if(observation->type == INPUT_OBSERVATION_SNAPSHOT)
+            for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+                if(!observation->data.snapshot.keyboard[code])
+                    current[code / 64] &= ~(UINT64_C(1) << (code % 64));
+        memcpy(input_projected_shortcuts + index * INPUT_NATIVE_KEY_WORDS,
+               current, sizeof(current));
+    }
+    memset(current, 0, sizeof(current));
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+    {
+        if(!frame->devices.keyboard[code]) input_shortcut_keys[code] = 0;
+        input_safe_shortcuts[code] = input_shortcut_keys[code];
+        if(input_shortcut_keys[code]) current[code / 64] |= UINT64_C(1) << (code % 64);
+    }
+    memcpy(input_projected_shortcuts + (frame->observation_count + 1) * INPUT_NATIVE_KEY_WORDS,
+           current, sizeof(current));
+}
+
+static void input_native_select(const s_input_native_walk *walk,
+    const s_input_native_sample *sample, const uint64_t *shortcuts,
+    s_input_native_sources *sources)
+{
+    uint64_t fallback = sample->candidates.fallback;
+    int action, code;
+    *sources = sample->candidates.configured;
+    for(action = 0; action < JOY_MAX_INPUTS; ++action)
+    {
+        uint64_t flag = UINT64_C(1) << action;
+        code = sources->keyboard_codes[action];
+        if((sources->keyboard & flag) && (shortcuts[code / 64] & (UINT64_C(1) << (code % 64))))
+            sources->keyboard &= ~flag;
+        code = sample->candidates.fallback_codes[action];
+        if((fallback & flag) && (shortcuts[code / 64] & (UINT64_C(1) << (code % 64))))
+            fallback &= ~flag;
+    }
+    if(walk->player_index == 0 && !sources->keyboard)
+    {
+        sources->keyboard = fallback;
+        memcpy(sources->keyboard_codes, sample->candidates.fallback_codes,
+               sizeof(sources->keyboard_codes));
+    }
+    sources->controls = walk->controls;
+}
+
+static uint64_t input_native_edge_mask(const s_input_native_edges *edges, int released)
+{
+    uint64_t mask = released ? edges->touch_released : edges->touch_pressed;
+    int code, slot;
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+        mask |= released ? edges->keyboard_released[code] : edges->keyboard_pressed[code];
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        for(code = 0; code < JOY_MAX_INPUTS; ++code)
+            mask |= released ? edges->controller_released[slot][code] : edges->controller_pressed[slot][code];
+    return mask;
+}
+
+/* Interception cancels the active physical lifetime. Device/route resets
+ * also discard completed taps from that source. An earlier completed tap
+ * of the same key survives interception of a separate later press. */
+static uint64_t input_native_cancel_sample(const s_input_native_sample *sample,
+    s_input_native_sources *previous, s_input_native_edges *active,
+    s_input_native_edges *completed)
+{
+    uint64_t discarded = 0;
+    int action, code, slot;
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+    {
+        int reset = (sample->cancelled_sources & INPUT_NATIVE_SOURCE_KEYBOARD) != 0;
+        if(reset || (sample->consumed_keyboard[code / 64] & (UINT64_C(1) << (code % 64))))
+        {
+            discarded |= active->keyboard_pressed[code] | active->keyboard_released[code];
+            active->keyboard_pressed[code] = active->keyboard_released[code] = 0;
+            if(reset)
+            {
+                discarded |= completed->keyboard_pressed[code] | completed->keyboard_released[code];
+                completed->keyboard_pressed[code] = completed->keyboard_released[code] = 0;
+            }
+            for(action = 0; action < JOY_MAX_INPUTS; ++action)
+                if(previous->keyboard_codes[action] == code)
+                    previous->keyboard &= ~(UINT64_C(1) << action);
+        }
+    }
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        for(code = 0; code < JOY_MAX_INPUTS; ++code)
+        {
+            int reset = (sample->cancelled_sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot)) != 0;
+            if(reset || (sample->consumed_controllers[slot] & (UINT64_C(1) << code)))
+            {
+                discarded |= active->controller_pressed[slot][code] | active->controller_released[slot][code];
+                active->controller_pressed[slot][code] = active->controller_released[slot][code] = 0;
+                if(reset)
+                {
+                    discarded |= completed->controller_pressed[slot][code] | completed->controller_released[slot][code];
+                    completed->controller_pressed[slot][code] = completed->controller_released[slot][code] = 0;
+                }
+                for(action = 0; action < JOY_MAX_INPUTS; ++action)
+                    if(previous->controller_codes[action] == slot * JOY_MAX_INPUTS + code)
+                        previous->controllers[slot] &= ~(UINT64_C(1) << action);
+            }
+        }
+    if(sample->cancelled_sources & INPUT_NATIVE_SOURCE_TOUCH)
+    {
+        discarded |= active->touch_pressed | active->touch_released |
+            completed->touch_pressed | completed->touch_released;
+        previous->touch = 0;
+        active->touch_pressed = active->touch_released = 0;
+        completed->touch_pressed = completed->touch_released = 0;
+    }
+    return discarded;
+}
+
+static void input_native_close_lifetimes(const s_input_native_sample *sample,
+    s_input_native_edges *active, s_input_native_edges *completed)
+{
+    int code, slot;
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+        if(sample->closed_keyboard[code / 64] & (UINT64_C(1) << (code % 64)))
+        {
+            completed->keyboard_pressed[code] |= active->keyboard_pressed[code];
+            completed->keyboard_released[code] |= active->keyboard_released[code];
+            active->keyboard_pressed[code] = active->keyboard_released[code] = 0;
+        }
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        for(code = 0; code < JOY_MAX_INPUTS; ++code)
+            if(sample->closed_controllers[slot] & (UINT64_C(1) << code))
+            {
+                completed->controller_pressed[slot][code] |= active->controller_pressed[slot][code];
+                completed->controller_released[slot][code] |= active->controller_released[slot][code];
+                active->controller_pressed[slot][code] = active->controller_released[slot][code] = 0;
+            }
+    completed->touch_pressed |= active->touch_pressed & sample->closed_touch;
+    completed->touch_released |= active->touch_released & sample->closed_touch;
+    active->touch_pressed &= ~sample->closed_touch;
+    active->touch_released &= ~sample->closed_touch;
+}
+
+static void input_native_project(s_input_native_walk *walk, size_t observations)
+{
+    s_input_native_sources previous = input_native_sources[walk->player_index];
+    s_input_native_edges active = {0}, completed = {0};
+    uint64_t cancelled = walk->controls ? walk->controls->cancelledkeyflags : 0;
+    size_t index;
+    int action, slot, code;
+    if(!walk->controls) return;
+    if(previous.controls != walk->controls) memset(&previous, 0, sizeof(previous));
+    for(index = 0; index < walk->sample_count; ++index)
+    {
+        const s_input_native_sample *sample = &walk->samples[index];
+        size_t origin = sample->observation_index;
+        s_input_native_sources next;
+        uint64_t old = input_native_combined(&previous), combined, rise, fall, pending;
+        if(origin == INPUT_NATIVE_BASELINE) origin = observations;
+        else if(origin == INPUT_FRAME_OBSERVATION_NONE) origin = observations + 1;
+        cancelled |= input_native_cancel_sample(sample, &previous, &active, &completed);
+        cancelled |= old & ~input_native_combined(&previous);
+        old = input_native_combined(&previous);
+        input_native_select(walk, sample,
+            input_projected_shortcuts + origin * INPUT_NATIVE_KEY_WORDS, &next);
+        combined = input_native_combined(&next);
+        rise = combined & ~old;
+        fall = old & ~combined;
+        pending = input_native_edge_mask(&active, 0) | input_native_edge_mask(&completed, 0);
+        for(action = 0; action < JOY_MAX_INPUTS; ++action)
+        {
+            uint64_t flag = UINT64_C(1) << action;
+            if(next.keyboard & flag)
+            {
+                code = next.keyboard_codes[action];
+                if(!(previous.keyboard & flag) || previous.keyboard_codes[action] != code)
+                    active.keyboard_pressed[code] |= flag & (rise | pending);
+            }
+            if((previous.keyboard & flag) && (fall & flag))
+                active.keyboard_released[previous.keyboard_codes[action]] |= flag;
+            for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+            {
+                if(next.controllers[slot] & flag)
+                {
+                    code = next.controller_codes[action] % JOY_MAX_INPUTS;
+                    if(!(previous.controllers[slot] & flag) ||
+                       previous.controller_codes[action] != next.controller_codes[action])
+                        active.controller_pressed[slot][code] |= flag & (rise | pending);
+                }
+                if((previous.controllers[slot] & flag) && (fall & flag))
+                    active.controller_released[slot][previous.controller_codes[action] % JOY_MAX_INPUTS] |= flag;
+            }
+        }
+        active.touch_pressed |= next.touch & ~previous.touch & (rise | pending);
+        active.touch_released |= previous.touch & fall;
+        previous = next;
+        input_native_close_lifetimes(sample, &active, &completed);
+    }
+    walk->controls->keyflags = input_native_combined(&previous);
+    walk->controls->newkeyflags = input_native_edge_mask(&active, 0) | input_native_edge_mask(&completed, 0);
+    walk->controls->releasedkeyflags = input_native_edge_mask(&active, 1) | input_native_edge_mask(&completed, 1);
+    walk->controls->cancelledkeyflags = cancelled & ~walk->controls->keyflags & ~walk->controls->releasedkeyflags;
+    walk->controls->kb_break = 0;
+    input_native_sources[walk->player_index] = previous;
+    input_preview_sources[walk->player_index] = previous;
+    input_safe_blocks[walk->player_index] = walk->blocked;
+    input_preview_blocks[walk->player_index] = walk->blocked;
+    input_previous_processing[walk->player_index] = input_players[walk->player_index] ?
+        input_players[walk->player_index]->processing : 0;
+}
+
+static void input_native_focus(s_input_native_walk *walk, int focused)
+{
+    if(walk->devices.focused && !focused)
+    {
+        walk->pending_cancel |= INPUT_NATIVE_SOURCE_ALL;
+        memset(walk->fresh_keyboard, 0, sizeof(walk->fresh_keyboard));
+        memset(walk->fresh_controllers, 0, sizeof(walk->fresh_controllers));
+        walk->fresh_touch = 0;
+    }
+    if(!walk->devices.focused && focused)
+        input_block_native_sources(walk, INPUT_NATIVE_SOURCE_ALL, NULL);
+    walk->devices.focused = focused;
+}
+
+static void input_native_controller_policy(s_input_native_walk *walk, int enabled)
+{
+    if(walk->devices.controllers_enabled && !enabled)
+        walk->pending_cancel |= INPUT_NATIVE_SOURCE_ALL &
+            ~(INPUT_NATIVE_SOURCE_KEYBOARD | INPUT_NATIVE_SOURCE_TOUCH);
+    walk->devices.controllers_enabled = enabled;
+}
+
+static void input_native_snapshot(s_input_native_walk *walk,
+                                  const s_input_device_state *devices)
+{
+    s_player_input *input = input_players[walk->player_index];
+    int code, slot;
+    input_native_focus(walk, devices->focused);
+    input_native_controller_policy(walk, devices->controllers_enabled);
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+        if(walk->devices.keyboard[code] && !devices->keyboard[code])
+            walk->closed_keyboard[code / 64] |= UINT64_C(1) << (code % 64);
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        walk->closed_controllers[slot] |= walk->devices.controllers[slot] & ~devices->controllers[slot];
+    walk->closed_touch |= walk->devices.touch & ~devices->touch;
+    walk->devices = *devices;
+    if(devices->focus_regained && !walk->saw_focus_regain)
+        walk->focus_regain_pending = 1;
+    if(walk->focus_regain_pending)
+    {
+        for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+            if(devices->keyboard[code] &&
+               !(walk->fresh_keyboard[code / 64] & (UINT64_C(1) << (code % 64))) &&
+               !(walk->compatibility && input && input->keys[code].raw_pressed))
+            {
+                walk->blocked.keyboard[code] = 1;
+                if(input) input->keys[code].game_blocked = 1;
+                input_consumed_keys[walk->player_index][code] = 1;
+            }
+        for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+            for(code = 0; code < JOY_MAX_INPUTS; ++code)
+                if((devices->controllers[slot] & (UINT64_C(1) << code)) &&
+                   !(walk->fresh_controllers[slot] & (UINT64_C(1) << code)) &&
+                   !(walk->compatibility && input && input->controllers[slot][code].raw_pressed))
+                {
+                    walk->blocked.controllers[slot] |= UINT64_C(1) << code;
+                    if(input) input->controllers[slot][code].game_blocked = 1;
+                    input_consumed_controllers[walk->player_index][slot] |= UINT64_C(1) << code;
+                }
+        walk->blocked.touch |= devices->touch & ~walk->fresh_touch;
+        walk->saw_focus_regain = 1;
+        walk->focus_regain_pending = 0;
+    }
+    input_block_native_sources(walk, walk->discarded_sources, NULL);
+}
+
+static void input_native_observation(s_input_native_walk *walk,
+    const s_input_observation *observation, int controllers_enabled)
+{
+    const s_player_input_event *event;
+    uint64_t flag;
+    int slot;
+    input_native_controller_policy(walk, controllers_enabled);
+    input_native_focus(walk, observation->focused);
+    walk->devices.ticks = observation->ticks;
+    switch(observation->type)
+    {
+        case INPUT_OBSERVATION_EVENT:
+            event = &observation->data.event;
+            if(event->type == INPUT_EVENT_KEY_PRESS || event->type == INPUT_EVENT_KEY_REPEAT)
+            {
+                if(event->type == INPUT_EVENT_KEY_PRESS && observation->focused)
+                    walk->fresh_keyboard[event->code / 64] |= UINT64_C(1) << (event->code % 64);
+                else if(event->type == INPUT_EVENT_KEY_REPEAT && walk->focus_regain_pending &&
+                        !(walk->fresh_keyboard[event->code / 64] & (UINT64_C(1) << (event->code % 64))))
+                {
+                    walk->blocked.keyboard[event->code] = 1;
+                    if(input_players[walk->player_index])
+                        input_players[walk->player_index]->keys[event->code].game_blocked = 1;
+                }
+                walk->devices.keyboard[event->code] = 1;
+                walk->devices.keyboard_suppressed[event->code] = observation->host_suppressed;
+            }
+            else if(event->type == INPUT_EVENT_KEY_RELEASE)
+            {
+                if(walk->devices.keyboard[event->code])
+                    walk->closed_keyboard[event->code / 64] |= UINT64_C(1) << (event->code % 64);
+                walk->devices.keyboard[event->code] = 0;
+                walk->devices.keyboard_suppressed[event->code] = 0;
+            }
+            else if(event->type == INPUT_EVENT_CONTROLLER_PRESS)
+            {
+                walk->devices.controllers[event->device_index] |= UINT64_C(1) << event->code;
+                if(observation->focused)
+                    walk->fresh_controllers[event->device_index] |= UINT64_C(1) << event->code;
+            }
+            else if(event->type == INPUT_EVENT_CONTROLLER_RELEASE)
+            {
+                flag = UINT64_C(1) << event->code;
+                walk->closed_controllers[event->device_index] |= walk->devices.controllers[event->device_index] & flag;
+                walk->devices.controllers[event->device_index] &= ~flag;
+            }
+            else if(event->type == INPUT_EVENT_RESET)
+            {
+                walk->pending_cancel |= input_native_device_sources(event->device, event->device_index);
+                if(event->device == INPUT_DEVICE_CONTROLLER)
+                    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+                        if(event->device_index < 0 || slot == event->device_index)
+                        {
+                            walk->closed_controllers[slot] |= walk->devices.controllers[slot];
+                            walk->devices.controllers[slot] = 0;
+                        }
+            }
+            break;
+        case INPUT_OBSERVATION_TOUCH:
+            if(observation->focused)
+                walk->fresh_touch |= observation->data.touch & ~walk->devices.touch;
+            walk->closed_touch |= walk->devices.touch & ~observation->data.touch;
+            walk->devices.touch = observation->data.touch;
+            break;
+        case INPUT_OBSERVATION_SNAPSHOT:
+            input_native_snapshot(walk, &observation->data.snapshot);
+            break;
+        case INPUT_OBSERVATION_FOCUS:
+            if(observation->focused)
+            {
+                walk->saw_focus_regain = walk->focus_regain_pending = 1;
+                memset(walk->fresh_keyboard, 0, sizeof(walk->fresh_keyboard));
+                memset(walk->fresh_controllers, 0, sizeof(walk->fresh_controllers));
+                walk->fresh_touch = 0;
+            }
+            break;
+        default:
+            break;
+    }
+    input_block_native_sources(walk, walk->discarded_sources, NULL);
+}
+
+static size_t input_native_raw_holds(const s_player_input *input)
+{
+    size_t held = 0;
+    int code, slot;
+    if(!input) return 0;
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code) held += input->keys[code].raw != 0;
+    for(code = 1; code < PLAYER_INPUT_MOUSE_BUTTON_COUNT; ++code) held += input->mouse_buttons[code].raw != 0;
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        for(code = 0; code < JOY_MAX_INPUTS; ++code) held += input->controllers[slot][code].raw != 0;
+    return held;
+}
+
+static int input_native_prepare(s_playercontrols **controls, int numplayers,
+                                 const s_input_frame *frame)
+{
+    size_t routes[MAX_PLAYERS] = {0}, last[MAX_PLAYERS];
+    int compatibility[MAX_PLAYERS] = {0};
+    size_t index;
+    int player;
+    for(player = 0; player < MAX_PLAYERS; ++player) last[player] = INPUT_FRAME_OBSERVATION_NONE;
+    for(index = 0; index < frame->event_count; ++index)
+    {
+        const s_input_frame_event *record = &frame->events[index];
+        player = record->player_index;
+        ++routes[player];
+        if(record->observation_index == INPUT_FRAME_OBSERVATION_NONE)
+            compatibility[player] = 1;
+        else
+        {
+            if(last[player] != INPUT_FRAME_OBSERVATION_NONE && record->observation_index < last[player])
+                return 0;
+            last[player] = record->observation_index;
+        }
+    }
+    if(!input_native_reserve_shortcuts(frame->observation_count)) return 0;
+    for(player = 0; player < MAX_PLAYERS; ++player)
+    {
+        s_input_native_walk *walk = &input_native_walks[player];
+        s_input_native_sample *samples = walk->samples;
+        size_t capacity = walk->sample_capacity, count = input_native_raw_holds(input_players[player]);
+        if(routes[player] > (SIZE_MAX - count - 5) / 2) return 0;
+        count += routes[player] * 2 + 5;
+        if(frame->observation_count > SIZE_MAX - count) return 0;
+        count += frame->observation_count;
+        memset(walk, 0, sizeof(*walk));
+        walk->samples = samples;
+        walk->sample_capacity = capacity;
+        if(!input_native_reserve_samples(walk, count)) return 0;
+        walk->player_index = player;
+        walk->controls = player < numplayers ? controls[player] : NULL;
+        walk->input = input_players[player];
+        walk->devices = input_safe_devices;
+        walk->blocked = input_safe_blocks[player];
+        walk->first_route_sequence = walk->input ? walk->input->next_queued_sequence : 0;
+        walk->compatibility = compatibility[player] || !frame->observation_count ||
+            (walk->input && walk->input->event_count != 0);
+        walk->observation_index = INPUT_NATIVE_BASELINE;
+    }
+    return 1;
+}
+
+static void input_apply_native_frame(const s_input_frame *frame, uint64_t time)
+{
+    s_input_device_state current = frame->devices;
+    int player;
+    input_active_devices = &current;
+    input_native_walk_active = 1;
+    for(player = 0; player < MAX_PLAYERS; ++player)
+        input_native_walks[player].boundary = input_native_walks[player].input ?
+            input_native_walks[player].input->next_queued_sequence : 0;
+    for(player = 0; player < MAX_PLAYERS; ++player)
+    {
+        s_input_native_walk *walk = &input_native_walks[player];
+        size_t index, route = 0, checkpoint = 0;
+        uint64_t sequence = walk->first_route_sequence;
+        int dispatch = walk->input && input_players[player] == walk->input &&
+            player_input_dispatch_begin(walk->input, walk->boundary, time, current.ticks);
+        input_block_native_sources(walk,
+            walk->pending_cancel | (input_players[player] ? input_players[player]->native_cancel_sources : 0), NULL);
+        input_native_capture_baseline(walk);
+        if(walk->compatibility)
+        {
+            walk->observation_index = INPUT_FRAME_OBSERVATION_NONE;
+            if(dispatch)
+                player_input_dispatch_step(walk->input, walk->boundary,
+                    input_dispatch_early, input_dispatch_normal, input_native_observer, walk);
+        }
+        else for(index = 0; index < frame->observation_count; ++index)
+        {
+            size_t expected = 0;
+            int enabled;
+            const s_input_observation *observation = &frame->observations[index];
+            while(checkpoint < frame->observation_count &&
+                  (checkpoint < index || frame->observations[checkpoint].type != INPUT_OBSERVATION_SNAPSHOT))
+                ++checkpoint;
+            enabled = checkpoint < frame->observation_count ?
+                frame->observations[checkpoint].data.snapshot.controllers_enabled : current.controllers_enabled;
+            walk->observation_index = index;
+            walk->observed_routes = 0;
+            input_native_observation(walk, observation, enabled);
+            while(route < frame->event_count)
+            {
+                const s_input_frame_event *record = &frame->events[route];
+                if(record->player_index != player) { ++route; continue; }
+                if(record->observation_index != index) break;
+                ++expected;
+                ++sequence;
+                ++route;
+            }
+            if(expected && dispatch && input_players[player] == walk->input)
+                player_input_dispatch_step(walk->input, sequence,
+                    input_dispatch_early, input_dispatch_normal, input_native_observer, walk);
+            if(expected && !walk->observed_routes && observation->type == INPUT_OBSERVATION_EVENT)
+            {
+                s_player_input_dispatch_result cancelled = {0};
+                cancelled.cancelled = 1;
+                input_native_capture(walk, &observation->data.event, &cancelled);
+            }
+            input_native_close_observation(walk);
+        }
+        walk->observation_index = INPUT_FRAME_OBSERVATION_NONE;
+        input_native_snapshot(walk, &current);
+        if(dispatch)
+            player_input_dispatch_end(walk->input,
+                input_dispatch_early, input_dispatch_normal, input_native_observer, walk);
+        input_native_close_observation(walk);
+    }
+    /* A later player's hook may cancel an earlier player's accepted sources.
+     * Capture those final policy changes before publishing any native masks. */
+    for(player = 0; player < MAX_PLAYERS; ++player)
+    {
+        s_input_native_walk *walk = &input_native_walks[player];
+        walk->observation_index = INPUT_FRAME_OBSERVATION_NONE;
+        input_native_capture(walk, NULL, NULL);
+    }
+    input_native_project_shortcuts(frame);
+    for(player = 0; player < MAX_PLAYERS; ++player)
+        input_native_project(&input_native_walks[player], frame->observation_count);
+    input_safe_devices = current;
+    input_last_devices = current;
+    input_native_walk_active = 0;
+    input_active_devices = NULL;
+}
+
 static void input_finish_native(int player_index, s_playercontrols *controls,
     s_player_input *input, const s_input_native_sources *next, uint64_t combined,
     const uint64_t controller_allowed[JOY_LIST_TOTAL],
-    const s_input_device_state *devices)
+    const s_input_device_state *devices, const s_input_native_blocks *blocked)
 {
-    s_input_native_sources *previous = &input_native_sources[player_index];
+    s_input_native_sources *previous = &input_preview_sources[player_index];
     uint64_t valid_releases = 0, old = previous->keyboard | previous->touch;
     uint64_t cancelled_sources = input ? input->native_cancel_sources : 0;
     int action, slot;
@@ -1520,7 +2459,7 @@ static void input_finish_native(int player_index, s_playercontrols *controls,
            devices->focused && !(cancelled_sources & INPUT_NATIVE_SOURCE_KEYBOARD) &&
            code >= 0 && code < PLAYER_INPUT_KEY_COUNT &&
            !input_consumed_keys[player_index][code] && !input_shortcut_keys[code] &&
-           !devices->keyboard_suppressed[code] &&
+           !devices->keyboard_suppressed[code] && !blocked->keyboard[code] &&
            (!input || player_input_keyboard_allowed(input, code)))
             valid_releases |= flag;
         for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
@@ -1535,17 +2474,17 @@ static void input_finish_native(int player_index, s_playercontrols *controls,
         }
         if((previous->touch & flag) && !(next->touch & flag) && devices->focused &&
            !(cancelled_sources & INPUT_NATIVE_SOURCE_TOUCH) &&
+           !(blocked->touch & flag) &&
            (!input || (input->processing & INPUT_PROCESS_GAME)))
             valid_releases |= flag;
     }
     controls->cancelledkeyflags =
         (controls->cancelledkeyflags | (old & ~combined & ~valid_releases)) &
         ~combined & ~valid_releases;
+    controls->releasedkeyflags = old & ~combined & valid_releases;
     *previous = *next;
     previous->controls = controls;
-    memset(input_consumed_keys[player_index], 0, sizeof(input_consumed_keys[player_index]));
-    memset(input_consumed_controllers[player_index], 0, sizeof(input_consumed_controllers[player_index]));
-    if(input) input->native_cancel_sources = 0;
+    /* Preview must not consume safe admission's cancellation or history. */
 }
 
 /*
@@ -1625,168 +2564,73 @@ int control_collect_input(s_playercontrols **playercontrols, int numplayers,
 /*
  * Damon V. Caskey
  * 2026-11-30
- * One application path serves collected or supplied virtual device state.
- * This function never polls SDL or consults live joystick/touch storage.
- * Admission config and bindings are intentionally resolved after the hooks,
- * preserving their ability to change handling of the current event.
- *
- * Keep a local value copy through callbacks. Ownership setters then observe
- * the same keyboard state as native bindings. Nested loading polls may stage
- * new events, but cannot compose a second native refresh inside this one.
+ * Legacy loading previews use only the latest held snapshot and never run
+ * creator hooks. Their source/block history is separate from safe admission,
+ * so repeated polls cannot consume a future batch's presses or cancellation.
+ * The public frame path above handles ordered observations and native edges.
  */
 static void control_apply_input_common(s_playercontrols **playercontrols,
-    int numplayers, const s_input_device_state *devices, int dispatch,
-    uint64_t time)
+    int numplayers, const s_input_device_state *devices)
 {
-	u64 k;
-	unsigned i;
-	int player;
-	int t;
-	s_playercontrols * pcontrols;
     s_input_device_state current;
-    s_input_dispatch_target targets[MAX_PLAYERS];
-    if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS || !devices)
-        return;
-    if(input_active_devices) return;
+    uint64_t shortcuts[INPUT_NATIVE_KEY_WORDS] = {0};
+    int player, code, slot;
+    if(!playercontrols || numplayers < 1 || numplayers > MAX_PLAYERS || !devices ||
+       input_active_devices) return;
     current = *devices;
     input_active_devices = &current;
-
-    if(dispatch)
+    for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
     {
-        for(player = 0; player < MAX_PLAYERS; ++player)
-        {
-            targets[player].input = input_players[player];
-            targets[player].boundary = input_players[player] ?
-                input_players[player]->next_queued_sequence : 0;
-        }
-        for(player = 0; player < MAX_PLAYERS; ++player)
-            if(targets[player].input && input_players[player] == targets[player].input)
-                player_input_dispatch_until(targets[player].input,
-                    targets[player].boundary, time, current.ticks,
-                    input_dispatch_early, input_dispatch_normal, NULL);
+        if(!current.keyboard[code]) input_shortcut_keys[code] = 0;
+        if(input_shortcut_keys[code]) shortcuts[code / 64] |= UINT64_C(1) << (code % 64);
     }
-
-    for(i = 0; i < PLAYER_INPUT_KEY_COUNT; ++i)
-        if(!current.keyboard[i]) input_shortcut_keys[i] = 0;
-
-    /* Native keyboard bindings may belong to several players even though
-     * one player owns the additional raw keyboard/text stream. Keep their
-     * admission baseline current without generating duplicate key callbacks. */
-    for(player = 0; player < MAX_PLAYERS; ++player)
+    for(player = 0; player < numplayers; ++player)
     {
         s_player_input *input = input_players[player];
-        int code, slot;
-        uint32_t changed;
-        if(!input) continue;
-        changed = input_previous_processing[player] ^ input->processing;
+        s_playercontrols *controls = playercontrols[player];
+        s_input_native_walk walk = {0};
+        s_input_native_sample sample = {0};
+        s_input_native_sources sources;
+        uint64_t controller_allowed[JOY_LIST_TOTAL], combined;
+        uint32_t changed = input ? input_previous_processing[player] ^ input->processing : 0;
+        if(!controls) continue;
+        walk.player_index = player;
+        walk.controls = controls;
+        walk.devices = current;
+        walk.blocked = input_preview_blocks[player];
         for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
         {
-            if(!current.keyboard[code])
-            {
-                if(player != input_keyboard_player)
-                    input->keys[code].blocked = input->keys[code].game_blocked = 0;
-            }
-            else if((player != input_keyboard_player &&
-                    (changed & (INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS))) ||
-                    (current.focus_regained && (!dispatch || !input->keys[code].raw_pressed)))
-                input->keys[code].game_blocked = 1;
+            if(!current.keyboard[code]) walk.blocked.keyboard[code] = 0;
+            else if(input && (current.focus_regained ||
+                    (player != input_keyboard_player &&
+                     (changed & (INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS)))))
+                walk.blocked.keyboard[code] = 1;
         }
-        if(current.focus_regained)
-            for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
-                for(code = 0; code < JOY_MAX_INPUTS; ++code)
-                    if((current.controllers[slot] & (UINT64_C(1) << code)) &&
-                       (!dispatch || !input->controllers[slot][code].raw_pressed))
-                        input->controllers[slot][code].game_blocked = 1;
-        input_previous_processing[player] = input->processing;
-    }
-	for(player = 0; player < numplayers; player++){
-
-        s_player_input *input = input_players[player];
-        uint64_t controller_allowed[JOY_LIST_TOTAL];
-        s_input_native_sources sources = {0};
-        int slot;
-
-		pcontrols = playercontrols[player];
-		if(!pcontrols) continue;
-
         for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
-            controller_allowed[slot] = input ?
-                player_input_controller_allowed(input, slot) : UINT64_MAX;
-
-		k = 0;
-
-		for(i = 0; i < JOY_MAX_INPUTS; i++)
-		{
-			t = pcontrols->settings[i];
-            if(current.focused && t >= SDLK_FIRST && t < SDLK_LAST &&
-               !input_shortcut_keys[t] && !current.keyboard_suppressed[t] &&
-               (!input || player_input_keyboard_allowed(input, t))){
-                if(current.keyboard[t])
-                {
-                    k |= (UINT64_C(1)<<i);
-                    sources.keyboard_codes[i] = t;
-                }
-			}
-		}
-
-        //White Dragon: Set input from default keys overriding previous keys
-        //Default keys are available just if no configured keys are pressed!
-        if (player <= 0 && !k)
         {
-            for(i = 0; i < JOY_MAX_INPUTS; i++)
-            {
-                t = default_control.settings[i];
-                if(current.focused && t >= SDLK_FIRST && t < SDLK_LAST &&
-                   !input_shortcut_keys[t] && !current.keyboard_suppressed[t] &&
-                   (!input || player_input_keyboard_allowed(input, t))){
-                    if(current.keyboard[t])
-                    {
-                        k |= (UINT64_C(1)<<i);
-                        sources.keyboard_codes[i] = t;
-                    }
-                }
-            }
+            walk.blocked.controllers[slot] &= current.controllers[slot];
+            if(input && current.focus_regained)
+                walk.blocked.controllers[slot] |= current.controllers[slot];
         }
-        sources.keyboard = k;
-
-		if(current.controllers_enabled && current.focused)
-		{
-			for(i = 0; i < JOY_MAX_INPUTS; i++)
-			{
-				t = pcontrols->settings[i];
-				if(t > JOY_LIST_FIRST && t <= JOY_LIST_LAST)
-				{
-					int portnum = (t-JOY_LIST_FIRST-1) / JOY_MAX_INPUTS;
-					int shiftby = (t-JOY_LIST_FIRST-1) % JOY_MAX_INPUTS;
-					if(portnum >= 0 && portnum <= JOY_LIST_TOTAL-1)
-					{
-                            if(((current.controllers[portnum] & controller_allowed[portnum]) >> shiftby) & 1)
-                            {
-                                k |= (UINT64_C(1)<<i);
-                                sources.controllers[portnum] |= UINT64_C(1) << i;
-                                sources.controller_codes[i] = portnum * JOY_MAX_INPUTS + shiftby;
-                            }
-					}
-				}
-			}
-		}
-
-        /* Collection translates Android touch into logical actions. Applying
-         * that value is platform independent, including for virtual sources. */
-		if(player == 0 && current.focused &&
-           (!input || (input->processing & INPUT_PROCESS_GAME)))
-		{
-			k |= current.touch;
-            sources.touch = current.touch;
-		}
-        input_finish_native(player, pcontrols, input, &sources, k, controller_allowed,
-                            &current);
-		pcontrols->kb_break = 0;
-		pcontrols->newkeyflags = k & (~pcontrols->keyflags);
-		pcontrols->keyflags = k;
-
-		//if (player <= 0) debug_printf("hats: %d, axes: %d, data: %d",joysticks[0].Hats,joysticks[0].Axes,joysticks[0].Data);
-	}
+        walk.blocked.touch &= current.touch;
+        if(input)
+        {
+            input_previous_processing[player] = input->processing;
+            input_block_native_sources(&walk, input->native_cancel_sources, NULL);
+        }
+        input_native_candidates(&walk, &sample.candidates);
+        input_native_select(&walk, &sample, shortcuts, &sources);
+        for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+            controller_allowed[slot] = (input ? player_input_controller_allowed(input, slot) : UINT64_MAX)
+                & ~walk.blocked.controllers[slot];
+        combined = input_native_combined(&sources);
+        input_finish_native(player, controls, input, &sources, combined,
+            controller_allowed, &current, &walk.blocked);
+        controls->newkeyflags = combined & ~controls->keyflags;
+        controls->keyflags = combined;
+        controls->kb_break = 0;
+        input_preview_blocks[player] = walk.blocked;
+    }
     input_last_devices = current;
     input_active_devices = NULL;
 }
@@ -1823,6 +2667,7 @@ int control_apply_input(s_playercontrols **playercontrols, int numplayers,
            type == INPUT_EVENT_KEY_HOLD || type == INPUT_EVENT_MOUSE_BUTTON_HOLD ||
            type == INPUT_EVENT_CONTROLLER_HOLD) return 0;
     }
+    if(!input_native_prepare(playercontrols, numplayers, frame)) return 0;
     for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
         if(input_players[player_index])
         {
@@ -1846,7 +2691,7 @@ int control_apply_input(s_playercontrols **playercontrols, int numplayers,
         }
     }
     input_active_frame = frame;
-    control_apply_input_common(playercontrols, numplayers, &frame->devices, 1, time);
+    input_apply_native_frame(frame, time);
     input_active_frame = NULL;
     if(input_release_pending) input_release_unused_frames();
     return 1;
@@ -1857,7 +2702,7 @@ void control_update(s_playercontrols **playercontrols, int numplayers)
     if(input_collect_live(playercontrols, numplayers) && !input_active_devices)
     {
         control_apply_input_common(playercontrols, numplayers,
-            &input_live_pending.devices, 0, 0);
+            &input_live_pending.devices);
         /* Legacy native-only loading has no future creator recipient. Keep
          * its polling bounded; explicit collection still owns the trace. */
         input_release_unused_frames();

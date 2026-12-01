@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../engine/source/native_input.h"
 #include "input_recorder_types.inc"
 
 typedef uint32_t u32;
@@ -31,6 +32,7 @@ static unsigned checks;
 static struct
 {
     key_mask_t keys, newkeys, releasekeys, playkeys;
+    s_native_input_pending native_input_pending;
 } player[MAX_PLAYERS];
 static uint64_t _time;
 static u32 interval;
@@ -341,6 +343,61 @@ static void test_roundtrip(size_t count, const char *filename, int same_time)
     free(samples);
 }
 
+/*
+ * Damon V. Caskey - 2026-11-30.
+ * Loading a recording replaces live pending opportunities. Subsequent
+ * zero-tick records and EOF must leave the applied record's opportunity
+ * available for its eventual native consumer.
+ */
+static void test_playback_pending_context(void)
+{
+    RecKeys samples[2];
+    size_t i, p;
+
+    arm_recording(fixture_directory, "pending_context.inp");
+    for(i = 0; i < 2; ++i)
+    {
+        samples[i] = make_sample(i, 100, 0);
+        record_sample(&samples[i]);
+    }
+    CHECK(stopRecordInputs());
+    for(p = 0; p < MAX_PLAYERS; ++p)
+    {
+        player[p].native_input_pending.press = UINT64_MAX;
+        player[p].native_input_pending.release = UINT64_MAX;
+        player[p].native_input_pending.charge_eligible = UINT64_MAX;
+    }
+    CHECK(startRecordInputs(A_REC_PLAY, fixture_directory, "pending_context.inp"));
+    CHECK(playRecordedInputs());
+    for(p = 0; p < MAX_PLAYERS; ++p)
+    {
+        CHECK(player[p].native_input_pending.press == 0);
+        CHECK(player[p].native_input_pending.release == 0);
+        CHECK(player[p].native_input_pending.charge_eligible == 0);
+        CHECK(player[p].playkeys == samples[0].playkeys[p]);
+        player[p].native_input_pending.press = UINT64_C(1) << (40 + p);
+        player[p].native_input_pending.release = UINT64_C(1) << (48 + p);
+        player[p].native_input_pending.charge_eligible = UINT64_C(1) << (56 + p);
+    }
+    CHECK(playRecordedInputs());
+    for(p = 0; p < MAX_PLAYERS; ++p)
+    {
+        CHECK(player[p].native_input_pending.press == (UINT64_C(1) << (40 + p)));
+        CHECK(player[p].native_input_pending.release == (UINT64_C(1) << (48 + p)));
+        CHECK(player[p].native_input_pending.charge_eligible == (UINT64_C(1) << (56 + p)));
+        CHECK(player[p].playkeys == samples[1].playkeys[p]);
+    }
+    CHECK(!playRecordedInputs());
+    expect_stopped();
+    for(p = 0; p < MAX_PLAYERS; ++p)
+    {
+        CHECK(player[p].native_input_pending.press == (UINT64_C(1) << (40 + p)));
+        CHECK(player[p].native_input_pending.release == (UINT64_C(1) << (48 + p)));
+        CHECK(player[p].native_input_pending.charge_eligible == (UINT64_C(1) << (56 + p)));
+        CHECK(player[p].playkeys == samples[1].playkeys[p]);
+    }
+}
+
 static void copy_recording(const char *source_name, const char *target_name,
     size_t omit_tail, const RecKeys *extra, int bad_magic)
 {
@@ -646,6 +703,7 @@ int main(int argc, char **argv)
     test_roundtrip(5, "five.inp", 0);
     test_roundtrip(5, "same_time.inp", 1);
     test_roundtrip(4101, "growth.inp", 0);
+    test_playback_pending_context();
     test_historical_extra_record();
     test_interrupted_files();
     test_path_joins();

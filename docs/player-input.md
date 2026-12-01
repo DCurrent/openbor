@@ -55,10 +55,10 @@ remove the shared physical observation or renumber its index. Existing manually
 built routed events can use `INPUT_FRAME_OBSERVATION_NONE` when no source link
 is supplied.
 
-This trace prepares native transition delivery and recording. Current native
-mapping still uses the final device snapshot; capturing a short tap does not
-yet make native gameplay consume it. Callback order, native control behavior,
-and script timing retain their existing contracts in this step.
+Native application uses this trace to retain admitted press and release edges,
+including a tap completed before the final held snapshot. Creator callbacks
+retain their existing player order and refresh cadence. Native results are
+published after the hooks, preserving their control over input admission.
 
 ### Applying a frame
 
@@ -69,17 +69,23 @@ copies. Consuming an event or changing ownership can cancel its remaining
 working events without editing the source frame or redirecting its records to
 another player. Callback scheduling remains the existing player order; source
 records retain collection order within the frame and each player's delivery.
-Native mapping and ownership changes use the frame's frozen device values.
-Processing config and bindings are evaluated after the hooks, preserving their
-control over admission of current input.
+Native mapping uses the frame's observations and value snapshots. Ownership
+changes use its frozen final device state. Processing config and bindings remain
+application state, so hooks can change admission of current input. Linked origins
+must be nondecreasing within each player's routed sequence; invalid ordering is
+rejected before callbacks. Manually supplied unlinked events retain queue-order
+delivery and final-snapshot native mapping for their player, since they do not
+provide a physical origin for transition mapping.
 
 Loading polls accumulate source observations in a private live builder and
-apply only its latest native device state. Safe collection detaches that
+preview only its latest native device state. Safe collection detaches that
 builder before callbacks start. Loading polls reached from a callback build
 the following frame and cannot perform another native refresh inside the
 current one. Focus recovery stays with its pending reset records. Explicit
 application takes its source from the supplied frame, without adding or
 automatically draining observations from the newer live builder.
+The admitted native baseline is separate from loading previews, so a preview
+cannot consume a press before creator handling at the safe boundary.
 
 Explicit ownership, mouse-mode, player reset, and unregister operations discard
 matching routed records still in the live builder. Shared physical observations
@@ -124,13 +130,65 @@ legacy recorder is unchanged. Host effects such as fullscreen, cursor, and
 relative-mouse requests also need an explicit policy before rollback can repeat
 arbitrary input hooks.
 
+## Native edges and pending actions
+
+Native controls distinguish the final held mask, fresh presses, fresh releases,
+and cancellation. Press and release can both occur in one refresh while the
+final held mask is empty. Cancellation removes a source's pending contribution
+without turning it into a physical release. Shared-source composition preserves
+an unaffected source's genuine input.
+
+| Player mask | Meaning |
+| --- | --- |
+| `keys` | Admitted final held state. |
+| `newkeys` | Fresh admitted presses for this input refresh. |
+| `releasekeys` | Fresh admitted releases for this input refresh. |
+| `playkeys` | Unconsumed native press opportunities, including a released tap awaiting native logic. |
+
+Active gameplay retains a released press until its player receives one native
+opportunity. The opportunity includes the current action and thinker; an
+animation may decline the requested action, after which the released pulse is
+retired. Joining an active game has an equivalent opportunity in the status
+update. This prevents zero-tick refreshes or the slower native think schedule
+from losing a tap. Held movement and charge duration still use the held state.
+
+Native charge attacks require an accepted ordinary Attack while the button
+remains held. Fresh Attack presses start a new charge cycle, so a short tap
+cannot inherit the timer of a cancelled hold. When a release and new press
+coalesce in one refresh, the new press invalidates older charge eligibility.
+The existing entity charge timer remains adjustable by scripts; unrelated
+uses of that timer are unchanged.
+
+Scripts remain authoritative over `playkeys`. Pending metadata only allows an
+existing bit to survive; it never restores a bit that a script or native action
+cleared. Native release opportunities are retained separately from public
+`releasekeys`, so InputAll, key scripts, and command history do not receive the
+same release on successive refreshes. Explicitly assigning `releasekeys`
+replaces that pending native release too, including an assignment of zero when
+the current public mask is already zero.
+
+Pause, menu/movie polling, freeze, entity replacement, and player resets end
+pending released gameplay actions. An input-policy reset also cancels older
+pending actions, matching its existing cancellation of command history; fresh
+admitted edges from the new refresh are processed afterward. InputAll and key
+scripts keep their current refresh cadence. Simulation tick assignment remains
+a subsequent step.
+
+Native action masks and command history still coalesce input within a refresh.
+They can represent at least one press and release of an action, but do not
+encode the count or order of repeated taps. Combined pending masks can also
+satisfy an existing multi-button native check. The physical observation stream
+retains the original order for the later tick/recording work; this change does
+not claim an ordered native action timeline.
+
 ## Hook order
 
 1. Update the event's physical input state.
 2. Run the optional `data/scripts/inputearly.c` hook.
 3. Check whether the event was handled and which processing routes are enabled.
 4. Update admitted processed state and run `data/scripts/inputevent.c`.
-5. Compose enabled native game bindings and continue existing command handling.
+5. After every player's hooks finish, publish composed native game controls and
+   continue existing command handling.
 
 Disabled routes receive no ordinary events. Disabled presses do not accumulate
 into actions to execute when their route is enabled again. The early hook stays

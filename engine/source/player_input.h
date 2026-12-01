@@ -248,12 +248,40 @@ typedef struct s_player_input
     uint64_t next_queued_sequence;
     uint64_t dispatch_time;
     uint64_t dispatch_ticks;
+    uint64_t dispatch_boundary;
     s_player_input_event *current_event;
     int dispatching;
 } s_player_input;
 
 typedef void (*player_input_callback)(s_player_input *input,
     s_player_input_event *event, void *context);
+
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Internal observation after creator callbacks. Queue identity is captured
+ * before callbacks; synthesized HOLD records use zero. Route admission means
+ * the ordinary callback path was entered. Native admission is independent of
+ * that route and reflects final handling/config before release unlatches.
+ * Cancelled identifies a RESET, device reset, or ended dispatch lifecycle
+ * during either callback.
+ * Cancellation snapshots let the backend distinguish prior source cleanup
+ * from a later fresh transition without making the observer a creator hook.
+ */
+typedef struct s_player_input_dispatch_result
+{
+    uint64_t queued_sequence;
+    uint64_t cancellation_before;
+    uint64_t cancellation_after;
+    uint32_t native_cancel_sources;
+    int route_admitted;
+    int native_admitted;
+    int cancelled;
+} s_player_input_dispatch_result;
+
+typedef void (*player_input_observer)(s_player_input *input,
+    const s_player_input_event *event,
+    const s_player_input_dispatch_result *result, void *context);
 
 /* Initialize fresh/cleared storage. Reset retains the allocated capacity;
  * free releases it and clears the object. Owning frames must not be shallow
@@ -294,6 +322,19 @@ void player_input_free(s_player_input *input);
 int player_input_set_processing(s_player_input *input, uint32_t processing);
 int player_input_enqueue(s_player_input *input,
     const s_player_input_event *event);
+/* Begin clears transients once and freezes the maximum exclusive queue
+ * boundary. Step drains a smaller captured boundary without clearing state
+ * or generating HOLD. End emits HOLD once and closes the active delivery.
+ * Nested delivery of the same player is rejected during callbacks/observers.
+ * All routes must be staged before capturing the backend's frame boundaries.
+ */
+int player_input_dispatch_begin(s_player_input *input, uint64_t boundary,
+    uint64_t time, uint64_t ticks);
+size_t player_input_dispatch_step(s_player_input *input, uint64_t boundary,
+    player_input_callback early, player_input_callback normal,
+    player_input_observer observer, void *context);
+void player_input_dispatch_end(s_player_input *input, player_input_callback early,
+    player_input_callback normal, player_input_observer observer, void *context);
 void player_input_dispatch(s_player_input *input, uint64_t time, uint64_t ticks,
     player_input_callback early, player_input_callback normal, void *context);
 /* An exclusive queue cutoff captured before any player's callbacks run keeps

@@ -919,6 +919,71 @@ static void player_input_system_init(void)
         player_input_event_callback, NULL);
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Retire released native pulses after one opportunity or a context fence.
+ * Held playkeys retain the existing native consumption behavior. Keeping
+ * this outside player_think covers its early returns and takeaction users.
+ */
+static void player_native_input_finish(s_player *acting_player)
+{
+    acting_player->playkeys = native_input_pending_finish(
+        &acting_player->native_input_pending, acting_player->playkeys,
+        acting_player->keys & ~acting_player->disablekeys);
+}
+
+/* Context changes end charge eligibility without changing stalltime, which
+ * other entity actions and creator scripts use for their own timing. */
+static void player_native_input_fence(s_player *acting_player)
+{
+    native_input_pending_cancel(&acting_player->native_input_pending, UINT64_MAX);
+    player_native_input_finish(acting_player);
+    acting_player->native_input_retaining = 0;
+}
+
+static void player_native_input_sync_entity(s_player *acting_player)
+{
+    if(acting_player->native_input_entity != acting_player->ent)
+    {
+        player_native_input_fence(acting_player);
+        acting_player->native_input_entity = acting_player->ent;
+    }
+}
+
+/* Damon V. Caskey - 2026-11-30
+ * Start only at the existing ordinary Attack path, after native acceptance.
+ * Completed taps can still attack, but cannot charge using an older timer.
+ * Scripts retain control of stalltime while the accepted hold is eligible.
+ */
+static void player_native_input_charge_start(s_player *acting_player,
+    entity *acting_entity)
+{
+    acting_entity->stalltime = _time;
+    acting_player->native_input_pending.charge_eligible &= ~FLAG_ATTACK;
+    if(acting_player->native_input_retaining &&
+       (acting_player->keys & ~acting_player->disablekeys & FLAG_ATTACK))
+        acting_player->native_input_pending.charge_eligible |= FLAG_ATTACK;
+}
+
+static int player_native_input_charge_ready(const s_player *acting_player,
+    const entity *acting_entity, uint64_t charge_ticks)
+{
+    return (acting_player->native_input_pending.release & FLAG_ATTACK) &&
+        (acting_player->native_input_pending.charge_eligible & FLAG_ATTACK) &&
+        acting_entity->stalltime && acting_entity->stalltime <= _time &&
+        _time - acting_entity->stalltime > charge_ticks;
+}
+
+static s_player *player_native_input_owner(entity *acting_entity)
+{
+    if(!acting_entity || acting_entity->playerindex < 0 ||
+       acting_entity->playerindex >= MAX_PLAYERS ||
+       player[acting_entity->playerindex].ent != acting_entity)
+        return NULL;
+    return &player[acting_entity->playerindex];
+}
+
 /* Player resets used to erase the entire array. Device configuration and
  * queue storage belong to the player's session, so reset their transient
  * input state explicitly and clear only the preceding player bookkeeping.
@@ -1501,7 +1566,7 @@ void unfrozen(entity *e)
 int is_frozen(entity *e)
 {
     return ((textbox && e->modeldata.type != TYPE_TEXTBOX) ||
-						 (smartbomber && e != smartbomber && e->modeldata.type != TYPE_TEXTBOX) || (self->frozen && self->freezetime > _time));
+						 (smartbomber && e != smartbomber && e->modeldata.type != TYPE_TEXTBOX) || (e->frozen && e->freezetime > _time));
 }
 
 // This method is called once when the engine is shutting down, do not use it multiple times
@@ -26079,6 +26144,8 @@ void updatestatus() {
         if(player[i].ent) {    
             continue;        
         } 
+
+        player_native_input_sync_entity(&player[i]);
         
         if(player[i].joining && player[i].name[0]) {
             model = findmodel(player[i].name);
@@ -26195,6 +26262,11 @@ void updatestatus() {
             }
         }
     }
+
+    /* The join path is a native input consumer too. It runs on logic ticks,
+     * so a released Start tap may have waited through zero-tick refreshes. */
+    for(i = 0; i < set->maxplayers; ++i)
+        if(!player[i].ent) player_native_input_finish(&player[i]);
 
     /* Get display time from time remaining and cap to 0 - 99 */
     display_time = (timeleft / global_config.counter_speed);
@@ -33048,6 +33120,20 @@ int check_in_screen()
 
 void check_ai()
 {
+    entity *native_entity = self;
+    s_player *native_player = player_native_input_owner(native_entity);
+    if(native_player)
+    {
+        player_native_input_sync_entity(native_player);
+        native_player->native_input_pending.press &= native_player->playkeys;
+        native_input_pending_cancel(&native_player->native_input_pending,
+                                    native_player->disablekeys);
+        native_player->playkeys &= ~native_player->disablekeys;
+        if(freezeall || native_entity->noaicontrol || is_frozen(native_entity) ||
+           (native_entity->death_state & DEATH_STATE_DEAD) ||
+           native_player->input.reset_game)
+            player_native_input_fence(native_player);
+    }
     if(self->nextthink <= _time && !endgame)
     {
         self->update_mark |= UPDATE_MARK_CHECK_AI; //mark it
@@ -33071,6 +33157,12 @@ void check_ai()
                 self->think();
             }
         }
+
+        /* One native opportunity includes takeaction and every early return
+         * from the thinker. Retire before thinkscript, whose explicit writes
+         * may deliberately prepare input for a subsequent opportunity. */
+        if(native_player && native_player->ent == native_entity)
+            player_native_input_finish(native_player);
 
         // Execute think script
         execute_think_script(self);
@@ -34493,6 +34585,8 @@ void update_ents()
             // expand _time incase being frozen
             if(is_frozen(self))
             {
+                s_player *native_player = player_native_input_owner(self);
+                if(native_player) player_native_input_fence(native_player);
                 expand_time(self);
             }
             else
@@ -47667,18 +47761,21 @@ void player_think()
     * Charge attack (hold Attack & release).
     */
 
-    if((acting_player->releasekeys & FLAG_ATTACK))
+    if((acting_player->native_input_pending.release & FLAG_ATTACK))
     {
-        if(acting_entity->stalltime && notinair &&
-                ((validanim(acting_entity, ANI_CHARGEATTACK) && acting_entity->stalltime + (global_config.game_speed * acting_entity->modeldata.animation[ANI_CHARGEATTACK]->charge_time) < _time) ||
-                 (!validanim(acting_entity, ANI_CHARGEATTACK) && validanim(acting_entity, animattacks[acting_entity->modeldata.atchain[acting_entity->modeldata.chainlength - 1] - 1])
-                  && acting_entity->modeldata.chainlength > 0 && acting_entity->stalltime + (global_config.game_speed * acting_entity->modeldata.animation[animattacks[acting_entity->modeldata.atchain[acting_entity->modeldata.chainlength - 1] - 1]]->charge_time) < _time)))
+        if(notinair &&
+                ((validanim(acting_entity, ANI_CHARGEATTACK) && player_native_input_charge_ready(acting_player, acting_entity,
+                    global_config.game_speed * acting_entity->modeldata.animation[ANI_CHARGEATTACK]->charge_time)) ||
+                 (!validanim(acting_entity, ANI_CHARGEATTACK) && acting_entity->modeldata.chainlength > 0
+                  && validanim(acting_entity, animattacks[acting_entity->modeldata.atchain[acting_entity->modeldata.chainlength - 1] - 1]) && player_native_input_charge_ready(acting_player, acting_entity,
+                    global_config.game_speed * acting_entity->modeldata.animation[animattacks[acting_entity->modeldata.atchain[acting_entity->modeldata.chainlength - 1] - 1]]->charge_time))))
         {
             acting_entity->takeaction = common_attack_proc;
             set_attacking(acting_entity);
             acting_entity->velocity.x = acting_entity->velocity.z = 0;
 
             acting_entity->stalltime = 0;
+            acting_player->native_input_pending.charge_eligible &= ~FLAG_ATTACK;
             acting_entity->combostep[0] = 0;
 
             if(global_sample_list.punch >= 0)
@@ -47697,6 +47794,7 @@ void player_think()
             goto endthinkcheck;
         }
         acting_entity->stalltime = 0;
+        acting_player->native_input_pending.charge_eligible &= ~FLAG_ATTACK;
     }
 
     /*
@@ -47708,6 +47806,7 @@ void player_think()
     {
         acting_player->playkeys &= ~FLAG_ATTACK;
         acting_entity->stalltime = 0;    // Disable the attack3 stalltime
+        acting_player->native_input_pending.charge_eligible &= ~FLAG_ATTACK;
 
         if((acting_entity->ducking & DUCK_ACTIVE) && validanim(acting_entity, ANI_DUCKATTACK) && PLAYER_MIN_Z == PLAYER_MAX_Z) //acting_player->keys & FLAG_MOVEDOWN
         {
@@ -47818,8 +47917,8 @@ void player_think()
             goto endthinkcheck;
         }
 
-        // Use stalltime to charge end-move
-        acting_entity->stalltime = _time;
+        // Retain the shared timer while marking this accepted held charge.
+        player_native_input_charge_start(acting_player, acting_entity);
         acting_entity->velocity.x = acting_entity->velocity.z = 0;
 
         if( acting_entity->weapent &&
@@ -50307,6 +50406,8 @@ void spawnplayer(int index)
     int xc, zc, find = 0;
     index &= 3;
 
+    player_native_input_fence(&player[index]);
+
 //    model = find_model(player[index].name);
 //    if(model == NULL) return;
 
@@ -50435,6 +50536,7 @@ void spawnplayer(int index)
     ///////////////////////////////////////////////////////////////////////
     currentspawnplayer = index;
     player[index].ent = smartspawn(&p);
+    player[index].native_input_entity = player[index].ent;
 
     if(player[index].ent == NULL)
     {
@@ -51540,6 +51642,8 @@ static void player_input_cancel_native(s_player *acting_player,
         acting_player->newkeys &= ~cancelled;
         acting_player->playkeys &= ~cancelled;
         acting_player->releasekeys &= ~cancelled;
+        native_input_pending_cancel(&acting_player->native_input_pending,
+                                    cancelled);
         if(cancelled & (FLAG_MOVELEFT | FLAG_MOVERIGHT))
             command_cancelled |= FLAG_FORWARD | FLAG_BACKWARD;
         acting_player->command_input_hold_start_valid &= ~command_cancelled;
@@ -51552,18 +51656,74 @@ static void player_input_cancel_native(s_player *acting_player,
             }
         if(acting_player->input.reset_game)
         {
-            /* Route changes end pending combinations while preserving
-             * unaffected held controls and their charging duration. */
+            /* Route changes end pending combinations and charge eligibility
+             * while preserving unaffected held controls. */
             memset(acting_player->command_input_history, 0,
                 sizeof(acting_player->command_input_history));
             acting_player->command_input_count = 0;
             acting_player->command_input_index = 0;
+            /* Completed taps have no held contribution left for the backend
+             * to cancel. A reset ends their older native opportunities too,
+             * just as it ends pending command combinations. Fresh admitted
+             * edges from this refresh are assigned after this fence. */
+            player_native_input_fence(acting_player);
         }
     }
     acting_player->input.reset_game = 0;
 }
 
-void inputrefresh(int playrecmode) {
+/*
+ * Damon V. Caskey
+ * 2026-11-30
+ * Native results carry explicit edges: a complete tap can have both edges
+ * with no final held bit. Public script edges stay local to this refresh.
+ * Pending metadata only permits authoritative playkeys to survive until a
+ * native opportunity; it can never restore a bit cleared by a script.
+ */
+static void player_input_refresh_native(s_player *acting_player,
+    const s_playercontrols *controls, int playrecmode, int retain)
+{
+    key_mask_t pressed;
+    acting_player->native_input_retaining = retain;
+    if(playrecmode != A_REC_PLAY)
+    {
+        acting_player->releasekeys = (controls->releasedkeyflags |
+            (acting_player->keys & ~controls->keyflags)) & ~acting_player->disablekeys;
+        acting_player->keys = controls->keyflags & ~acting_player->disablekeys;
+        acting_player->newkeys = controls->newkeyflags & ~acting_player->disablekeys;
+        pressed = acting_player->newkeys;
+    }
+    else
+    {
+        /* INP10 supplies post-InputAll masks before this refresh. Preserve a
+         * recorded released playkey as a native opportunity, including when
+         * it is absent from the recorded final held mask. */
+        acting_player->releasekeys |= controls->releasedkeyflags |
+            (acting_player->prevkeys & ~controls->keyflags);
+        acting_player->releasekeys &= ~acting_player->disablekeys;
+        acting_player->keys |= controls->keyflags & ~acting_player->disablekeys;
+        acting_player->newkeys |= controls->newkeyflags & ~acting_player->disablekeys;
+        pressed = acting_player->newkeys | acting_player->playkeys;
+    }
+    /* Masks coalesce order within a refresh. Any fresh Attack press begins
+     * a new charge cycle, even alongside release, so it cannot spend timing
+     * from an older hold. Retained INP10 playkeys alone are not new presses. */
+    acting_player->native_input_pending.charge_eligible &=
+        ~(acting_player->newkeys & FLAG_ATTACK);
+    acting_player->playkeys = native_input_pending_refresh(
+        &acting_player->native_input_pending, acting_player->playkeys,
+        acting_player->keys, pressed, acting_player->disablekeys, retain);
+}
+
+static void player_input_commit_native(s_player *acting_player)
+{
+    acting_player->native_input_pending.press &= acting_player->playkeys;
+    if(acting_player->native_input_retaining)
+        native_input_pending_add_release(&acting_player->native_input_pending,
+            acting_player->releasekeys, acting_player->disablekeys);
+}
+
+static void inputrefresh_game(int playrecmode, int retain_native) {
 
     int p;
     s_player *acting_player;
@@ -51578,32 +51738,23 @@ void inputrefresh(int playrecmode) {
     {
         acting_player = player + p;
 
+        player_native_input_sync_entity(acting_player);
+
         player_input_cancel_native(acting_player,
             playercontrolpointers[p]->cancelledkeyflags, playrecmode);
         playercontrolpointers[p]->cancelledkeyflags = 0;
 
-        if (playrecmode != A_REC_PLAY) {
-
-            acting_player->releasekeys = (playercontrolpointers[p]->keyflags | acting_player->keys) - playercontrolpointers[p]->keyflags;
-            acting_player->releasekeys &= ~acting_player->disablekeys;
-            acting_player->keys = playercontrolpointers[p]->keyflags & ~acting_player->disablekeys;
-            acting_player->newkeys = playercontrolpointers[p]->newkeyflags & ~acting_player->disablekeys;
-            acting_player->playkeys |= acting_player->newkeys;
-            acting_player->playkeys &= acting_player->keys;
-            acting_player->playkeys &= ~acting_player->disablekeys;
-        
-        } else {
-            // in play mode: add pressed keys to rec keys
-            acting_player->releasekeys |= (playercontrolpointers[p]->keyflags | acting_player->prevkeys) - playercontrolpointers[p]->keyflags;
-            acting_player->releasekeys &= ~acting_player->disablekeys;
-            acting_player->keys |= playercontrolpointers[p]->keyflags & ~acting_player->disablekeys;
-            acting_player->newkeys |= playercontrolpointers[p]->newkeyflags & ~acting_player->disablekeys;
-            acting_player->playkeys |= acting_player->newkeys;
-            acting_player->playkeys &= acting_player->keys;
-            acting_player->playkeys &= ~acting_player->disablekeys;
-        }
+        player_input_refresh_native(acting_player, playercontrolpointers[p],
+            playrecmode, retain_native && level &&
+            p < levelsets[current_set].maxplayers && !freezeall && !endgame &&
+            ((!acting_player->ent && level->type != 2) ||
+             (acting_player->ent && acting_player->ent->exists &&
+              !acting_player->ent->noaicontrol &&
+              !(acting_player->ent->death_state & DEATH_STATE_DEAD) &&
+              !is_frozen(acting_player->ent))));
 				
 		execute_input_scripts(p);		
+        player_input_commit_native(acting_player);
 
         /*
         * Reset command sequence if the last command was
@@ -51660,15 +51811,17 @@ void inputrefresh(int playrecmode) {
 
             if(input_event.press) {
                 /*
-                * Capture inputs still held at this positive
-                * edge. The configurable command matcher
+                * Include the fresh press even when its release
+                * occurred within this refresh. Mask-based history
+                * coalesces those edges; the physical source frame
+                * retains their full order. The command matcher
                 * applies each step's chord_time to their
                 * recorded press times. Hard-coded commands
                 * continue to inspect input_event.press only.
                 */
                 input_event.press_chord =
                     command_input_resolve_direction(
-                        acting_player->keys,
+                        acting_player->keys | acting_player->newkeys,
                         acting_player->ent
                     );
             }
@@ -51684,7 +51837,7 @@ void inputrefresh(int playrecmode) {
                 || input_event.hold
                 || input_event.release) {
 
-                input_event.ticks = timer_gettick();
+                input_event.ticks = acting_player->input.dispatch_ticks;
                 command_input_history_push(acting_player, &input_event);
 
                 if(acting_player->ent) {
@@ -51703,6 +51856,12 @@ void inputrefresh(int playrecmode) {
         
     }
 
+}
+
+/* Standalone menu/movie polling has no pending gameplay opportunity. */
+void inputrefresh(int playrecmode)
+{
+    inputrefresh_game(playrecmode, 0);
 }
 
 void execute_keyscripts()
@@ -52246,6 +52405,15 @@ int playRecordedInputs()
             freeRecordedInputs();
             return 0;
         }
+        /* Damon V. Caskey - 2026-11-30.
+         * The first decoded record starts a new input context. Discard old
+         * live opportunities before assigning its masks, including a release
+         * whose public refresh edge has already expired. Normal EOF must not
+         * cancel the final assigned record's still-pending opportunity. */
+        for(p = 0; p < MAX_PLAYERS; ++p)
+        {
+            native_input_pending_cancel(&player[p].native_input_pending, UINT64_MAX);
+        }
         if(playrecstatus->totsynctime)
         {
             _time = playrecstatus->starttime;
@@ -52385,7 +52553,8 @@ void update(int ingame, int usevwait)
             stopRecordInputs();
         }
     }
-    inputrefresh(playrecstatus->status);
+    inputrefresh_game(playrecstatus->status,
+        ingame == 1 && level && !_pause && !check_in_screen());
 #ifdef WEBM
     movie_playback_update(
         (bothnewkeys & (FLAG_ESC | FLAG_ANYBUTTON)) != 0
@@ -53980,6 +54149,14 @@ static void check_victory_pose()
 int playlevel(char *filename)
 {
     int i, type, p_alive = 0;
+
+    /* Joining may be disabled for an entire scene/level. End every player's
+     * old opportunity here, including slots with no entity or remaining life,
+     * before loading callbacks can establish input for the next level. */
+    for(i = 0; i < MAX_PLAYERS; ++i)
+    {
+        player_native_input_fence(&player[i]);
+    }
 
     kill_all();
 

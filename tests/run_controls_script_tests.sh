@@ -41,13 +41,18 @@ VERSION_HEADER
     test_flags+=("-I$test_build_dir/include")
 fi
 
-# Extract the exact dispatch definition from the engine translation unit.
+# Extract the exact dispatch and native opportunity helpers from the engine.
 python3 - "$test_build_dir/controls_input_dispatch.inc" <<'PY'
 import pathlib, re, sys
 source = pathlib.Path('engine/openbor.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
 parts = []
-for name in ('execute_input_scripts', 'player_input_cancel_native'):
+for name in ('player_native_input_finish', 'player_native_input_fence',
+             'player_native_input_sync_entity', 'player_native_input_charge_start',
+             'player_native_input_charge_ready',
+             'execute_input_scripts', 'player_input_cancel_native',
+             'player_input_refresh_native', 'player_input_commit_native',
+             'is_frozen'):
     matches = list(re.finditer(r'(?m)^(?:static )?(?:float|int|void) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected exactly one production definition of {name}')

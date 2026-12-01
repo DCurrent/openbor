@@ -8412,6 +8412,16 @@ HRESULT openbor_changeplayerproperty(ScriptVariant **varlist , ScriptVariant **p
     {
         if(arg->vt == VT_PTR || arg->vt == VT_EMPTY)
         {
+            if(player[index].ent != (entity *)arg->ptrVal)
+            {
+                native_input_pending_cancel(&player[index].native_input_pending,
+                                            UINT64_MAX);
+                player[index].playkeys = native_input_pending_finish(
+                    &player[index].native_input_pending, player[index].playkeys,
+                    player[index].keys & ~player[index].disablekeys);
+                player[index].native_input_retaining = 0;
+                player[index].native_input_entity = (entity *)arg->ptrVal;
+            }
             player[index].ent = (entity *)arg->ptrVal;
         }
         else
@@ -8553,6 +8563,8 @@ HRESULT openbor_changeplayerproperty(ScriptVariant **varlist , ScriptVariant **p
         if(SUCCEEDED(ScriptVariant_IntegerValue(arg, &ltemp)))
         {
             player[index].disablekeys = (LONG)ltemp;
+            native_input_pending_cancel(&player[index].native_input_pending,
+                                        player[index].disablekeys);
         }
         else
         {
@@ -8565,6 +8577,7 @@ HRESULT openbor_changeplayerproperty(ScriptVariant **varlist , ScriptVariant **p
         if(SUCCEEDED(ScriptVariant_IntegerValue(arg, &ltemp)))
         {
             player[index].playkeys = (LONG)ltemp;
+            player[index].native_input_pending.press &= player[index].playkeys;
         }
         else
         {
@@ -8632,6 +8645,13 @@ HRESULT openbor_changeplayerproperty(ScriptVariant **varlist , ScriptVariant **p
         if(SUCCEEDED(ScriptVariant_IntegerValue(arg,&ltemp)))
         {
             player[index].releasekeys = (LONG)ltemp;
+            /* Damon V. Caskey - 2026-11-30
+             * An explicit replacement is authoritative even when the public
+             * refresh edge was already zero. Otherwise a hidden pending
+             * native release could outlive the creator's cancellation. */
+            native_input_pending_set_release(&player[index].native_input_pending,
+                player[index].native_input_retaining
+                    ? player[index].releasekeys & ~player[index].disablekeys : 0);
         }
         else
         {

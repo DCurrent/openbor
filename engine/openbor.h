@@ -20,6 +20,7 @@
 
 #include    <stdint.h>
 #include    "source/player_input.h"
+#include    "source/native_input.h"
 #include    "source/gamelib/entity_pool.h"
 #include    "source/gamelib/meshmap.h"
 #include    "source/gamelib/meshmap_entity.h"
@@ -4092,6 +4093,15 @@ typedef struct
     // Meta data.
     s_meta_data*    meta_data;              // User defiend data.
     int			    meta_tag;	            // User defined int.
+
+    /* Damon V. Caskey - 2026-11-30
+     * Fresh script edges remain refresh-local. These native opportunities
+     * survive skipped logic/think iterations without restoring playkeys
+     * consumed by scripts. Accepted held charges remain eligible across
+     * opportunities; entity/context changes end their lifetime too. */
+    s_native_input_pending native_input_pending;
+    entity *native_input_entity;
+    int native_input_retaining;
 
     /* Damon V. Caskey - 2026-11-30
      * Device input belongs to the player, independently of its current

@@ -92,6 +92,8 @@
 typedef struct{
 	int		settings[JOY_MAX_INPUTS];
 	u64		keyflags, newkeyflags;
+    /* Genuine native release edges, including a tap completed in this batch. */
+    u64         releasedkeyflags;
     /* Removed native actions whose sources were cancelled, rather than
      * physically released. The engine consumes this mask at inputrefresh. */
     u64         cancelledkeyflags;
