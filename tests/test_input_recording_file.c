@@ -126,7 +126,11 @@ size_t fixture_fread(void *destination, size_t size, size_t count, FILE *stream)
 {
     if(fail_io(stream, FIXTURE_IO_READ))
     {
-        if(size && count && size * count > 1) (void)fread(destination, 1, size * count / 2, stream);
+        if(size && count && size * count > 1)
+        {
+            size_t partial = size * count / 2;
+            CHECK(fread(destination, 1, partial, stream) == partial);
+        }
         return 0;
     }
     return fread(destination, size, count, stream);
@@ -136,7 +140,11 @@ size_t fixture_fwrite(const void *source, size_t size, size_t count, FILE *strea
 {
     if(fail_io(stream, FIXTURE_IO_WRITE))
     {
-        if(size && count && size * count > 1) (void)fwrite(source, 1, size * count / 2, stream);
+        if(size && count && size * count > 1)
+        {
+            size_t partial = size * count / 2;
+            CHECK(fwrite(source, 1, partial, stream) == partial);
+        }
         return 0;
     }
     return fwrite(source, size, count, stream);

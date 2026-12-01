@@ -23,10 +23,7 @@ for test_source in player_input input_timeline input_recording input_recording_f
     test_object="$test_build_dir/$test_source.o"
     test_io_flags=()
     if [[ $test_source == input_recording_file ]]; then
-        test_io_flags=(-Dfread=fixture_fread -Dfwrite=fixture_fwrite -Dfgetc=fixture_fgetc
-            -Dfflush=fixture_fflush
-            -Dfgetpos=fixture_fgetpos -Dfsetpos=fixture_fsetpos
-            -Dferror=fixture_ferror -Dfeof=fixture_feof)
+        test_io_flags=(-include tests/input_recording_file_io_hooks.h)
     fi
     "$test_compiler" "${test_flags[@]}" \
         -Dmalloc=fixture_malloc -Dcalloc=fixture_calloc -Drealloc=fixture_realloc -Dfree=fixture_free \
