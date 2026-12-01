@@ -78,8 +78,10 @@ jobs:
         bash tests/run_input_recording_tests.sh
         bash tests/run_input_recording_file_tests.sh
         bash tests/run_input_recording_session_tests.sh
+        bash tests/run_input_recording_script_tests.sh
         bash tests/run_native_input_pending_tests.sh
         bash tests/run_input_tick_engine_tests.sh
+        bash tests/run_input_session_engine_tests.sh
         bash tests/run_player_input_script_tests.sh
         bash tests/run_input_recorder_tests.sh
     - name: Native GPU regression tests

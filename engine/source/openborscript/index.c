@@ -308,6 +308,18 @@ const char *Script_GetFunctionName(void *functionRef)
     {
         return "get_player_input_object";
     }
+    else if (functionRef == ((void *)openbor_create_input_recording_session))
+    {
+        return "create_input_recording_session";
+    }
+    else if (functionRef == ((void *)openbor_input_recording_session_command))
+    {
+        return "input_recording_session_command";
+    }
+    else if (functionRef == ((void *)openbor_get_input_recording_session_property))
+    {
+        return "get_input_recording_session_property";
+    }
     else if (functionRef == ((void *)openbor_get_player_input_property))
     {
         return "get_player_input_property";
@@ -1537,6 +1549,14 @@ void Script_LoadSystemFunctions()
         (void*)openbor_get_input_event_property, "get_input_event_property");
     List_InsertAfter(&theFunctionList,
         (void*)openbor_set_input_event_property, "set_input_event_property");
+
+    /* Damon V. Caskey - 2026-12-01: creator-owned tick recording sessions. */
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_create_input_recording_session, "create_input_recording_session");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_input_recording_session_command, "input_recording_session_command");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_get_input_recording_session_property, "get_input_recording_session_property");
 
     /* Command input history and configurable command steps. */
     List_InsertAfter(

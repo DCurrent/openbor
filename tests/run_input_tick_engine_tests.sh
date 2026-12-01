@@ -58,6 +58,7 @@ if not drain:
     raise SystemExit('Expected production legacy drain state')
 parts.append(drain.group())
 for name in ('player_native_input_finish', 'player_native_input_fence',
+             'player_input_try_end_tick_context',
              'player_input_end_tick_context', 'player_input_tick_policy',
              'player_input_prepare_update', 'player_input_begin_tick',
              'player_input_tick_context_valid', 'player_input_commit_tick',

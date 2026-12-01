@@ -14,8 +14,9 @@ rollback checkpoint. Binding integers retain their values for interpretation
 by a compatible input backend.
 
 INP10 remains a separate legacy format with its existing commands and reader.
-The new codec has C entry points; it does not add creator script commands or a
-recording/playback UI.
+The codec has C entry points, while the owned session layer supplies
+[creator script commands](input-recording-script.md). Modules choose their
+own recording/playback interface; the codec does not add an engine menu.
 
 ## C interface and ownership
 

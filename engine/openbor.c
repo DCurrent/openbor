@@ -27,6 +27,7 @@
 #include "video_settings.h"
 #include "source/bitmask.h" // Inline bitmask utility functions.
 #include "source/openborscript/player_input.h"
+#include "source/openborscript/input_recording.h"
 #include <inttypes.h>
 #include <stdbool.h>
 #include <ctype.h>
@@ -876,6 +877,7 @@ Script loading_script;		// in loading screen
 Script input_script_all;  //keyscript for all players
 Script input_early_script;   // device interception before player processing flags
 Script input_event_script;   // device events admitted by player processing flags
+static Script input_session_script; // creator control before source admission
 Script key_script_all;		//keyscript for all players
 Script score_script_all;    //score listener for all players
 Script join_script_all;     //join listener for all players
@@ -908,6 +910,7 @@ static void player_input_event_callback(s_player_input *input,
 static void player_input_end_tick_context(void);
 static int player_input_tick_context_valid(void);
 void execute_keyscripts(void);
+u32 getinterval(void);
 
 static void player_input_system_init(void)
 {
@@ -1012,6 +1015,236 @@ static void player_input_system_exit(void)
         player_input_free(&player[index].input);
     }
 }
+
+/* INPUT_SESSION_ENGINE_BOUNDARY_BEGIN */
+/*
+ * Damon V. Caskey
+ * 2026-12-01
+ * Session commands belong to an outer-update control callback, outside every
+ * assigned simulation tick. Keep that callback reachable when playback has
+ * stopped at EOF or failed. Ordinary gameplay hooks must never be repeated
+ * merely to let a creator inspect or release a blocked source.
+ */
+typedef struct s_input_session_control
+{
+    int active;
+    int in_game;
+    int blocked;
+    int source_changed;
+    e_input_replay_result input_result;
+} s_input_session_control;
+
+static s_input_session_control input_session_control =
+{
+    .input_result = INPUT_REPLAY_READY
+};
+
+int input_recording_script_commands_allowed(void)
+{
+    /* Synchronous entity or nested-script callbacks do not inherit the
+     * control callback's authority to replace the input source. */
+    return input_session_control.active && pcurrentscript == &input_session_script;
+}
+
+static int player_input_session_can_start(void)
+{
+    return input_session_control.in_game == 1 && level && !_pause && !endgame &&
+        !(goto_mainmenu_flag & 1) &&
+        !check_in_screen() && playrecstatus && playrecstatus->status == A_REC_STOP;
+}
+
+/*
+ * The backend resets device delivery and playercontrols, but the engine owns
+ * native masks, retained opportunities and command history. Establish their
+ * matching empty baseline without touching the player or entity world state.
+ * In particular, an old held key must not synthesize a release in the first
+ * recorded tick. Passive observer start/stop never calls this function.
+ */
+static void player_input_session_reset_native(void)
+{
+    int index;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        s_player *acting_player = &player[index];
+        acting_player->keys = 0;
+        acting_player->newkeys = 0;
+        acting_player->playkeys = 0;
+        acting_player->releasekeys = 0;
+        acting_player->prevkeys = 0;
+        memset(&acting_player->native_input_pending, 0,
+            sizeof(acting_player->native_input_pending));
+        acting_player->native_input_entity = acting_player->ent;
+        acting_player->native_input_retaining = 0;
+        memset(acting_player->command_input_history, 0,
+            sizeof(acting_player->command_input_history));
+        memset(acting_player->command_input_hold_start_time, 0,
+            sizeof(acting_player->command_input_hold_start_time));
+        memset(acting_player->command_input_hold_trigger_time, 0,
+            sizeof(acting_player->command_input_hold_trigger_time));
+        acting_player->command_input_hold_start_valid = 0;
+        acting_player->command_input_hold_trigger_valid = 0;
+        acting_player->command_input_count = 0;
+        acting_player->command_input_index = 0;
+    }
+    bothkeys = 0;
+    bothnewkeys = 0;
+}
+
+e_input_recording_session_result input_recording_script_reset_live(
+    s_input_recording_session *session, int relative_supported)
+{
+    e_input_recording_session_result result;
+    if(!input_recording_script_commands_allowed()) return INPUT_SESSION_BUSY;
+    if(!player_input_session_can_start())
+    {
+        s_input_source_status source;
+        control_get_input_source_status(&source);
+        /* Explicit stop can fail while reconciling host modes in a menu.
+         * Permit recovery of that failed live backend there; otherwise its
+         * blocked immediate input could prevent reaching gameplay again.
+         * Core ownership and idle checks still apply, and recording/playback
+         * starts retain their ordinary gameplay eligibility requirement. */
+        if(!source.source_failed) return INPUT_SESSION_INVALID_STATE;
+    }
+    player_input_system_init();
+    result = input_recording_session_reset_live(session, playercontrolpointers,
+        MAX_PLAYERS, _time, relative_supported);
+    if(result == INPUT_SESSION_OK)
+    {
+        player_input_session_reset_native();
+        input_session_control.source_changed = 1;
+    }
+    return result;
+}
+
+e_input_recording_session_result input_recording_script_start_recording(
+    s_input_recording_session *session)
+{
+    if(!input_recording_script_commands_allowed()) return INPUT_SESSION_BUSY;
+    if(!player_input_session_can_start()) return INPUT_SESSION_INVALID_STATE;
+    player_input_system_init();
+    return input_recording_session_start_recording(session, playercontrolpointers,
+        MAX_PLAYERS);
+}
+
+e_input_recording_session_result input_recording_script_start_playback(
+    s_input_recording_session *session)
+{
+    e_input_recording_session_result result;
+    if(!input_recording_script_commands_allowed()) return INPUT_SESSION_BUSY;
+    if(!player_input_session_can_start()) return INPUT_SESSION_INVALID_STATE;
+    player_input_system_init();
+    result = input_recording_session_start_playback(session, playercontrolpointers,
+        MAX_PLAYERS, _time);
+    if(result == INPUT_SESSION_OK)
+    {
+        player_input_session_reset_native();
+        input_session_control.source_changed = 1;
+    }
+    return result;
+}
+
+e_input_recording_session_result input_recording_script_stop_playback(
+    s_input_recording_session *session)
+{
+    e_input_recording_session_result result;
+    int playback_selected;
+    if(!input_recording_script_commands_allowed()) return INPUT_SESSION_BUSY;
+    playback_selected = control_input_playback_active();
+    result = input_recording_session_stop_playback(session);
+    if(playback_selected && !control_input_playback_active())
+    {
+        /* Stop can detach before host-mode reconciliation fails. Defer this
+         * changed source too; only explicit reset can recover that failure.
+         * An already detached, idempotent stop must not erase live controls
+         * or keep postponing admission on every later control callback. */
+        input_session_control.source_changed = 1;
+        if(result == INPUT_SESSION_OK) player_input_session_reset_native();
+    }
+    else if(result == INPUT_SESSION_OK && input_session_control.blocked)
+    {
+        /* World/player teardown may already have released the cursor. An
+         * explicit successful stop can acknowledge its retained terminal
+         * boundary without resetting native state or requiring gameplay to
+         * be eligible for a new controlled start. The cleared blocked marker
+         * keeps later idempotent stops from postponing every update. */
+        input_session_control.source_changed = 1;
+    }
+    return result;
+}
+
+static void player_input_session_source_block(e_input_replay_result result,
+    const char *failure_message)
+{
+    input_session_control.blocked = 1;
+    input_session_control.input_result = result;
+    /* Admission may have stopped after a creator queued drawing. No blocked
+     * path presents or repeats gameplay hooks, so discard that work now. */
+    spriteq_clear();
+    if(result == INPUT_REPLAY_ERROR && !Script_IsInitialized(&input_session_script))
+    {
+        borShutdown(1, "%s", failure_message);
+    }
+}
+
+static void player_input_session_source_ready(void)
+{
+    input_session_control.blocked = 0;
+    input_session_control.input_result = INPUT_REPLAY_READY;
+}
+
+/* Return true when recovery changed a previously blocked source. The caller
+ * then ends this outer update before source preparation or gameplay hooks.
+ * Timing still advances while blocked, so resuming does not replay elapsed
+ * wall time as simulation catch-up. This hook is control-only: it neither
+ * pumps live replay-menu input nor supplies a presentation phase. */
+static int player_input_session_update_boundary(int ingame)
+{
+    int was_blocked = input_session_control.blocked;
+    input_session_control.source_changed = 0;
+    if(Script_IsInitialized(&input_session_script))
+    {
+        ScriptVariant value;
+        input_session_control.active = 1;
+        input_session_control.in_game = ingame;
+        ScriptVariant_Init(&value);
+        ScriptVariant_ChangeType(&value, VT_INTEGER);
+        value.lVal = player_input_session_can_start();
+        Script_Set_Local_Variant(&input_session_script, "can_start", &value);
+        value.lVal = ingame == 1 && level != NULL;
+        Script_Set_Local_Variant(&input_session_script, "in_game", &value);
+        value.lVal = input_session_control.input_result;
+        Script_Set_Local_Variant(&input_session_script, "input_result", &value);
+        value.lVal = input_session_control.blocked;
+        Script_Set_Local_Variant(&input_session_script, "blocked", &value);
+        Script_Execute(&input_session_script);
+        ScriptVariant_Clear(&value);
+        input_session_control.active = 0;
+        input_session_control.in_game = 0;
+    }
+    getinterval();
+    if(was_blocked && input_session_control.source_changed)
+    {
+        s_input_source_status source;
+        control_get_input_source_status(&source);
+        /* The recovery update still ends here. A successful explicit return
+         * consumes the blocked marker so a creator's if(blocked) handler does
+         * not reset and defer forever. The session retains its terminal
+         * completion independently. Failed host reconciliation remains a
+         * blocked error until the creator explicitly recovers it. */
+        if(source.source_failed)
+        {
+            input_session_control.input_result = INPUT_REPLAY_ERROR;
+        }
+        else
+        {
+            player_input_session_source_ready();
+        }
+        return 1;
+    }
+    return 0;
+}
+/* INPUT_SESSION_ENGINE_BOUNDARY_END */
 
 void setDrawMethod(s_anim *a, ptrdiff_t index, s_drawmethod *m)
 {
@@ -1322,6 +1555,8 @@ void init_scripts()
 {
     int i;
     player_input_system_init();
+    memset(&input_session_control, 0, sizeof(input_session_control));
+    input_session_control.input_result = INPUT_REPLAY_READY;
     Script_Global_Init();
     Script_Init(&update_script,     "update",  NULL,  1);
     Script_Init(&updated_script,    "updated",  NULL, 1);
@@ -1335,6 +1570,7 @@ void init_scripts()
     Script_Init(&key_script_all,    "keyall",   NULL,  1);
     Script_Init(&input_early_script, "inputearly", NULL, 1);
     Script_Init(&input_event_script, "inputevent", NULL, 1);
+    Script_Init(&input_session_script, "inputsession", NULL, 1);
     Script_Init(&score_script_all,  "scoreall", NULL,  1);
     Script_Init(&join_script_all,   "joinall",  NULL,  1);
     Script_Init(&respawn_script_all, "respawnall", NULL, 1);
@@ -1411,6 +1647,10 @@ void load_scripts()
         Script_Clear(&input_early_script, 2);
     if(!load_script(&input_event_script, "data/scripts/inputevent.c"))
         Script_Clear(&input_event_script, 2);
+    if(!load_script(&input_session_script, "data/scripts/inputsession.c"))
+    {
+        Script_Clear(&input_session_script, 2);
+    }
     if(!load_script(&key_script_all,    "data/scripts/keyall.c"))
     {
         Script_Clear(&key_script_all,       2);
@@ -1531,6 +1771,7 @@ void load_scripts()
     Script_Compile(&key_script_all);
     Script_Compile(&input_early_script);
     Script_Compile(&input_event_script);
+    Script_Compile(&input_session_script);
     Script_Compile(&score_script_all);
     Script_Compile(&join_script_all);
     Script_Compile(&respawn_script_all);
@@ -1590,6 +1831,7 @@ void clear_scripts()
     Script_Clear(&key_script_all,   2);
     Script_Clear(&input_early_script, 2);
     Script_Clear(&input_event_script, 2);
+    Script_Clear(&input_session_script, 2);
     Script_Clear(&score_script_all, 2);
     Script_Clear(&join_script_all,  2);
     Script_Clear(&respawn_script_all, 2);
@@ -51541,7 +51783,7 @@ void draw_scrolled_bg()
 
 }
 
-u32 getinterval()
+u32 getinterval(void)
 {
     interval = timer_getinterval(global_config.game_speed); // so interval can be logged into movie
     if(interval > global_config.game_speed)
@@ -51902,17 +52144,25 @@ typedef struct s_player_input_update
 
 static int player_input_legacy_draining;
 
-static void player_input_end_tick_context(void)
+static int player_input_try_end_tick_context(void)
 {
     int index;
-    if(!control_set_tick_context(0))
-    {
-        borShutdown(1, "Unable to end the gameplay input context.");
-    }
+    if(!control_set_tick_context(0)) return 0;
     player_input_legacy_draining = 0;
     for(index = 0; index < MAX_PLAYERS; ++index)
     {
         player_native_input_fence(&player[index]);
+    }
+    return 1;
+}
+
+static void player_input_end_tick_context(void)
+{
+    /* Immediate refresh and blocking menus cannot promise another outer
+     * control callback. Preserve their existing fatal failure contract. */
+    if(!player_input_try_end_tick_context())
+    {
+        borShutdown(1, "Unable to end the gameplay input context.");
     }
 }
 
@@ -52018,13 +52268,22 @@ static e_input_replay_result player_input_commit_tick(s_player_input_update *inp
 
 static int player_input_end_changed_context(s_player_input_update *input_update)
 {
+    e_input_replay_result result;
+    int context_ended;
     if(!input_update->tick_driven || player_input_tick_context_valid()) return 0;
     /* Hooks have already run once. End this assigned input tick without
      * advancing a replacement world's clock or repeating its creator effects. */
-    player_input_end_tick_context();
-    if(player_input_commit_tick(input_update, INPUT_TICK_CONTEXT_RETIRED) == INPUT_REPLAY_ERROR)
+    context_ended = player_input_try_end_tick_context();
+    result = player_input_commit_tick(input_update, INPUT_TICK_CONTEXT_RETIRED);
+    if(!context_ended) result = INPUT_REPLAY_ERROR;
+    if(result != INPUT_REPLAY_READY)
     {
-        borShutdown(1, "Unable to finish the retired simulation input tick.");
+        player_input_session_source_block(result,
+            "Unable to finish the retired simulation input tick.");
+    }
+    else
+    {
+        spriteq_clear();
     }
     return 1;
 }
@@ -52273,6 +52532,49 @@ void legacy_input_recorder_log(const char *message, ...)
 
 /*
  * Damon V. Caskey
+ * 2026-12-01
+ * Run creator control and consume timing before selecting this outer update's
+ * input policy. Keeping this admission boundary together prevents a terminal
+ * playback stop from admitting live input in the same interrupted update.
+ */
+static int player_input_session_prepare_update(s_player_input_update *input_update,
+    int ingame)
+{
+    int recorder_entry_mode;
+    e_input_replay_result result;
+    if(input_session_control.active) return 0;
+    if(player_input_session_update_boundary(ingame))
+    {
+        spriteq_clear();
+        return 0;
+    }
+    if(input_session_control.blocked && Script_IsInitialized(&input_session_script))
+    {
+        /* Engine policy errors need not mark the backend failed. Preserve
+         * their terminal boundary too: clearing a pause or screen flag must
+         * not silently resume the old source without an explicit command. */
+        spriteq_clear();
+        return 0;
+    }
+    recorder_entry_mode = playrecstatus->status;
+    if(!control_input_playback_active() &&
+       playrecstatus->status == A_REC_PLAY && !_pause && level)
+    {
+        if(!playRecordedInputs()) stopRecordInputs();
+    }
+    result = player_input_prepare_update(input_update, ingame, recorder_entry_mode);
+    if(result != INPUT_REPLAY_READY)
+    {
+        player_input_session_source_block(result,
+            "Unable to prepare simulation input.");
+        return 0;
+    }
+    player_input_session_source_ready();
+    return 1;
+}
+
+/*
+ * Damon V. Caskey
  * 2026-11-12
  * Track input, simulation and drawing with exclusive profiling checkpoints.
  * These separate deliberate pacing from engine work, while
@@ -52282,11 +52584,15 @@ void update(int ingame, int usevwait)
 {
     int i = 0;
     int p_keys = 0;
-    int recorder_entry_mode = playrecstatus->status;
     e_input_replay_result input_result;
     s_player_input_update input_update;
-    uint64_t profile_frame = engine_profile_frame_begin(ingame == 1 && !_pause, level, vscreen);
+    uint64_t profile_frame;
     uint64_t profile_scene = 0;
+
+    /* Session control is outside gameplay admission. Blocking script helpers
+     * must not recursively run an update or steal its command boundary. */
+    if(input_session_control.active) return;
+    profile_frame = engine_profile_frame_begin(ingame == 1 && !_pause, level, vscreen);
 
 #if SDL
     if (savedata.fpslimit == 1) // vsync enabled
@@ -52307,21 +52613,9 @@ void update(int ingame, int usevwait)
 
     /* Legacy INP10 remains a refresh format. Normal gameplay captures here
      * and admits its source only when a simulation iteration actually runs. */
-    getinterval();
-    if(!control_input_playback_active() &&
-       playrecstatus->status == A_REC_PLAY && !_pause && level)
-    {
-        if(!playRecordedInputs())
-        {
-            stopRecordInputs();
-        }
-    }
-    input_result = player_input_prepare_update(&input_update, ingame, recorder_entry_mode);
-    if(input_result != INPUT_REPLAY_READY)
+    if(!player_input_session_prepare_update(&input_update, ingame))
     {
         engine_profile_frame_cancel(profile_frame, "input_source");
-        if(input_result == INPUT_REPLAY_ERROR)
-            borShutdown(1, "Unable to prepare simulation input.");
         return;
     }
 #ifdef WEBM
@@ -52396,8 +52690,8 @@ void update(int ingame, int usevwait)
                 if(input_result != INPUT_REPLAY_READY)
                 {
                     engine_profile_frame_cancel(profile_frame, "input_source");
-                    if(input_result == INPUT_REPLAY_ERROR)
-                        borShutdown(1, "Unable to apply simulation input.");
+                    player_input_session_source_block(input_result,
+                        "Unable to apply simulation input.");
                     return;
                 }
                 if(player_input_end_changed_context(&input_update))
@@ -52497,8 +52791,8 @@ void update(int ingame, int usevwait)
                 if(input_result != INPUT_REPLAY_READY)
                 {
                     engine_profile_frame_cancel(profile_frame, "input_source");
-                    if(input_result == INPUT_REPLAY_ERROR)
-                        borShutdown(1, "Unable to finish simulation input.");
+                    player_input_session_source_block(input_result,
+                        "Unable to finish simulation input.");
                     return;
                 }
                 /* Preserve a still-eligible Start for the existing pause
@@ -53065,6 +53359,10 @@ void borShutdown(int status, const char *msg, ...)
         control_exit();
     }
     player_input_system_exit();
+    /* Script globals are already gone. Backend teardown must release its
+     * borrows before registry owners may be freed. Busy in-flight owners
+     * remain retained when shutdown was requested inside an input callback. */
+    script_input_recording_clear();
     if(!disablelog)
     {
         printf("\tDone!\n");

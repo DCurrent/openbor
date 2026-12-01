@@ -81,6 +81,8 @@ static void clear_trace(void)
 static void player_input_system_init(void);
 static void inputrefresh_native(int playrecmode, int retain_native);
 static void inputrefresh_game(int playrecmode, int retain_native);
+static void player_input_session_source_block(e_input_replay_result result,
+    const char *failure_message);
 static int player_input_tick_context_valid(void);
 void execute_keyscripts(void);
 void execute_level_key_script(int index);
@@ -144,6 +146,19 @@ void borShutdown(int status, const char *message, ...)
     (void)message;
     ++shutdown_calls;
     CHECK(expect_shutdown);
+}
+
+/* This fixture keeps the pre-existing no-control-hook policy. The dedicated
+ * session-engine fixture exercises creator callback recovery and rendering
+ * cancellation with the production boundary helpers. */
+static void player_input_session_source_block(e_input_replay_result result,
+    const char *failure_message)
+{
+    if(result == INPUT_REPLAY_ERROR) borShutdown(1, "%s", failure_message);
+}
+
+void spriteq_clear(void)
+{
 }
 
 int control_set_tick_context(int enabled)

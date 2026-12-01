@@ -302,10 +302,13 @@ attachments and file operations. Its opaque `s_input_recording_session` handle
 keeps recording storage private. Session handles and their status values do
 not expose a mutable recording or a borrowing replay cursor.
 
-This remains an engine-facing C interface. Existing creator `recordinputs()`
-commands continue to use INP10. Simulation prepare/begin/finish, creator
-callbacks, and world execution remain in their existing engine/backend paths.
-The manager does not add a global playback UI or restore a game world.
+The C interface also backs [creator-controlled script sessions](input-recording-script.md).
+Creators allocate opaque session handles, issue named commands from the optional
+`data/scripts/inputsession.c` control hook, and inspect status from any script.
+Existing `recordinputs()` commands continue to use INP10. Simulation
+prepare/begin/finish, input callbacks, and world execution remain in their
+existing engine/backend paths. The manager does not add a global playback UI
+or restore a game world.
 
 | Session operation | Responsibility |
 | --- | --- |
@@ -408,10 +411,10 @@ is retained regardless of a save result.
 ### Controlled start contract
 
 Controlled tick recording, file storage, and playback are exposed through C
-APIs and regression fixtures. Creator `recordinputs()` commands continue to use
-INP10. Playback starts from a deliberately prepared input context and an
-equivalent world supplied by its caller. It cannot restore an arbitrary point
-in an existing game.
+APIs and the [script session interface](input-recording-script.md).
+Creator `recordinputs()` commands continue to use INP10. Playback starts from
+a deliberately prepared input context and an equivalent world supplied by its
+caller. It cannot restore an arbitrary point in an existing game.
 
 | Entry point | Responsibility |
 | --- | --- |
@@ -435,11 +438,13 @@ starting a recorder cannot silently repair that state. Failed transitions back
 to live input also block collection and admission until an explicit source
 reset succeeds, including the required host-mode synchronization.
 
-The caller remains responsible for equivalent entities, script variables,
+The C caller remains responsible for equivalent entities, script variables,
 RNG state, native pending actions, command history, and all other world state.
-Matching entry/outcome clocks does not prove those states match. The regression
-fixture compares emitted input traces and resulting input/native state from
-equivalent fresh contexts; it is not a complete engine determinism check.
+The script bridge clears derived native input/history on successful controlled
+source changes, while leaving the world itself creator-owned. Matching
+entry/outcome clocks does not prove those states match. The regression fixture
+compares emitted input traces and resulting input/native state from equivalent
+fresh contexts; it is not a complete engine determinism check.
 
 During playback, nested loading polls cannot collect new gameplay input.
 Callback policy/ownership changes still affect the current application, while
@@ -451,8 +456,11 @@ SDL. Relative mouse support is declared at controlled start so script-visible
 success does not depend on the playback machine. An unexpected live SDL mode
 failure invalidates the observer rather than claiming that segment can replay.
 
-The controlled source does not add a playback window/menu UI or a separate
-host-event pump. Integration of responsive playback controls is separate work.
+The optional `inputsession.c` control hook remains reachable at EOF/error, so
+creators can inspect completion and explicitly stop or recover the source.
+It runs outside tick admission, and a terminal recovery returns before further
+gameplay work. This control hook does not provide a playback window/menu UI or
+a separate host-event pump. Responsive live playback controls are separate work.
 Standalone movie/menu `inputrefresh()` calls fail explicitly while tick playback
 is selected; their caller must end playback before using immediate input.
 Arbitrary script effects, audio, rendering, files, and external services also
@@ -467,8 +475,8 @@ records to it. If its final sample leaves a native press/release awaiting an
 opportunity, compatibility delivery continues until that opportunity is
 consumed. UI/session fences can still cancel it.
 
-Creator-facing tick recording commands, complete playback state restoration,
-prediction, networking, and world snapshots remain separate steps. These source
+Complete playback state restoration, prediction, networking, and world
+snapshots remain separate steps. These source
 and recorder boundaries do not establish deterministic world execution. The
 current VSync pre-wait, based on
 the refresh period minus 4 ms, is unchanged; removing it requires a separate
