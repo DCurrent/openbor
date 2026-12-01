@@ -57,8 +57,10 @@ is supplied.
 
 Native application uses this trace to retain admitted press and release edges,
 including a tap completed before the final held snapshot. Creator callbacks
-retain their existing player order and refresh cadence. Native results are
-published after the hooks, preserving their control over input admission.
+retain their existing player order. Normal gameplay now admits input at a
+simulation tick; UI and legacy recording use the immediate refresh path
+described below. Native results are published after the hooks, preserving their
+control over input admission.
 
 ### Applying a frame
 
@@ -88,11 +90,19 @@ The admitted native baseline is separate from loading previews, so a preview
 cannot consume a press before creator handling at the safe boundary.
 
 Explicit ownership, mouse-mode, player reset, and unregister operations discard
-matching routed records still in the live builder. Shared physical observations
-remain available to other native consumers. Frames already returned to a caller
-retain their original values and recipients. Reapplying a retained frame requires
-the appropriate application state; copying source input does not restore players,
-scripts, input admission history, or the rest of the world.
+matching routed records still awaiting admission. In tick mode this includes
+both future and pending packets. Ordered per-player source fences cancel older
+native contributions without deleting shared physical observations needed by
+other players. Fresh input after a fence remains eligible. Processing changes
+use native-only fences and preserve raw routes, including early-hook access.
+If an active hook changes policy after a nested poll, the future fence cancels
+that older queued input while preserving baseline native lifetimes admitted by
+the current tick and held continuously through the future observations. Release
+or reset ends that exception; matching final held state alone is insufficient.
+Frames already returned to a caller retain their original values and recipients.
+Reapplying a retained frame requires the appropriate application state; copying
+source input does not restore players, scripts, input admission history, or the
+rest of the world.
 
 Unregistering the final player ends the backend's pending capture lifetime and
 releases its retained buffers after any active application finishes. Detached
@@ -118,22 +128,113 @@ explicitly unlinked routed record. Observation-level `ticks` and `focused` are
 authoritative; appending normalizes the duplicate event or snapshot fields from
 them. `input_frame_valid()` checks the complete source and its links before use.
 
+`input_frame_concat()` appends a complete capture fragment, rebases its linked
+observation indexes, and retains final device checkpoints even for a producer
+that supplied only a snapshot. It supports self-concatenation. Failed copy or
+concatenation leaves the original frame and its owned storage unchanged.
+
 Source records contain physical transitions, repeats, committed/composition
 text, normalized pointer values, and resets. The frame builder rejects generated
 HOLD events and clears delivery-only fields such as handled, sequence, held
 duration, and simulation time. Dispatch regenerates them from the supplied
 frame and application state.
 
-These are in-memory frames for input refreshes. Assignment to individual
-simulation ticks and a portable recording format are subsequent steps; the
-legacy recorder is unchanged. Host effects such as fullscreen, cursor, and
-relative-mouse requests also need an explicit policy before rollback can repeat
-arbitrary input hooks.
+## Simulation-tick delivery
+
+Normal active gameplay captures physical input once per outer `update()` and
+assigns the eligible source batch to the next actual simulation iteration.
+Capture does not run gameplay input hooks. Several captures can therefore
+accumulate, in source order, before any gameplay tick runs. Source timestamps
+are retained as data; they do not backdate events into already executed ticks.
+
+| Engine situation | Input behavior |
+| --- | --- |
+| Active gameplay, recorder stopped | Capture once per outer update; admit input at the beginning of each simulation tick. |
+| Outer update executes zero ticks | Retain source input for the next tick; run no gameplay input callbacks. |
+| Outer update executes multiple ticks | Admit the captured batch on the first tick; use held-only continuation on subsequent ticks. |
+| Loading poll reached during a callback | Collect future input for the next outer capture, even if the current update has more catch-up ticks. |
+| Menus, selection, pause, or standalone movie polling | Use immediate refresh delivery. |
+| Legacy INP10 recording or playback | Keep refresh delivery and the existing file timing rules. |
+
+At tick entry, routed device hooks run before native mapped controls are
+published. Each player's InputAll hook then receives its masks, followed by
+command-history processing. Key scripts are evaluated before the tick's logic
+scripts and entity work, with their existing rate/eligibility checks. HOLD
+delivery and automatic command-hold thresholds are evaluated once per tick.
+Held-only continuation does not repeat physical presses, releases, text,
+movement, wheel, reset, or focus-regain observations.
+
+Outer `updatescript` and `updatedscript` retain their presentation cadence.
+The former runs before the current update's tick admission; the latter sees
+the final tick's state. On a zero-tick update they see the previous admitted
+state. Use the input hooks or logic scripts for gameplay decisions that must
+run once per simulation tick. The engine does not treat a stale Start or
+screenshot edge on a zero-tick update as a new host request. Unconsumed Start
+ends catch-up at that tick so the existing pause gate can inspect the public
+player mask after `updatedscript` has had its chance to consume it.
+
+### Packet lifetime and identifiers
+
+`s_input_timeline` owns three packets. `future` receives platform collection,
+including nested polls. The outer capture publishes it into `pending`, which
+can span several zero-tick updates. Tick begin seals `pending` as `active` and
+keeps that source immutable through admission and commit. Publication is
+transactional; failure never silently replaces source input with a new poll.
+
+Each `s_input_tick_view` carries these separate identifiers and values:
+
+| Field | Meaning |
+| --- | --- |
+| `tick_id` | Forward logical input tick identity, advanced on commit. It is independent of the world clock and does not reset on a level change. |
+| `context_id` | Input-context generation used to fence gameplay/UI/provider transitions. |
+| `world_time` | Engine `_time` at admission, also used for script event `TIME`. It can reset between worlds or be changed by scripts. |
+| Source `ticks` | Captured physical-clock timestamp. Several catch-up ticks can carry the same timestamp. |
+| `frame` and `fences` | Borrowed immutable source values and ordered per-player cancellation boundaries, valid until commit or abort. |
+
+Context changes clear pending/future gameplay input and block already-held
+baseline controls until release. They preserve an active view's storage until
+its caller finishes. If a creator hook ends the context, later callbacks and
+world work for that tick stop; the assigned ID is retired without advancing
+the replacement world's `_time`. This does not undo effects of callbacks that
+already ran. Abort is reserved for failure before callbacks or simulation
+effects. IDs do not wrap. Their lifetime ends when the backend is fully torn
+down; ordinary gameplay transitions retain it.
+
+The backend entry points are `control_capture_tick_input()`,
+`control_apply_tick_input()`, and `control_commit_tick_input()`.
+`control_apply_input_tick()` is the common supplied-view admission path for a
+future recorded or network provider; it performs no platform reads. Such a
+provider owns its packet storage, scheduling, and restoration of application
+state. Rollback must reuse the original logical IDs through a replay cursor,
+instead of allocating new forward IDs for re-execution.
+
+Explicit `control_collect_input()` requires the immediate/legacy mode because
+tick capture owns a frame together with its fences. Independent explicit frame
+application remains available. Fenced tick views require source-linked routed
+records and no older manually queued events on affected players; admission
+rejects ambiguous chronology before any callbacks run.
+
+### Legacy recording and remaining work
+
+The engine chooses tick or compatibility delivery once per outer update.
+Recorder changes from a script take effect at the next outer update. INP10
+remains a native-action refresh format; this step does not add raw-device
+records to it. If its final sample leaves a native press/release awaiting an
+opportunity, compatibility delivery continues until that opportunity is
+consumed. UI/session fences can still cancel it.
+
+Portable tick recording, playback state restoration, prediction, networking,
+and world snapshots remain separate steps. Host effects such as fullscreen,
+cursor, and relative-mouse requests need an explicit replay policy before
+rollback can repeat arbitrary input hooks. Tick assignment alone does not
+establish deterministic world execution. The current VSync pre-wait, based on
+the refresh period minus 4 ms, is unchanged; removing it requires a separate
+timing and control-response check.
 
 ## Native edges and pending actions
 
 Native controls distinguish the final held mask, fresh presses, fresh releases,
-and cancellation. Press and release can both occur in one refresh while the
+and cancellation. Press and release can both occur in one admission while the
 final held mask is empty. Cancellation removes a source's pending contribution
 without turning it into a physical release. Shared-source composition preserves
 an unaffected source's genuine input.
@@ -141,21 +242,22 @@ an unaffected source's genuine input.
 | Player mask | Meaning |
 | --- | --- |
 | `keys` | Admitted final held state. |
-| `newkeys` | Fresh admitted presses for this input refresh. |
-| `releasekeys` | Fresh admitted releases for this input refresh. |
+| `newkeys` | Fresh presses for this tick, or immediate compatibility refresh. |
+| `releasekeys` | Fresh releases for this tick, or immediate compatibility refresh. |
 | `playkeys` | Unconsumed native press opportunities, including a released tap awaiting native logic. |
 
 Active gameplay retains a released press until its player receives one native
 opportunity. The opportunity includes the current action and thinker; an
 animation may decline the requested action, after which the released pulse is
 retired. Joining an active game has an equivalent opportunity in the status
-update. This prevents zero-tick refreshes or the slower native think schedule
-from losing a tap. Held movement and charge duration still use the held state.
+update. This remains necessary after tick assignment because native thinking
+runs less often than simulation logic. It also protects the compatibility
+path's zero-tick refreshes. Held movement and charge duration use held state.
 
 Native charge attacks require an accepted ordinary Attack while the button
 remains held. Fresh Attack presses start a new charge cycle, so a short tap
 cannot inherit the timer of a cancelled hold. When a release and new press
-coalesce in one refresh, the new press invalidates older charge eligibility.
+coalesce in one tick, the new press invalidates older charge eligibility.
 The existing entity charge timer remains adjustable by scripts; unrelated
 uses of that timer are unchanged.
 
@@ -163,23 +265,22 @@ Scripts remain authoritative over `playkeys`. Pending metadata only allows an
 existing bit to survive; it never restores a bit that a script or native action
 cleared. Native release opportunities are retained separately from public
 `releasekeys`, so InputAll, key scripts, and command history do not receive the
-same release on successive refreshes. Explicitly assigning `releasekeys`
+same release on successive admissions. Explicitly assigning `releasekeys`
 replaces that pending native release too, including an assignment of zero when
 the current public mask is already zero.
 
 Pause, menu/movie polling, freeze, entity replacement, and player resets end
 pending released gameplay actions. An input-policy reset also cancels older
 pending actions, matching its existing cancellation of command history; fresh
-admitted edges from the new refresh are processed afterward. InputAll and key
-scripts keep their current refresh cadence. Simulation tick assignment remains
-a subsequent step.
+admitted edges after the cancellation boundary are processed afterward.
 
-Native action masks and command history still coalesce input within a refresh.
+Native action masks and command history still coalesce input within a tick
+(or within one compatibility refresh).
 They can represent at least one press and release of an action, but do not
 encode the count or order of repeated taps. Combined pending masks can also
 satisfy an existing multi-button native check. The physical observation stream
-retains the original order for the later tick/recording work; this change does
-not claim an ordered native action timeline.
+retains the original order for recording work; native masks do not represent
+an ordered native action timeline.
 
 ## Hook order
 
@@ -260,9 +361,9 @@ or replaced.
 | `PLAYER_INPUT_PROPERTY_CURSOR_VISIBLE` | Read/write | System cursor visibility preference; mouse owner only. |
 | `PLAYER_INPUT_PROPERTY_MODIFIERS` | Read | Current keyboard modifier flags. |
 | `PLAYER_INPUT_PROPERTY_MOUSE_X`, `PLAYER_INPUT_PROPERTY_MOUSE_Y` | Read | Processed position in authored game-screen coordinates. |
-| `PLAYER_INPUT_PROPERTY_MOUSE_DX`, `PLAYER_INPUT_PROPERTY_MOUSE_DY` | Read | Admitted movement accumulated during this input refresh. |
+| `PLAYER_INPUT_PROPERTY_MOUSE_DX`, `PLAYER_INPUT_PROPERTY_MOUSE_DY` | Read | Admitted movement accumulated during this tick or compatibility refresh. |
 | `PLAYER_INPUT_PROPERTY_MOUSE_INSIDE` | Read | Pointer lies inside the presented game image. |
-| `PLAYER_INPUT_PROPERTY_WHEEL_X`, `PLAYER_INPUT_PROPERTY_WHEEL_Y` | Read | Admitted wheel movement during this input refresh. |
+| `PLAYER_INPUT_PROPERTY_WHEEL_X`, `PLAYER_INPUT_PROPERTY_WHEEL_Y` | Read | Admitted wheel movement during this tick or compatibility refresh. |
 | `PLAYER_INPUT_PROPERTY_PLAYER_INDEX` | Read | Owning player index. |
 
 Keyboard and mouse event ownership initially belong to player 1 (index 0).
@@ -318,9 +419,11 @@ timestamp in milliseconds. `HELD_TICKS` is elapsed input-clock milliseconds;
 gameplay code that needs simulation-time charging should use simulation time.
 `SEQUENCE` establishes delivery order even when timestamps are identical.
 
-Hold callbacks occur once per input refresh for previously held inputs.
+Hold callbacks occur once per gameplay tick, or once per immediate compatibility
+refresh, for previously held inputs. Catch-up uses the captured physical clock,
+so `HELD_TICKS` need not increase between ticks in the same outer update.
 Operating-system key repeat has its own event type. Press and release events
-remain distinct even when both occur before one input refresh.
+remain distinct even when both occur before one admission.
 
 Keyboard codes use `INPUT_KEY_*` constants, including letters, digits, navigation
 keys, function keys, keypad keys, and modifiers. Mouse codes use
@@ -350,7 +453,8 @@ argument selects physical observation when true. Early hooks use this view to
 recognize combinations while their ordinary route is disabled.
 
 Processed state follows enabled, unconsumed events. Pressed and released can
-both be true within one refresh while final held state is false.
+both be true within one tick or compatibility refresh while final held state is
+false.
 
 ## Mouse coordinates and modes
 
@@ -382,12 +486,12 @@ including while ordinary controller processing is disabled.
 The ordinary hook logs committed text and mouse activity. It reports editing
 keys so creators can add their own text-field behavior.
 
-## Initial-pass boundaries
+## Current boundaries
 
-Player ownership, copied event values, and explicit processing state establish a
-boundary for future recording and rollback work. The existing native action
-recorder is unchanged in this pass: it does not record the new raw device/text
-event stream. This implementation does not add rollback networking.
+Player ownership, copied source values, explicit processing state, and logical
+tick assignment establish the input boundary for future recording and rollback
+work. The existing native action recorder does not record the new raw
+device/text event stream. This implementation does not add rollback networking.
 
 Focus loss clears transient device state and cancels held interactions through
 the early reset event. Ownership transfers discard pending events for the old
@@ -397,9 +501,9 @@ owner rather than redirecting earlier input into a new field or player.
 
 The first recorder stabilization step repairs the existing native-action
 recorder. It does not extend its data to the new keyboard, text, or mouse
-events yet. Deterministic input delivery and a new recording format are
-subsequent work; the current playback path still uses the existing input
-scripts and physical-control composition.
+events yet. It uses the explicit refresh compatibility path described above;
+portable tick recording is subsequent work. Current playback still uses the
+existing input scripts and physical-control composition.
 
 Use named commands with `recordinputs()`:
 
@@ -416,8 +520,8 @@ recordinputs(openborconstant("A_REC_REC"), "", "input-test.inp");
 recordinputs(openborconstant("A_REC_STOP"));
 ```
 
-An empty directory selects the existing Saves directory. A start command
-does not capture or apply a sample from inside the calling script. The
+Passing an empty directory selects the existing Saves directory. Start commands
+do not capture or apply a sample from inside the calling script. The
 normal update path owns the first sample. Argument validation happens
 before replacing the current session, and the previous recording keeps its
 own destination while it is finalized. Command validation and finalization

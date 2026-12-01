@@ -638,6 +638,131 @@ int input_frame_copy(s_input_frame *destination, const s_input_frame *source)
     return 1;
 }
 
+static int frame_has_final_checkpoint(const s_input_frame *frame)
+{
+    const s_input_device_state *last, *devices = &frame->devices;
+    const s_input_observation *observation;
+    if(!frame->observation_count) return 0;
+    observation = &frame->observations[frame->observation_count - 1];
+    if(observation->type != INPUT_OBSERVATION_SNAPSHOT) return 0;
+    last = &observation->data.snapshot;
+    return !memcmp(last->keyboard, devices->keyboard, sizeof(last->keyboard))
+        && !memcmp(last->keyboard_suppressed, devices->keyboard_suppressed,
+            sizeof(last->keyboard_suppressed))
+        && !memcmp(last->controllers, devices->controllers, sizeof(last->controllers))
+        && last->touch == devices->touch && last->ticks == devices->ticks
+        && last->focused == devices->focused
+        && last->focus_regained == devices->focus_regained
+        && last->controllers_enabled == devices->controllers_enabled;
+}
+
+static void frame_write_checkpoint(s_input_observation *observation,
+    const s_input_device_state *devices)
+{
+    memset(observation, 0, sizeof(*observation));
+    observation->type = INPUT_OBSERVATION_SNAPSHOT;
+    observation->ticks = devices->ticks;
+    observation->focused = devices->focused;
+    observation->data.snapshot = *devices;
+}
+
+/* Damon V. Caskey - 2026-12-01
+ * Prepare every replacement before touching either array. Besides preserving
+ * failed concatenations, this keeps self-appends valid when allocation moves
+ * storage. Published origins refer to the appended physical records, before
+ * any final checkpoint added for the complete source fragment. */
+int input_frame_concat(s_input_frame *destination, const s_input_frame *source,
+    size_t *source_observation_offset)
+{
+    s_input_frame_event *events, *new_events = NULL;
+    s_input_observation *observations, *new_observations = NULL;
+    s_input_device_state source_devices;
+    size_t event_count, observation_count, event_capacity, observation_capacity;
+    size_t source_offset, source_events, source_observations, index;
+    int destination_checkpoint, source_checkpoint;
+    if(!input_frame_valid(destination) || !input_frame_valid(source)
+        || (destination->devices.focused != 0 && destination->devices.focused != 1)
+        || (source->devices.focused != 0 && source->devices.focused != 1)) return 0;
+    source_devices = source->devices;
+    source_events = source->event_count;
+    source_observations = source->observation_count;
+    destination_checkpoint = (destination->event_count || destination->observation_count)
+        && !frame_has_final_checkpoint(destination);
+    source_checkpoint = !frame_has_final_checkpoint(source);
+    if(source_events > SIZE_MAX - destination->event_count
+        || destination->observation_count > SIZE_MAX - (size_t)destination_checkpoint)
+        return 0;
+    event_count = destination->event_count + source_events;
+    source_offset = destination->observation_count + (size_t)destination_checkpoint;
+    if(source_observations > SIZE_MAX - source_offset) return 0;
+    observation_count = source_offset + source_observations;
+    if((size_t)source_checkpoint > SIZE_MAX - observation_count) return 0;
+    observation_count += (size_t)source_checkpoint;
+    event_capacity = destination->event_capacity;
+    observation_capacity = destination->observation_capacity;
+    if(event_count > event_capacity)
+    {
+        if(!frame_grown_capacity(event_capacity, event_count,
+            sizeof(*events), &event_capacity)) return 0;
+        new_events = (realloc)(NULL, event_capacity * sizeof(*events));
+        if(!new_events) return 0;
+    }
+    if(observation_count > observation_capacity)
+    {
+        if(!frame_grown_capacity(observation_capacity, observation_count,
+            sizeof(*observations), &observation_capacity))
+        {
+            (free)(new_events);
+            return 0;
+        }
+        new_observations = (realloc)(NULL, observation_capacity * sizeof(*observations));
+        if(!new_observations)
+        {
+            (free)(new_events);
+            return 0;
+        }
+    }
+    events = new_events ? new_events : destination->events;
+    observations = new_observations ? new_observations : destination->observations;
+    if(new_events && destination->event_count)
+        memcpy(events, destination->events, destination->event_count * sizeof(*events));
+    if(new_observations && destination->observation_count)
+        memcpy(observations, destination->observations,
+            destination->observation_count * sizeof(*observations));
+    if(destination_checkpoint)
+        frame_write_checkpoint(&observations[destination->observation_count],
+            &destination->devices);
+    if(source_observations)
+        memmove(observations + source_offset, source->observations,
+            source_observations * sizeof(*observations));
+    if(source_checkpoint)
+        frame_write_checkpoint(&observations[source_offset + source_observations],
+            &source_devices);
+    if(source_events)
+        memmove(events + destination->event_count, source->events,
+            source_events * sizeof(*events));
+    for(index = destination->event_count; index < event_count; ++index)
+        if(events[index].observation_index != INPUT_FRAME_OBSERVATION_NONE)
+            events[index].observation_index += source_offset;
+    if(new_events)
+    {
+        (free)(destination->events);
+        destination->events = new_events;
+        destination->event_capacity = event_capacity;
+    }
+    if(new_observations)
+    {
+        (free)(destination->observations);
+        destination->observations = new_observations;
+        destination->observation_capacity = observation_capacity;
+    }
+    destination->devices = source_devices;
+    destination->event_count = event_count;
+    destination->observation_count = observation_count;
+    if(source_observation_offset) *source_observation_offset = source_offset;
+    return 1;
+}
+
 void input_frame_swap(s_input_frame *first, s_input_frame *second)
 {
     s_input_frame temporary;

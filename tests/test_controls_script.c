@@ -19,6 +19,17 @@ s_modelcache *model_cache;
 int noshare, credits, keyscriptrate, BGHEIGHT;
 entity *self, *textbox, *smartbomber;
 uint64_t _time;
+static s_level native_fixture_level;
+s_level *level;
+static s_set_entry native_fixture_set;
+s_set_entry *levelsets = &native_fixture_set;
+int current_set, endgame, _pause;
+key_mask_t bothkeys, bothnewkeys;
+static s_playercontrols native_fixture_controls[MAX_PLAYERS];
+s_playercontrols *playercontrolpointers[MAX_PLAYERS];
+static int input_tick_context, input_context_cancel_player;
+static int input_fixture_screen;
+static unsigned native_history_starts[MAX_PLAYERS], native_history_pushes[MAX_PLAYERS];
 /* Constant lookup also owns dynamic animation aliases; this fixture queries
  * action constants and leaves those unrelated animation tables unallocated. */
 animation_id_t *animspecials, *animattacks, *animfollows, *animpains;
@@ -35,11 +46,39 @@ typedef enum e_input_script_fixture_action
 {
     INPUT_SCRIPT_FIXTURE_NONE,
     INPUT_SCRIPT_FIXTURE_CONSUME_PLAYKEYS,
-    INPUT_SCRIPT_FIXTURE_CONSUME_RELEASEKEYS
+    INPUT_SCRIPT_FIXTURE_CONSUME_RELEASEKEYS,
+    INPUT_SCRIPT_FIXTURE_END_TICK_CONTEXT,
+    INPUT_SCRIPT_FIXTURE_PAUSE,
+    INPUT_SCRIPT_FIXTURE_SCREEN
 } e_input_script_fixture_action;
 
 static e_input_script_fixture_action input_script_fixture_action;
 static void change_player_mask(int index, const char *property, key_mask_t mask);
+static void player_native_input_fence(s_player *acting_player);
+
+int control_tick_context_active(void) { return input_tick_context; }
+int check_in_screen(void) { return input_fixture_screen; }
+
+/* Command matching is independently tested. Count its writes here to prove
+ * a context-ending InputAll cannot append history or reach later players. */
+static key_mask_t command_input_resolve_direction(key_mask_t flags, const entity *acting_entity)
+{ (void)acting_entity; return flags; }
+static void command_input_hold_start_update(s_player *acting_player,
+    key_mask_t pressed, uint64_t time)
+{
+    (void)pressed;
+    (void)time;
+    ++native_history_starts[acting_player - player];
+}
+static key_mask_t command_input_hold_trigger_collect(s_player *acting_player,
+    key_mask_t held, uint64_t time)
+{ (void)acting_player; (void)held; (void)time; return 0; }
+static void command_input_history_push(s_player *acting_player,
+    const s_command_input_event *event)
+{ (void)event; ++native_history_pushes[acting_player - player]; }
+static uint64_t command_input_history_expiration_time_get(const entity *acting_entity,
+    uint64_t time)
+{ (void)acting_entity; return time; }
 
 static const char *attack_names[] = {
     "attack", "attack2", "attack3", "attack4", "attack5", "attack6"
@@ -103,6 +142,19 @@ void execute_input_script_all(int index)
         change_player_mask(index, "playkeys", 0);
     else if(input_script_fixture_action == INPUT_SCRIPT_FIXTURE_CONSUME_RELEASEKEYS)
         change_player_mask(index, "releasekeys", 0);
+    else if(index == input_context_cancel_player &&
+            input_script_fixture_action >= INPUT_SCRIPT_FIXTURE_END_TICK_CONTEXT)
+    {
+        if(input_script_fixture_action == INPUT_SCRIPT_FIXTURE_END_TICK_CONTEXT)
+        {
+            int target;
+            input_tick_context = 0;
+            for(target = 0; target < MAX_PLAYERS; ++target)
+                player_native_input_fence(&player[target]);
+        }
+        else if(input_script_fixture_action == INPUT_SCRIPT_FIXTURE_PAUSE) _pause = 1;
+        else input_fixture_screen = 1;
+    }
 }
 
 /* Generated from the production definition by the runner. */
@@ -138,10 +190,62 @@ static void change_player_entity(int index, entity *replacement)
 
 static void native_fixture_reset(void)
 {
+    int index;
     memset(player, 0, sizeof(player));
     memset(callbacks, 0, sizeof(callbacks));
+    memset(native_fixture_controls, 0, sizeof(native_fixture_controls));
+    memset(native_history_starts, 0, sizeof(native_history_starts));
+    memset(native_history_pushes, 0, sizeof(native_history_pushes));
+    for(index = 0; index < MAX_PLAYERS; ++index)
+        playercontrolpointers[index] = &native_fixture_controls[index];
+    native_fixture_set.maxplayers = MAX_PLAYERS;
+    level = &native_fixture_level;
+    current_set = endgame = input_tick_context = 0;
+    _pause = input_fixture_screen = 0;
+    smartbomber = textbox = NULL;
+    input_context_cancel_player = 0;
     keyscriptrate = 0;
     input_script_fixture_action = INPUT_SCRIPT_FIXTURE_NONE;
+}
+
+static void native_callback_context_contract(void)
+{
+    int tick_context, cancel_player, index;
+    e_input_script_fixture_action action;
+    for(action = INPUT_SCRIPT_FIXTURE_END_TICK_CONTEXT;
+        action <= INPUT_SCRIPT_FIXTURE_SCREEN; ++action)
+    for(tick_context = 0; tick_context <= 1; ++tick_context)
+        for(cancel_player = 0; cancel_player < MAX_PLAYERS; ++cancel_player)
+        {
+            native_fixture_reset();
+            input_tick_context = tick_context;
+            input_context_cancel_player = cancel_player;
+            input_script_fixture_action = action;
+            for(index = 0; index < MAX_PLAYERS; ++index)
+            {
+                native_fixture_controls[index].newkeyflags = FLAG_ATTACK;
+                native_fixture_controls[index].releasedkeyflags = FLAG_ATTACK;
+                player[index].newkeys = FLAG_JUMP;
+            }
+            inputrefresh_native(A_REC_STOP, 1);
+            for(index = 0; index < MAX_PLAYERS; ++index)
+            {
+                unsigned callback_expected = !tick_context || index <= cancel_player;
+                unsigned history_expected = !tick_context || index < cancel_player;
+                CHECK(callbacks[index] == callback_expected);
+                CHECK(native_history_starts[index] == history_expected);
+                CHECK(native_history_pushes[index] == history_expected);
+                if(tick_context && index > cancel_player)
+                    CHECK(player[index].newkeys == FLAG_JUMP);
+            }
+            CHECK(!player_input_tick_context_valid());
+            if(action == INPUT_SCRIPT_FIXTURE_END_TICK_CONTEXT)
+            {
+                CHECK(!player[cancel_player].native_input_pending.press);
+                CHECK(!player[cancel_player].native_input_pending.release);
+            }
+        }
+    native_fixture_reset();
 }
 
 /* Preserve production refresh ordering while excluding host collection and
@@ -911,6 +1015,7 @@ int main(void)
     native_entity_contract();
     native_context_contract();
     native_recorder_contract();
+    native_callback_context_contract();
     native_charge_hold_contract();
     native_charge_cancelled_tap_contract();
     native_charge_fence_contract();

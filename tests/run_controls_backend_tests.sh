@@ -85,13 +85,17 @@ for test_mode in desktop android; do
         native_edge_taps native_edge_consumed native_edge_mixed_cancel native_edge_reset
         native_edge_shortcut native_edge_validation native_edge_legacy native_edge_preview
         native_edge_lifecycle native_edge_focus
+        input_tick_aggregate input_tick_nested input_tick_fences input_tick_processing
+        input_tick_nested_policy
+        input_tick_context input_tick_focus input_tick_supplied input_tick_controller input_tick_shortcut
         input_cancellation input_mouse pointer)
     if [[ $test_mode == android ]]; then
         test_mode_flags=(-DANDROID=1 -Iengine/android/app/jni/openbor)
-        test_cases+=(input_observation_touch native_edge_touch touch layout)
+        test_cases+=(input_observation_touch native_edge_touch input_tick_touch touch layout)
     fi
     "$test_compiler" "${test_flags[@]}" "${test_mode_flags[@]}" \
-        tests/test_controls_backend.c engine/sdl/joysticks.c engine/source/player_input.c "${test_sdl_libs[@]}" \
+        tests/test_controls_backend.c engine/sdl/joysticks.c engine/source/player_input.c \
+        engine/source/input_timeline.c "${test_sdl_libs[@]}" \
         "${test_link_flags[@]}" -o "$test_build_dir/test_controls_$test_mode"
     for test_case in "${test_cases[@]}"; do
         test_log="$test_build_dir/${test_mode}_${test_case}.log"

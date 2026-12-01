@@ -52,7 +52,7 @@ for name in ('player_native_input_finish', 'player_native_input_fence',
              'player_native_input_charge_ready',
              'execute_input_scripts', 'player_input_cancel_native',
              'player_input_refresh_native', 'player_input_commit_native',
-             'is_frozen'):
+             'is_frozen', 'player_input_tick_context_valid', 'inputrefresh_native'):
     matches = list(re.finditer(r'(?m)^(?:static )?(?:float|int|void) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected exactly one production definition of {name}')

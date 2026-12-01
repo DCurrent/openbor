@@ -906,6 +906,10 @@ static void player_input_event_callback(s_player_input *input,
  * access them. Repeated initialization preserves processing choices and
  * pending device events; the backend only borrows these player objects.
  */
+static void player_input_end_tick_context(void);
+static int player_input_tick_context_valid(void);
+void execute_keyscripts(void);
+
 static void player_input_system_init(void)
 {
     int index;
@@ -29443,6 +29447,11 @@ void kill_all(){
 
     int i;
     entity *e = NULL;
+
+    /* Damon V. Caskey - 2026-12-01.
+     * Replacing the simulation context ends queued input before teardown
+     * scripts run. Logical input tick IDs survive this reset of world time. */
+    player_input_end_tick_context();
     
     for(i = 0; i < ent_max; i++) {
         e = ent_list[i];
@@ -51723,13 +51732,11 @@ static void player_input_commit_native(s_player *acting_player)
             acting_player->releasekeys, acting_player->disablekeys);
 }
 
-static void inputrefresh_game(int playrecmode, int retain_native) {
+static void inputrefresh_native(int playrecmode, int retain_native) {
 
     int p;
+    int tick_context = control_tick_context_active();
     s_player *acting_player;
-
-    player_input_system_init();
-    control_update_input(playercontrolpointers, MAX_PLAYERS, _time);
 
     bothkeys = 0;
     bothnewkeys = 0;
@@ -51753,7 +51760,12 @@ static void inputrefresh_game(int playrecmode, int retain_native) {
               !(acting_player->ent->death_state & DEATH_STATE_DEAD) &&
               !is_frozen(acting_player->ent))));
 				
-		execute_input_scripts(p);		
+		execute_input_scripts(p);
+        /* Damon V. Caskey - 2026-12-01.
+         * InputAll can open a blocking movie or replace the world. Its
+         * context fence ends this tick before further native/history writes
+         * or another player's callbacks. Legacy refreshes keep their cadence. */
+        if(tick_context && !player_input_tick_context_valid()) return;
         player_input_commit_native(acting_player);
 
         /*
@@ -51772,7 +51784,7 @@ static void inputrefresh_game(int playrecmode, int retain_native) {
         }
 
         /*
-        * Build one event every refresh so automatic held
+        * Build one event at each admission so automatic held
         * thresholds can create an edge without a physical
         * button change. Store it only when at least one
         * press, release, or automatic held edge exists.
@@ -51812,7 +51824,7 @@ static void inputrefresh_game(int playrecmode, int retain_native) {
             if(input_event.press) {
                 /*
                 * Include the fresh press even when its release
-                * occurred within this refresh. Mask-based history
+                * occurred within this admission. Mask-based history
                 * coalesces those edges; the physical source frame
                 * retains their full order. The command matcher
                 * applies each step's chord_time to their
@@ -51858,15 +51870,167 @@ static void inputrefresh_game(int playrecmode, int retain_native) {
 
 }
 
+static void inputrefresh_game(int playrecmode, int retain_native)
+{
+    player_input_system_init();
+    control_update_input(playercontrolpointers, MAX_PLAYERS, _time);
+    inputrefresh_native(playrecmode, retain_native);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-01
+ * Gameplay admits input at actual simulation iterations. The outer update
+ * only captures a source batch, so zero-tick rendering cannot run gameplay
+ * input hooks. Menus, movies and the legacy INP10 recorder keep their existing
+ * immediate refresh path. Select that policy once per outer update: a script
+ * which arms/stops a recorder must not switch providers halfway through the
+ * current catch-up loop.
+ *
+ * Presentation edges are local host requests, never values to restore into
+ * player masks. Catch-up may clear the first tick's public edges before the
+ * screenshot/movie presenter runs. Zero-tick updates have no fresh request.
+ */
+typedef struct s_player_input_update
+{
+    int tick_driven;
+    int applied;
+    int active_tick;
+    uint64_t tick_id;
+    uint64_t context_id;
+    key_mask_t presentation_keys;
+} s_player_input_update;
+
+static int player_input_legacy_draining;
+
+static void player_input_end_tick_context(void)
+{
+    int index;
+    if(!control_set_tick_context(0))
+    {
+        borShutdown(1, "Unable to end the gameplay input context.");
+    }
+    player_input_legacy_draining = 0;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        player_native_input_fence(&player[index]);
+    }
+}
+
+static int player_input_tick_policy(int ingame, int recorder_entry_mode)
+{
+    int index;
+    if(ingame != 1 || !level || _pause || check_in_screen())
+    {
+        player_input_legacy_draining = 0;
+        return 0;
+    }
+    if(recorder_entry_mode != A_REC_STOP)
+    {
+        player_input_legacy_draining = 1;
+        return 0;
+    }
+    if(player_input_legacy_draining)
+    {
+        /* EOF can follow a final zero-interval record. Keep its already
+         * admitted pulse in the compatibility path until a native consumer
+         * has had its opportunity. UI/session fences still cancel it. */
+        for(index = 0; index < MAX_PLAYERS; ++index)
+        {
+            if(player[index].native_input_pending.press ||
+               player[index].native_input_pending.release)
+            {
+                return 0;
+            }
+        }
+        player_input_legacy_draining = 0;
+    }
+    return 1;
+}
+
+static int player_input_prepare_update(s_player_input_update *input_update,
+                                     int ingame, int recorder_entry_mode)
+{
+    memset(input_update, 0, sizeof(*input_update));
+    player_input_system_init();
+    input_update->tick_driven = player_input_tick_policy(ingame, recorder_entry_mode);
+    if(!control_set_tick_context(input_update->tick_driven)) return 0;
+    if(input_update->tick_driven)
+    {
+        return control_capture_tick_input(playercontrolpointers, MAX_PLAYERS);
+    }
+    inputrefresh_game(playrecstatus->status,
+        ingame == 1 && level && !_pause && !check_in_screen());
+    input_update->applied = 1;
+    input_update->presentation_keys = bothnewkeys;
+    return 1;
+}
+
+static int player_input_begin_tick(s_player_input_update *input_update)
+{
+    if(!input_update->tick_driven || input_update->active_tick) return 0;
+    if(!control_apply_tick_input(playercontrolpointers, MAX_PLAYERS, _time,
+            &input_update->tick_id, &input_update->context_id)) return 0;
+    input_update->active_tick = 1;
+    input_update->applied = 1;
+    if(player_input_tick_context_valid())
+    {
+        inputrefresh_native(A_REC_STOP, 1);
+        if(player_input_tick_context_valid()) execute_keyscripts();
+        input_update->presentation_keys |= bothnewkeys;
+    }
+    return 1;
+}
+
+static int player_input_tick_context_valid(void)
+{
+    return level && !_pause && !check_in_screen() && control_tick_context_active();
+}
+
+static void player_input_commit_tick(s_player_input_update *input_update)
+{
+    if(input_update->active_tick)
+    {
+        control_commit_tick_input();
+        input_update->active_tick = 0;
+    }
+}
+
+static int player_input_end_changed_context(s_player_input_update *input_update)
+{
+    if(!input_update->tick_driven || player_input_tick_context_valid()) return 0;
+    /* Hooks have already run once. End this assigned input tick without
+     * advancing a replacement world's clock or repeating its creator effects. */
+    player_input_end_tick_context();
+    player_input_commit_tick(input_update);
+    return 1;
+}
+
+static int player_input_pause_requested(void)
+{
+    int index;
+    if(_pause || nopause || (goto_mainmenu_flag & 1)) return 0;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        if(player[index].ent && (player[index].newkeys & FLAG_START)) return 1;
+    }
+    return 0;
+}
+
 /* Standalone menu/movie polling has no pending gameplay opportunity. */
 void inputrefresh(int playrecmode)
 {
+    player_input_end_tick_context();
     inputrefresh_game(playrecmode, 0);
 }
 
 void execute_keyscripts()
 {
     int p;
+    /* Damon V. Caskey - 2026-12-01.
+     * Each creator callback may end gameplay or enter a blocking UI. Do not
+     * dispatch another callback from that interrupted simulation tick. */
+    int tick_context = control_tick_context_active();
     for(p = 0; p < levelsets[current_set].maxplayers; p++)
     {
         if(!_pause && (level || check_in_screen()) && (player[p].newkeys || (keyscriptrate && player[p].keys) || player[p].releasekeys))
@@ -51874,10 +52038,14 @@ void execute_keyscripts()
             if(level)
             {
                 execute_level_key_script(p);
+                if(tick_context && !player_input_tick_context_valid()) return;
                 execute_entity_key_script(player[p].ent);
+                if(tick_context && !player_input_tick_context_valid()) return;
             }
             execute_key_script(p);
+            if(tick_context && !player_input_tick_context_valid()) return;
             execute_key_script_all(p);
+            if(tick_context && !player_input_tick_context_valid()) return;
         }
     }
 }
@@ -52515,14 +52683,16 @@ void free_input_recorder()
 /*
  * Damon V. Caskey
  * 2026-11-12
- * Advance input, simulation and drawing in their existing order. Exclusive
- * profiling checkpoints separate deliberate pacing from engine work, while
+ * Track input, simulation and drawing with exclusive profiling checkpoints.
+ * These separate deliberate pacing from engine work, while
  * nested queue/presentation spans retain more detailed costs within each phase.
  */
 void update(int ingame, int usevwait)
 {
     int i = 0;
     int p_keys = 0;
+    int recorder_entry_mode = playrecstatus->status;
+    s_player_input_update input_update;
     uint64_t profile_frame = engine_profile_frame_begin(ingame == 1 && !_pause, level, vscreen);
     uint64_t profile_scene = 0;
 
@@ -52543,8 +52713,8 @@ void update(int ingame, int usevwait)
 #endif
     engine_profile_frame_mark(profile_frame, EP_PHASE_PRE_WAIT);
 
-    /* Input recording/playback and movie polling happen before game scripts.
-     * Keep their complete CPU cost in the input phase without changing order. */
+    /* Legacy INP10 remains a refresh format. Normal gameplay captures here
+     * and admits its source only when a simulation iteration actually runs. */
     getinterval();
     if(playrecstatus->status == A_REC_PLAY && !_pause && level)
     {
@@ -52553,14 +52723,19 @@ void update(int ingame, int usevwait)
             stopRecordInputs();
         }
     }
-    inputrefresh_game(playrecstatus->status,
-        ingame == 1 && level && !_pause && !check_in_screen());
+    if(!player_input_prepare_update(&input_update, ingame, recorder_entry_mode))
+    {
+        borShutdown(1, "Unable to capture simulation input.");
+        return;
+    }
 #ifdef WEBM
-    movie_playback_update(
-        (bothnewkeys & (FLAG_ESC | FLAG_ANYBUTTON)) != 0
-    );
+    if(!input_update.tick_driven)
+    {
+        movie_playback_update(
+            (input_update.presentation_keys & (FLAG_ESC | FLAG_ANYBUTTON)) != 0);
+    }
 #endif
-    if(playrecstatus->status == A_REC_REC && !_pause && level)
+    if(!input_update.tick_driven && playrecstatus->status == A_REC_REC && !_pause && level)
     {
         if(!recordInputs())
         {
@@ -52575,12 +52750,18 @@ void update(int ingame, int usevwait)
     }
     engine_profile_frame_mark(profile_frame, EP_PHASE_UPDATE_SCRIPT);
 
+    if(player_input_end_changed_context(&input_update))
+    {
+        engine_profile_frame_cancel(profile_frame, "input_context");
+        return;
+    }
+
     /* Fixed-step work can run several times for one presented frame. Account
      * for the whole catch-up loop, including entity and logic-script updates. */
     newtime = 0;
     if(!_pause)
     {
-        if(ingame == 1 || check_in_screen())
+        if(!input_update.tick_driven && (ingame == 1 || check_in_screen()))
         {
             execute_keyscripts();
         }
@@ -52613,9 +52794,27 @@ void update(int ingame, int usevwait)
 
         while(_time < newtime)
         {
+            if(input_update.tick_driven)
+            {
+                if(!player_input_begin_tick(&input_update))
+                {
+                    borShutdown(1, "Unable to apply simulation input.");
+                    return;
+                }
+                if(player_input_end_changed_context(&input_update))
+                {
+                    engine_profile_frame_cancel(profile_frame, "input_context");
+                    return;
+                }
+            }
             if(ingame == 1 || alwaysupdate)
             {
                 execute_updatelogicscripts();
+            }
+            if(player_input_end_changed_context(&input_update))
+            {
+                engine_profile_frame_cancel(profile_frame, "input_context");
+                return;
             }
 
             if(ingame == 1)
@@ -52686,11 +52885,33 @@ void update(int ingame, int usevwait)
                 execute_updatedlogicscripts();
             }
 
+            if(player_input_end_changed_context(&input_update))
+            {
+                engine_profile_frame_cancel(profile_frame, "input_context");
+                return;
+            }
             ++_time;
+
+            if(input_update.tick_driven)
+            {
+                player_input_commit_tick(&input_update);
+                /* Preserve a still-eligible Start for the existing pause
+                 * gate after updatedscript. Another catch-up tick would clear
+                 * its edge; a hidden OR latch would bypass script consumption. */
+                if(player_input_pause_requested()) break;
+            }
         }
 
     }
     engine_profile_frame_mark(profile_frame, EP_PHASE_SIMULATION);
+
+#ifdef WEBM
+    if(input_update.tick_driven)
+    {
+        movie_playback_update(
+            (input_update.presentation_keys & (FLAG_ESC | FLAG_ANYBUTTON)) != 0);
+    }
+#endif
 
     /************ gfx queueing ************/
 
@@ -52742,7 +52963,9 @@ void update(int ingame, int usevwait)
 
     for(i = 0; i < MAX_PLAYERS; i++)
     {
-        if (player[i].ent && (player[i].newkeys & FLAG_START))
+        if (input_update.applied &&
+            (!input_update.tick_driven || control_tick_context_active()) &&
+            player[i].ent && (player[i].newkeys & FLAG_START))
         {
             p_keys = 1;
             break;
@@ -52768,6 +52991,7 @@ void update(int ingame, int usevwait)
              * the interrupted frame before the menu starts its own updates. */
             engine_profile_gpu_end(profile_scene);
             engine_profile_frame_cancel(profile_frame, "pause");
+            player_input_end_tick_context();
             pausemenu();
             return;
         }
@@ -52776,6 +53000,7 @@ void update(int ingame, int usevwait)
     {
         engine_profile_gpu_end(profile_scene);
         engine_profile_frame_cancel(profile_frame, "main_menu");
+        player_input_end_tick_context();
         backto_mainmenu();
         return;
     }
@@ -52786,7 +53011,7 @@ void update(int ingame, int usevwait)
     spriteq_draw(vscreen, 0, MIN_INT, MAX_INT, 0, 0); // notice, always draw sprites at the very end of other methods
     engine_profile_frame_mark(profile_frame, EP_PHASE_MAIN_QUEUE);
 
-    if(_pause != 2 && !noscreenshot && (bothnewkeys & FLAG_SCREENSHOT))
+    if(_pause != 2 && !noscreenshot && (input_update.presentation_keys & FLAG_SCREENSHOT))
     {
         screenshot(vscreen, getpal, 1);
     }
@@ -54150,14 +54375,8 @@ int playlevel(char *filename)
 {
     int i, type, p_alive = 0;
 
-    /* Joining may be disabled for an entire scene/level. End every player's
-     * old opportunity here, including slots with no entity or remaining life,
-     * before loading callbacks can establish input for the next level. */
-    for(i = 0; i < MAX_PLAYERS; ++i)
-    {
-        player_native_input_fence(&player[i]);
-    }
-
+    /* kill_all ends every player's input context, including inactive slots,
+     * before loading callbacks establish input for the next level. */
     kill_all();
 
     savelevelinfo(); // just in case we lose them after level is freed

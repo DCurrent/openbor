@@ -227,7 +227,7 @@ HRESULT openbor_set_player_input_property(ScriptVariant **varlist,
     switch((e_player_input_property)property)
     {
     case PLAYER_INPUT_PROPERTY_PROCESSING:
-        accepted = player_input_set_processing(input, (uint32_t)value);
+        accepted = control_input_set_processing(input->player_index, (uint32_t)value);
         break;
     case PLAYER_INPUT_PROPERTY_KEYBOARD_OWNER:
     case PLAYER_INPUT_PROPERTY_MOUSE_OWNER:

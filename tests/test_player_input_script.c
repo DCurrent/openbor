@@ -28,7 +28,7 @@ animation_id_t *animidles, *animwalks, *animbackwalks, *animups, *animdowns;
 animation_id_t *animbackpains, *animbackfalls, *animbackdies, *animbackrises;
 animation_id_t *animbackriseattacks, *animblkpains, *animbackblkpains;
 
-static unsigned checks, script_checks, normal_events;
+static unsigned checks, script_checks, normal_events, processing_calls;
 static int keyboard_owner, mouse_owner;
 static void *active_token, *saved_token;
 static s_player_input *active_input;
@@ -76,6 +76,12 @@ int seekpackfile(int handle, int offset, int origin)
 
 int control_input_get_owner(int device)
 { return device == INPUT_DEVICE_KEYBOARD ? keyboard_owner : mouse_owner; }
+int control_input_set_processing(int index, uint32_t processing)
+{
+    if(index < 0 || index >= MAX_PLAYERS) return 0;
+    ++processing_calls;
+    return player_input_set_processing(&player[index].input, processing);
+}
 int control_input_set_owner(int device, int index)
 {
     if(index < -1 || index >= MAX_PLAYERS) return 0;
@@ -225,6 +231,7 @@ static void normal_script(s_player_input *input, s_player_input_event *event,
 static void runtime_contract(void)
 {
     s_player_input_event event = {0};
+    unsigned calls_before = processing_calls;
     const char *toggle_source =
         "void main() {\n"
         " void input = getlocalvar(\"input\");\n"
@@ -269,6 +276,7 @@ static void runtime_contract(void)
     CHECK(player[1].input.processing & INPUT_PROCESS_CONTROLLER);
     CHECK(normal_events == 0);
     CHECK(!(player_input_controller_allowed(&player[1].input, 0) & (UINT64_C(1) << 5)));
+    CHECK(processing_calls == calls_before + 2);
 
     CHECK(player_input_set_processing(&player[1].input, INPUT_PROCESS_KEYBOARD_EVENTS));
     player[1].input.text_active = 1;

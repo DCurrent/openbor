@@ -307,6 +307,15 @@ int input_frame_append_linked(s_input_frame *frame, int player_index,
 int input_frame_append_observation(s_input_frame *frame,
     const s_input_observation *observation, size_t *observation_index);
 int input_frame_copy(s_input_frame *destination, const s_input_frame *source);
+/* Damon V. Caskey - 2026-12-01
+ * Append a complete captured fragment, retaining any final snapshot not
+ * already present as its last observation. Linked origins are rebased;
+ * unlinked compatibility records retain NONE. Self-concatenation is valid.
+ * Destination with no records is an empty accumulator; its devices alone
+ * are a baseline. Submit snapshot-only captured fragments as sources.
+ * Failure changes neither frame nor the optional source-offset output. */
+int input_frame_concat(s_input_frame *destination, const s_input_frame *source,
+    size_t *source_observation_offset);
 void input_frame_swap(s_input_frame *first, s_input_frame *second);
 /* Filter only a mutable live builder. Published frames remain unchanged by
  * ownership/reset actions; their application queues handle cancellation.

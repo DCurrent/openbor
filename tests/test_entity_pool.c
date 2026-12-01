@@ -30,6 +30,8 @@ static unsigned allocations, releases;
 static entity *expected_retiring;
 static uint64_t expected_retiring_unique;
 static int retired_before_reset;
+static unsigned input_context_fences, bulk_teardown_callbacks;
+static int bulk_teardown_expected;
 static s_model model;
 static s_defense defense;
 static s_offense offense;
@@ -95,7 +97,24 @@ s_model *findmodel(char *name) { (void)name; return &model; }
 void ent_post_update(entity *e) { (void)e; }
 void adjust_bind(entity *e) { (void)e; }
 void ent_unlink(entity *e) { (void)e; }
-void execute_onkill_script(entity *e, e_kill_entity_trigger trigger) { (void)e; (void)trigger; }
+static void player_input_end_tick_context(void)
+{
+    /* Bulk replacement must fence input while the old world still exists,
+     * before creator teardown callbacks or its clock reset. */
+    assert(bulk_teardown_expected && _time != 0);
+    assert(ent_count > 0 && bulk_teardown_callbacks == 0);
+    ++input_context_fences;
+}
+void execute_onkill_script(entity *e, e_kill_entity_trigger trigger)
+{
+    (void)e;
+    (void)trigger;
+    if(bulk_teardown_expected)
+    {
+        assert(input_context_fences == 1 && _time != 0);
+        ++bulk_teardown_callbacks;
+    }
+}
 void kill_entity(entity *e, e_kill_entity_trigger trigger)
 {
     (void)trigger;
@@ -184,7 +203,10 @@ int main(void)
     /* Bulk removal takes the real shrinking path and begins a fresh slot
      * directory. Spawn identities continue across that pool recreation. */
     old_identity = replacement->unique_id;
+    bulk_teardown_expected = 1;
     kill_all();
+    bulk_teardown_expected = 0;
+    assert(input_context_fences == 1 && bulk_teardown_callbacks > 0 && _time == 0);
     assert(ent_list_size == 150 && entity_pool_capacity() == 150 && ent_count == 0);
     replacement = spawn_one();
     assert(replacement->pool_id == 0 && replacement->unique_id > old_identity);

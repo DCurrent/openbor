@@ -13,6 +13,7 @@
 #include <SDL_keycode.h>
 #include "joysticks.h"
 #include "player_input.h"
+#include "input_timeline.h"
 
 #define	CONTROL_ESC                 SDL_SCANCODE_ESCAPE
 #define	CONTROL_DEFAULT1_START		SDL_SCANCODE_RETURN
@@ -129,16 +130,37 @@ void control_update_input(s_playercontrols **playercontrols, int numplayers,
  * merging live pending input or changing the supplied frame. Reentrant apply
  * and invalid input return false before dispatch. Normal wrappers retain
  * observations collected from a callback for the next safe application.
+ * Explicit collection requires legacy mode; live tick capture owns its frame
+ * together with cancellation metadata until commit. Explicit application is
+ * still available for independent providers and equivalent restored state.
  */
 int control_collect_input(s_playercontrols **playercontrols, int numplayers,
                           s_input_frame *frame);
 int control_apply_input(s_playercontrols **playercontrols, int numplayers,
                         const s_input_frame *frame, uint64_t time);
+/* Damon V. Caskey - 2026-12-01
+ * Live gameplay captures once per outer update, then admits one immutable
+ * source packet per simulation tick. Further ticks use held continuation;
+ * loading polls reached from hooks remain future input until another capture.
+ * The supplied-view sink shares admission with live ticks and never polls.
+ * Fenced views require source-linked records and no older manual queue on an
+ * affected player. Context selection is
+ * idempotent; transitions cancel pending sources and block baseline holds.
+ */
+int control_set_tick_context(int enabled);
+int control_tick_context_active(void);
+int control_capture_tick_input(s_playercontrols **playercontrols, int numplayers);
+int control_apply_tick_input(s_playercontrols **playercontrols, int numplayers,
+    uint64_t time, uint64_t *tick_id, uint64_t *context_id);
+void control_commit_tick_input(void);
+int control_apply_input_tick(s_playercontrols **playercontrols, int numplayers,
+    const s_input_tick_view *view);
 void control_set_player_input(int player_index, s_player_input *input);
 void control_reset_player_input(int player_index, e_input_device device, int slot);
 void control_set_input_callbacks(player_input_callback early,
                                  player_input_callback normal, void *context);
 int control_input_get_owner(int device);
+int control_input_set_processing(int player_index, uint32_t processing);
 int control_input_set_owner(int device, int player_index);
 int control_input_set_text(int player_index, int enable);
 int control_input_get_text(int player_index);

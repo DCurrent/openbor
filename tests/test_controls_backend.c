@@ -182,6 +182,41 @@ static void early_input(s_player_input *input, s_player_input_event *event, void
         CHECK(!control_apply_input(pointers, MAX_PLAYERS, input_nested_frame, 91));
         control_set_player_input(1, NULL);
     }
+    if(input_test_mode == 12 && event->type == INPUT_EVENT_KEY_PRESS && event->code == SDL_SCANCODE_X)
+    {
+        input_test_mode = 0;
+        CHECK(control_set_tick_context(0));
+    }
+    if(input_test_mode == 13 && event->type == INPUT_EVENT_KEY_PRESS && event->code == SDL_SCANCODE_A)
+    {
+        input_test_mode = 0;
+        CHECK(control_input_set_processing(input->player_index,
+            input->processing | INPUT_PROCESS_GAME));
+    }
+    if((input_test_mode == 14 || input_test_mode == 15) &&
+       event->type == INPUT_EVENT_KEY_PRESS && event->code == SDL_SCANCODE_A)
+    {
+        int mode = input_test_mode;
+        input_test_mode = 0;
+        if(mode == 14)
+        {
+            key_event(SDL_KEYDOWN, SDL_SCANCODE_Y);
+            key_event(SDL_KEYUP, SDL_SCANCODE_Y);
+        }
+        else
+        {
+            key_event(SDL_KEYUP, SDL_SCANCODE_A);
+            key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+        }
+        fixture_update();
+        CHECK(control_input_set_processing(input->player_index,
+            input->processing & ~INPUT_PROCESS_GAME));
+        CHECK(control_input_set_processing(input->player_index,
+            input->processing | INPUT_PROCESS_GAME));
+        key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+        key_event(SDL_KEYUP, SDL_SCANCODE_B);
+        fixture_update();
+    }
 }
 
 static void normal_input(s_player_input *input, s_player_input_event *event, void *context)
@@ -2123,6 +2158,451 @@ static void native_edge_focus_contract(void)
     input_cleanup();
 }
 
+/* Damon V. Caskey - 2026-12-01
+ * Exercise the production timeline boundary without a renderer or clock.
+ * Captures can outnumber ticks; catch-up can outnumber captures. Neither
+ * case may repeat source delivery or let a pending reset revive an old tap.
+ */
+static uint64_t input_tick_id, input_tick_context;
+
+static void input_tick_setup(void)
+{
+    int player;
+    input_setup();
+    for(player = 0; player < MAX_PLAYERS; ++player)
+        CHECK(control_input_set_processing(player, INPUT_PROCESS_ALL));
+    CHECK(control_set_tick_context(1));
+    CHECK(control_tick_context_active());
+}
+
+static void input_tick_apply(uint64_t time)
+{
+    unsigned reads = keyboard_reads, polls = event_polls;
+    unsigned joys = joystick_polls, ticks = tick_reads;
+    CHECK(control_apply_tick_input(pointers, MAX_PLAYERS, time,
+        &input_tick_id, &input_tick_context));
+    CHECK(keyboard_reads == reads && event_polls == polls);
+    CHECK(joystick_polls == joys && tick_reads == ticks);
+    control_commit_tick_input();
+}
+
+static void input_tick_aggregate_contract(void)
+{
+    uint64_t first_id, context;
+    s_input_frame saved = {0};
+    size_t index;
+    input_tick_setup();
+    CHECK(control_input_set_text(0, 1));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_B);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    text_event("tick");
+    mouse_motion_event(40, 50, 4, 5);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    CHECK(early_count == 0 && normal_count == 0 && controls[0].newkeyflags == 0);
+    CHECK(input_frame_copy(&saved, &input_tick_timeline.pending.frame));
+    CHECK(saved.event_count == 5);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C); /* New host input waits for capture. */
+    {
+        unsigned reads = keyboard_reads, polls = event_polls, ticks = tick_reads;
+        CHECK(control_apply_tick_input(pointers, MAX_PLAYERS, 400, &first_id, &context));
+        CHECK(keyboard_reads == reads && event_polls == polls && tick_reads == ticks);
+        CHECK(!control_apply_tick_input(pointers, MAX_PLAYERS, 401, NULL, NULL));
+        CHECK(!control_capture_tick_input(pointers, MAX_PLAYERS));
+        CHECK(normal_count == 5 && SDL_HasEvent(SDL_KEYDOWN));
+        CHECK(input_tick_timeline.active.frame.event_count == saved.event_count);
+        CHECK(memcmp(input_tick_timeline.active.frame.events, saved.events,
+            saved.event_count * sizeof(*saved.events)) == 0);
+        CHECK(memcmp(input_tick_timeline.active.frame.observations, saved.observations,
+            saved.observation_count * sizeof(*saved.observations)) == 0);
+        control_commit_tick_input();
+    }
+    CHECK(controls[0].keyflags == FLAG_JUMP);
+    CHECK(controls[0].newkeyflags == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(player_inputs[0].mouse_dx == 4 && player_inputs[0].mouse_dy == 5);
+    for(index = 0; index < normal_count; ++index) CHECK(normal_events[index].time == 400);
+    input_tick_apply(401);
+    CHECK(input_tick_id == first_id + 1 && input_tick_context == context);
+    CHECK(normal_count == 6 && normal_events[5].type == INPUT_EVENT_KEY_HOLD);
+    CHECK(normal_events[5].code == SDL_SCANCODE_B && normal_events[5].time == 401);
+    CHECK(controls[0].keyflags == FLAG_JUMP && !controls[0].newkeyflags && !controls[0].releasedkeyflags);
+    CHECK(player_inputs[0].mouse_dx == 0 && player_inputs[0].mouse_dy == 0);
+    CHECK(!player_inputs[0].keys[SDL_SCANCODE_A].pressed && !player_inputs[0].keys[SDL_SCANCODE_A].released);
+    input_tick_apply(402);
+    CHECK(normal_count == 7 && normal_events[6].ticks == normal_events[5].ticks);
+    CHECK(normal_events[6].held_ticks == normal_events[5].held_ticks);
+    CHECK(!player_inputs[0].keys[SDL_SCANCODE_C].raw);
+    input_frame_free(&saved);
+    input_cleanup();
+}
+
+static void input_tick_nested_contract(void)
+{
+    unsigned callbacks;
+    input_tick_setup();
+    attach(0, 1, 0);
+    control_init(1);
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_Y);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_test_mode = 10;
+    CHECK(control_apply_tick_input(pointers, MAX_PLAYERS, 410, NULL, NULL));
+    CHECK(normal_per_player[0] == 1 && normal_per_player[1] == 0);
+    CHECK(input_tick_timeline.future.frame.event_count == 1);
+    CHECK(!player_inputs[1].keys[SDL_SCANCODE_Y].raw && controls[1].keyflags == 0);
+    control_commit_tick_input();
+    callbacks = normal_per_player[1];
+    input_tick_apply(411);
+    CHECK(normal_per_player[1] == callbacks && controls[1].keyflags == 0);
+    CHECK(input_tick_timeline.future.frame.event_count == 1);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(412);
+    CHECK(normal_per_player[1] == callbacks + 1);
+    CHECK(controls[1].keyflags == FLAG_JUMP && controls[1].newkeyflags == FLAG_JUMP);
+    input_cleanup();
+}
+
+static void input_tick_fences_contract(void)
+{
+    int player;
+    input_tick_setup();
+    for(player = 0; player < 2; ++player)
+    {
+        control_setkey(&controls[player], FLAG_ATTACK, SDL_SCANCODE_A);
+        control_setkey(&controls[player], FLAG_JUMP, SDL_SCANCODE_B);
+        control_setkey(&controls[player], FLAG_SPECIAL, SDL_SCANCODE_C);
+    }
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_C);
+    key_event(SDL_KEYUP, SDL_SCANCODE_C);
+    fixture_update(); /* Unpublished loading input has its own fence. */
+    control_reset_player_input(0, INPUT_DEVICE_KEYBOARD, -1);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    key_event(SDL_KEYUP, SDL_SCANCODE_B);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(420);
+    CHECK(normal_count == 2 && normal_events[0].code == SDL_SCANCODE_B);
+    CHECK(controls[0].newkeyflags == FLAG_JUMP && controls[0].releasedkeyflags == FLAG_JUMP);
+    CHECK(controls[1].newkeyflags == (FLAG_ATTACK | FLAG_JUMP | FLAG_SPECIAL));
+    CHECK(controls[1].releasedkeyflags == controls[1].newkeyflags);
+    CHECK(controls[0].cancelledkeyflags == (FLAG_ATTACK | FLAG_SPECIAL));
+
+    /* Policy fences retain creator routes while ending old native taps. */
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    CHECK(control_input_set_processing(0, INPUT_PROCESS_ALL & ~INPUT_PROCESS_GAME));
+    CHECK(control_input_set_processing(0, INPUT_PROCESS_ALL));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    key_event(SDL_KEYUP, SDL_SCANCODE_B);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(421);
+    CHECK(normal_count == 6);
+    CHECK(normal_events[2].code == SDL_SCANCODE_A && normal_events[4].code == SDL_SCANCODE_B);
+    CHECK(controls[0].newkeyflags == FLAG_JUMP && controls[0].releasedkeyflags == FLAG_JUMP);
+    CHECK(controls[1].newkeyflags == (FLAG_ATTACK | FLAG_JUMP));
+
+    /* Held-at-fence state cannot reappear, but release then press can. */
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    control_reset_player_input(0, INPUT_DEVICE_KEYBOARD, -1);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(422);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK && controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(!(controls[0].cancelledkeyflags & FLAG_ATTACK));
+    CHECK(controls[0].keyflags == 0 && normal_count == 8);
+    input_cleanup();
+}
+
+static void input_tick_processing_contract(void)
+{
+    input_tick_setup();
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    CHECK(control_input_set_processing(0, INPUT_PROCESS_ALL & ~INPUT_PROCESS_GAME));
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_test_mode = 13;
+    input_tick_apply(430);
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    input_tick_apply(431);
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == 0);
+    CHECK(!player_inputs[0].keys[SDL_SCANCODE_A].game_blocked);
+    input_cleanup();
+}
+
+/* A policy edit in a hook still cancels older observations collected by an
+ * earlier nested poll. The currently self-enabled press keeps its admitted
+ * physical lifetime only while that lifetime remains continuously held. */
+static void input_tick_nested_policy_contract(void)
+{
+    int player;
+    input_tick_setup();
+    for(player = 0; player < 2; ++player)
+    {
+        control_setkey(&controls[player], FLAG_ATTACK, SDL_SCANCODE_A);
+        control_setkey(&controls[player], FLAG_JUMP, SDL_SCANCODE_B);
+        control_setkey(&controls[player], FLAG_SPECIAL, SDL_SCANCODE_Y);
+    }
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_test_mode = 14;
+    CHECK(control_apply_tick_input(pointers, MAX_PLAYERS, 434, NULL, NULL));
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    control_commit_tick_input();
+    input_tick_apply(435);
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == 0);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(436);
+    CHECK(controls[0].newkeyflags == FLAG_JUMP && controls[0].releasedkeyflags == FLAG_JUMP);
+    CHECK(controls[0].keyflags == FLAG_ATTACK && !player_inputs[0].keys[SDL_SCANCODE_A].game_blocked);
+    CHECK(controls[0].cancelledkeyflags == FLAG_SPECIAL);
+    CHECK(controls[1].newkeyflags == (FLAG_SPECIAL | FLAG_JUMP));
+    CHECK(controls[1].releasedkeyflags == (FLAG_SPECIAL | FLAG_JUMP));
+    CHECK(controls[1].keyflags == FLAG_ATTACK);
+    controls[0].cancelledkeyflags = 0; /* Engine consumes this after admission. */
+
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(437);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_test_mode = 15;
+    CHECK(control_apply_tick_input(pointers, MAX_PLAYERS, 438, NULL, NULL));
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    control_commit_tick_input();
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(439);
+    CHECK(controls[0].keyflags == 0 && controls[0].newkeyflags == FLAG_JUMP);
+    CHECK(controls[0].releasedkeyflags == FLAG_JUMP && controls[0].cancelledkeyflags == FLAG_ATTACK);
+    CHECK(player_inputs[0].keys[SDL_SCANCODE_A].game_blocked);
+    CHECK(controls[1].keyflags == FLAG_ATTACK && controls[1].newkeyflags == (FLAG_ATTACK | FLAG_JUMP));
+
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(440);
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    CHECK(!player_inputs[0].keys[SDL_SCANCODE_A].game_blocked);
+    input_cleanup();
+}
+
+static void input_tick_context_contract(void)
+{
+    uint64_t tick, context;
+    s_input_frame saved = {0};
+    input_setup();
+    CHECK(control_input_set_processing(0, INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_B);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    input_update();
+    CHECK(controls[0].keyflags == FLAG_ATTACK);
+    CHECK(control_set_tick_context(1));
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(440);
+    tick = input_tick_id;
+    context = input_tick_context;
+    CHECK(controls[0].keyflags == 0 && controls[0].newkeyflags == 0);
+    key_event(SDL_KEYUP, SDL_SCANCODE_A);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_A);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(441);
+    CHECK(controls[0].keyflags == FLAG_ATTACK && controls[0].newkeyflags == FLAG_ATTACK);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    key_event(SDL_KEYUP, SDL_SCANCODE_B);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    CHECK(control_set_tick_context(0));
+    CHECK(!control_tick_context_active());
+    input_update();
+    CHECK(controls[0].keyflags == 0 && controls[0].newkeyflags == 0);
+    CHECK(control_set_tick_context(1));
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(0); /* World time can restart; forward IDs cannot. */
+    CHECK(input_tick_id > tick && input_tick_context > context);
+    CHECK(controls[0].keyflags == 0 && controls[0].newkeyflags == 0);
+
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_X);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    key_event(SDL_KEYUP, SDL_SCANCODE_B);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    CHECK(input_frame_copy(&saved, &input_tick_timeline.pending.frame));
+    input_test_mode = 12;
+    CHECK(control_apply_tick_input(pointers, MAX_PLAYERS, 1, NULL, NULL));
+    CHECK(!control_tick_context_active() && controls[0].newkeyflags == 0);
+    CHECK(input_tick_timeline.active.frame.event_count == saved.event_count);
+    CHECK(memcmp(input_tick_timeline.active.frame.events, saved.events,
+        saved.event_count * sizeof(*saved.events)) == 0);
+    control_commit_tick_input();
+    CHECK(!control_tick_context_active());
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    key_event(SDL_KEYUP, SDL_SCANCODE_B);
+    input_update();
+    CHECK(controls[0].newkeyflags == FLAG_JUMP && controls[0].releasedkeyflags == FLAG_JUMP);
+    input_frame_free(&saved);
+    input_cleanup();
+}
+
+static void input_tick_focus_contract(void)
+{
+    SDL_Event focus = {0};
+    input_tick_setup();
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_B);
+    control_setkey(&controls[1], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_B);
+    focus.type = SDL_WINDOWEVENT;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    CHECK(SDL_PushEvent(&focus) == 1);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    keyboard[SDL_SCANCODE_A] = 1;
+    focus.window.event = SDL_WINDOWEVENT_FOCUS_GAINED;
+    CHECK(SDL_PushEvent(&focus) == 1);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_B);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(450);
+    CHECK(controls[0].keyflags == FLAG_JUMP && controls[1].keyflags == FLAG_JUMP);
+    CHECK(controls[0].newkeyflags == FLAG_JUMP && controls[1].newkeyflags == FLAG_JUMP);
+    input_tick_apply(451);
+    CHECK(controls[0].keyflags == FLAG_JUMP && controls[1].keyflags == FLAG_JUMP);
+    CHECK(controls[0].newkeyflags == 0 && controls[1].newkeyflags == 0);
+    CHECK(!input_tick_timeline.baseline.focus_regained);
+    input_cleanup();
+}
+
+static void input_tick_supplied_contract(void)
+{
+    s_input_frame frame, saved = {0};
+    s_input_tick_fence fence = {0};
+    s_input_tick_view view = {0};
+    unsigned reads, polls, before;
+    input_setup();
+    CHECK(control_input_set_processing(0, INPUT_PROCESS_ALL));
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[0], FLAG_JUMP, SDL_SCANCODE_B);
+    control_setkey(&controls[1], FLAG_ATTACK, SDL_SCANCODE_A);
+    control_setkey(&controls[1], FLAG_JUMP, SDL_SCANCODE_B);
+    native_edge_baseline(&frame);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    fence.observation_offset = frame.observation_count;
+    fence.player_index = 0;
+    fence.native_sources = INPUT_NATIVE_SOURCE_KEYBOARD;
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_B, 0);
+    native_edge_event(&frame, INPUT_EVENT_KEY_RELEASE, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_B, 0);
+    native_edge_snapshot(&frame);
+    view.frame = &frame;
+    view.fences = &fence;
+    view.fence_count = 1;
+    view.world_time = 460;
+    view.tick_id = 99;
+    view.context_id = 7;
+    CHECK(input_frame_copy(&saved, &frame));
+    reads = keyboard_reads;
+    polls = event_polls;
+    CHECK(control_apply_input_tick(pointers, MAX_PLAYERS, &view));
+    CHECK(keyboard_reads == reads && event_polls == polls);
+    CHECK(normal_count == 4 && normal_events[0].time == 460);
+    CHECK(controls[0].newkeyflags == FLAG_JUMP && controls[0].releasedkeyflags == FLAG_JUMP);
+    CHECK(controls[1].newkeyflags == (FLAG_ATTACK | FLAG_JUMP));
+    CHECK(memcmp(saved.events, frame.events, frame.event_count * sizeof(*frame.events)) == 0);
+    CHECK(memcmp(saved.observations, frame.observations,
+        frame.observation_count * sizeof(*frame.observations)) == 0);
+    CHECK(fence.observation_offset == 2 && view.tick_id == 99 && view.context_id == 7);
+    before = normal_count;
+    fence.observation_offset = frame.observation_count + 1;
+    CHECK(!control_apply_input_tick(pointers, MAX_PLAYERS, &view));
+    fence.observation_offset = 2;
+    fence.player_index = MAX_PLAYERS;
+    CHECK(!control_apply_input_tick(pointers, MAX_PLAYERS, &view));
+    CHECK(normal_count == before && keyboard_reads == reads && event_polls == polls);
+    fence.player_index = 0;
+    CHECK(player_input_enqueue(&player_inputs[0], &frame.events[0].event));
+    {
+        uint64_t sequence = player_inputs[0].next_queued_sequence;
+        CHECK(!control_apply_input_tick(pointers, MAX_PLAYERS, &view));
+        CHECK(player_inputs[0].event_count == 1 && player_inputs[0].next_queued_sequence == sequence);
+        CHECK(normal_count == before && keyboard_reads == reads && event_polls == polls);
+    }
+    /* An ordinary focus cancellation coincident with a future-history fence
+     * must still cancel the baseline hold, never report a genuine release. */
+    player_input_reset(&player_inputs[0]);
+    native_edge_frame_reset(&frame);
+    native_edge_event(&frame, INPUT_EVENT_KEY_PRESS, INPUT_DEVICE_KEYBOARD, 0, SDL_SCANCODE_A, 0);
+    frame.devices.keyboard[SDL_SCANCODE_A] = 1;
+    native_edge_snapshot(&frame);
+    apply_frame(&frame, 461);
+    CHECK(controls[0].keyflags == FLAG_ATTACK);
+    frame.event_count = frame.observation_count = 0;
+    frame.devices.focused = 0;
+    fence.observation_offset = 0;
+    fence.preserve_baseline = 1;
+    view.world_time = 462;
+    CHECK(control_apply_input_tick(pointers, MAX_PLAYERS, &view));
+    CHECK(controls[0].keyflags == 0 && controls[0].newkeyflags == 0);
+    CHECK(controls[0].releasedkeyflags == 0 && controls[0].cancelledkeyflags == FLAG_ATTACK);
+    input_frame_free(&saved);
+    input_frame_free(&frame);
+    input_cleanup();
+}
+
+static void input_tick_controller_contract(void)
+{
+    input_tick_setup();
+    attach(0, 1, 0);
+    control_init(1);
+    control_setkey(&controls[0], FLAG_ATTACK, JOY_LIST_FIRST + 1);
+    control_setkey(&controls[1], FLAG_JUMP, JOY_LIST_FIRST + 1);
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 1) == 0);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    CHECK(SDL_JoystickSetVirtualButton(joystick[0], 0, 0) == 0);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(470);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK && controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(controls[1].newkeyflags == FLAG_JUMP && controls[1].releasedkeyflags == FLAG_JUMP);
+    CHECK(normal_per_player[0] == 2 && normal_per_player[1] == 2);
+    input_tick_apply(471);
+    CHECK(normal_count == 4 && controls[0].newkeyflags == 0 && controls[1].newkeyflags == 0);
+    input_cleanup();
+}
+
+static void input_tick_shortcut_contract(void)
+{
+    input_tick_setup();
+    control_setkey(&controls[0], FLAG_ATTACK, SDL_SCANCODE_RETURN);
+    native_edge_modified_key(SDL_KEYDOWN, SDL_SCANCODE_RETURN, KMOD_LALT);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    CHECK(fullscreen_flips == 0);
+    input_tick_apply(480);
+    CHECK(fullscreen_flips == 1 && controls[0].newkeyflags == 0);
+    input_tick_apply(481);
+    CHECK(fullscreen_flips == 1 && controls[0].releasedkeyflags == 0);
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, -1));
+    native_edge_modified_key(SDL_KEYDOWN, SDL_SCANCODE_RETURN, KMOD_RALT);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    CHECK(fullscreen_flips == 2); /* Unowned host handling remains immediate. */
+    input_tick_apply(482);
+    CHECK(fullscreen_flips == 2 && controls[0].newkeyflags == 0);
+    key_event(SDL_KEYDOWN, SDL_SCANCODE_RETURN);
+    key_event(SDL_KEYUP, SDL_SCANCODE_RETURN);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(483);
+    CHECK(fullscreen_flips == 2 && controls[0].newkeyflags == FLAG_ATTACK);
+    CHECK(controls[0].releasedkeyflags == FLAG_ATTACK);
+    input_cleanup();
+}
+
 static void input_cancellation_contract(void)
 {
     s_player_input *input = &player_inputs[0];
@@ -2531,6 +3011,32 @@ static void native_edge_touch_contract(void)
 /* Damon V. Caskey - 2026-11-30
  * Android hit testing contributes ordered logical masks, including a tap or
  * movement between buttons that completes before the final device snapshot. */
+static void input_tick_touch_contract(void)
+{
+    input_tick_setup();
+    setup_touch_default();
+    finger(SDL_FINGERDOWN, 20, SDID_ATTACK);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    finger(SDL_FINGERUP, 20, SDID_ATTACK);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(490);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK && controls[0].releasedkeyflags == FLAG_ATTACK);
+    CHECK(controls[0].keyflags == 0 && normal_count == 0);
+    input_tick_apply(491);
+    CHECK(controls[0].newkeyflags == 0 && controls[0].releasedkeyflags == 0);
+    finger(SDL_FINGERDOWN, 20, SDID_ATTACK);
+    finger(SDL_FINGERUP, 20, SDID_ATTACK);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    control_reset_player_input(0, INPUT_DEVICE_NONE, -1);
+    finger(SDL_FINGERDOWN, 20, SDID_ATTACK2);
+    finger(SDL_FINGERUP, 20, SDID_ATTACK2);
+    CHECK(control_capture_tick_input(pointers, MAX_PLAYERS));
+    input_tick_apply(492);
+    CHECK(controls[0].newkeyflags == FLAG_ATTACK2 && controls[0].releasedkeyflags == FLAG_ATTACK2);
+    CHECK(controls[0].cancelledkeyflags == FLAG_ATTACK);
+    input_cleanup();
+}
+
 static void input_observation_touch_contract(void)
 {
     s_input_frame first, second;
@@ -2765,11 +3271,22 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "native_edge_preview") == 0) native_edge_preview_contract();
     else if(strcmp(argv[1], "native_edge_lifecycle") == 0) native_edge_lifecycle_contract();
     else if(strcmp(argv[1], "native_edge_focus") == 0) native_edge_focus_contract();
+    else if(strcmp(argv[1], "input_tick_aggregate") == 0) input_tick_aggregate_contract();
+    else if(strcmp(argv[1], "input_tick_nested") == 0) input_tick_nested_contract();
+    else if(strcmp(argv[1], "input_tick_fences") == 0) input_tick_fences_contract();
+    else if(strcmp(argv[1], "input_tick_processing") == 0) input_tick_processing_contract();
+    else if(strcmp(argv[1], "input_tick_nested_policy") == 0) input_tick_nested_policy_contract();
+    else if(strcmp(argv[1], "input_tick_context") == 0) input_tick_context_contract();
+    else if(strcmp(argv[1], "input_tick_focus") == 0) input_tick_focus_contract();
+    else if(strcmp(argv[1], "input_tick_supplied") == 0) input_tick_supplied_contract();
+    else if(strcmp(argv[1], "input_tick_controller") == 0) input_tick_controller_contract();
+    else if(strcmp(argv[1], "input_tick_shortcut") == 0) input_tick_shortcut_contract();
     else if(strcmp(argv[1], "input_cancellation") == 0) input_cancellation_contract();
     else if(strcmp(argv[1], "input_mouse") == 0) input_mouse_contract();
     else if(strcmp(argv[1], "pointer") == 0) pointer_contract();
 #ifdef ANDROID
     else if(strcmp(argv[1], "native_edge_touch") == 0) native_edge_touch_contract();
+    else if(strcmp(argv[1], "input_tick_touch") == 0) input_tick_touch_contract();
     else if(strcmp(argv[1], "input_observation_touch") == 0) input_observation_touch_contract();
     else if(strcmp(argv[1], "touch") == 0) touch_contract();
     else if(strcmp(argv[1], "layout") == 0) layout_contract();

@@ -61,10 +61,22 @@ static int input_focus_regained;
  * may build another frame while a previous frame is being dispatched.
  * Ownership changes use the active snapshot, including inside creator hooks,
  * rather than asking the platform for a newer keyboard state. */
-static s_input_frame input_live_pending, input_live_frame;
+static s_input_frame input_legacy_pending, input_live_frame;
+static s_input_timeline input_tick_timeline;
+static int input_tick_enabled, input_tick_applied;
+/* The live collector has one owner in either cadence. Tick packets retain
+ * cancellation metadata beside the frame; explicit legacy collection keeps
+ * its original independent-frame contract. */
+static s_input_frame *input_live_builder(void)
+{
+    return input_tick_enabled ? &input_tick_timeline.future.frame : &input_legacy_pending;
+}
+#define input_live_pending (*input_live_builder())
 static int input_collection_failed;
 static int input_release_pending;
 static s_input_device_state input_last_devices;
+static s_input_device_state input_observed_devices;
+static int input_have_observed_devices;
 static const s_input_device_state *input_active_devices;
 static const s_input_frame *input_active_frame;
 static unsigned char input_shortcut_keys[PLAYER_INPUT_KEY_COUNT];
@@ -101,11 +113,18 @@ typedef struct s_input_native_candidates
     int fallback_codes[JOY_MAX_INPUTS];
 } s_input_native_candidates;
 
+typedef struct s_input_native_lifetimes
+{
+    uint64_t keyboard[PLAYER_INPUT_KEY_COUNT / 64];
+    uint64_t controllers[JOY_LIST_TOTAL], touch;
+} s_input_native_lifetimes;
+
 typedef struct s_input_native_sample
 {
     s_input_native_candidates candidates;
     size_t observation_index;
     uint32_t cancelled_sources;
+    s_input_native_lifetimes preserved;
     uint64_t consumed_keyboard[PLAYER_INPUT_KEY_COUNT / 64];
     uint64_t consumed_controllers[JOY_LIST_TOTAL];
     uint64_t closed_keyboard[PLAYER_INPUT_KEY_COUNT / 64];
@@ -122,6 +141,8 @@ typedef struct s_input_native_walk
     s_input_native_sample *samples;
     size_t sample_count, sample_capacity, observation_index;
     uint32_t pending_cancel, discarded_sources;
+    uint32_t preserve_cancel_sources;
+    s_input_native_lifetimes baseline_lifetimes;
     unsigned observed_routes;
     uint64_t first_route_sequence, boundary;
     uint64_t closed_keyboard[PLAYER_INPUT_KEY_COUNT / 64];
@@ -155,6 +176,17 @@ static size_t input_shortcut_capacity;
 
 static void input_cancel_active_native(int player_index, e_input_device device,
                                       int slot);
+static uint32_t input_native_device_sources(e_input_device device, int slot);
+
+static int input_cancel_pending_device(int player_index, e_input_device device,
+                                       int slot)
+{
+    if(input_tick_enabled &&
+       !input_timeline_cancel_device(&input_tick_timeline, player_index, device, slot))
+        return 0;
+    input_frame_discard_device(&input_legacy_pending, player_index, device, slot);
+    return 1;
+}
 
 extern SDL_Window *window;
 extern s_videomodes stored_videomodes;
@@ -221,13 +253,15 @@ static void input_release_unused_frames(void)
             input_release_pending = 0;
             return;
         }
-    if(input_active_devices || input_active_frame)
+    if(input_active_devices || input_active_frame || input_tick_timeline.active_valid)
     {
         input_release_pending = 1;
         return;
     }
-    input_frame_free(&input_live_pending);
+    input_frame_free(&input_legacy_pending);
     input_frame_free(&input_live_frame);
+    input_timeline_free(&input_tick_timeline);
+    input_tick_enabled = input_tick_applied = 0;
     for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
     {
         (free)(input_native_walks[player_index].samples);
@@ -253,7 +287,11 @@ static void input_release_unused_frames(void)
 void control_reset_player_input(int player_index, e_input_device device, int slot)
 {
     if(player_index < 0 || player_index >= MAX_PLAYERS) return;
-    input_frame_discard_device(&input_live_pending, player_index, device, slot);
+    if(!input_cancel_pending_device(player_index, device, slot))
+    {
+        borShutdown(1, "Unable to cancel pending player input.");
+        return;
+    }
     player_input_reset_device(input_players[player_index], device, slot);
     input_cancel_active_native(player_index, device, slot);
 }
@@ -262,12 +300,16 @@ void control_set_player_input(int player_index, s_player_input *input)
 {
     if(player_index < 0 || player_index >= MAX_PLAYERS) return;
     if(input_players[player_index] == input) return;
+    if(!input_cancel_pending_device(player_index, INPUT_DEVICE_NONE, -1))
+    {
+        borShutdown(1, "Unable to replace pending player input.");
+        return;
+    }
     /* Replacement can occur before a later player's staged batch is visited.
      * Cancel that old object's working events as well as its live observations,
      * so registering the object again cannot resurrect an obsolete batch. */
     player_input_reset(input_players[player_index]);
     input_cancel_active_native(player_index, INPUT_DEVICE_NONE, -1);
-    input_frame_discard_device(&input_live_pending, player_index, INPUT_DEVICE_NONE, -1);
     input_players[player_index] = input;
     if(!input) input_bindings[player_index] = NULL;
     memset(&input_native_sources[player_index], 0, sizeof(input_native_sources[player_index]));
@@ -304,6 +346,35 @@ int control_input_get_owner(int device)
     if(device == INPUT_DEVICE_KEYBOARD) return input_keyboard_player;
     if(device == INPUT_DEVICE_MOUSE) return input_mouse_player;
     return -1;
+}
+
+/* Damon V. Caskey - 2026-12-01
+ * Policy edits between simulation ticks must cancel older queued native
+ * lifetimes, including completed taps, while retaining raw creator routes.
+ * During admission the observer handles the active event. Nested polls can
+ * still have collected older future input, which needs its own fence without
+ * invalidating a continuously held source admitted by the current tick.
+ */
+int control_input_set_processing(int player_index, uint32_t processing)
+{
+    s_player_input *input;
+    uint32_t changed, sources = 0;
+    if(player_index < 0 || player_index >= MAX_PLAYERS ||
+       !(input = input_players[player_index]) || !input->initialized ||
+       (processing & ~((uint32_t)INPUT_PROCESS_ALL))) return 0;
+    changed = input->processing ^ processing;
+    if(changed & INPUT_PROCESS_GAME) sources |= INPUT_NATIVE_SOURCE_ALL;
+    if(changed & INPUT_PROCESS_KEYBOARD_BINDINGS) sources |= INPUT_NATIVE_SOURCE_KEYBOARD;
+    if(changed & INPUT_PROCESS_CONTROLLER)
+        sources |= input_native_device_sources(INPUT_DEVICE_CONTROLLER, -1);
+    if(sources && input_tick_enabled)
+    {
+        int accepted = input_native_walk_active ?
+            input_timeline_cancel_future_native(&input_tick_timeline, player_index, sources) :
+            input_timeline_cancel_native(&input_tick_timeline, player_index, sources);
+        if(!accepted) return 0;
+    }
+    return player_input_set_processing(input, processing);
 }
 
 static void input_block_held_keyboard(s_player_input *input)
@@ -1638,13 +1709,15 @@ static uint64_t input_native_combined(const s_input_native_sources *sources)
 }
 
 static void input_block_native_sources(s_input_native_walk *walk,
-    uint32_t sources, const s_player_input_event *fresh)
+    uint32_t sources, const s_player_input_event *fresh,
+    const s_input_native_lifetimes *preserved)
 {
     s_player_input *input = input_players[walk->player_index];
     int code, slot;
     if(sources & INPUT_NATIVE_SOURCE_KEYBOARD)
         for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
             if(walk->devices.keyboard[code] &&
+               !(preserved && (preserved->keyboard[code / 64] & (UINT64_C(1) << (code % 64)))) &&
                !(fresh && fresh->type == INPUT_EVENT_KEY_PRESS && fresh->code == code) &&
                !(walk->compatibility && input && input->keys[code].raw_pressed &&
                  player_input_keyboard_allowed(input, code)))
@@ -1656,6 +1729,7 @@ static void input_block_native_sources(s_input_native_walk *walk,
         if(sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot))
         {
             uint64_t held = walk->devices.controllers[slot];
+            if(preserved) held &= ~preserved->controllers[slot];
             if(fresh && fresh->type == INPUT_EVENT_CONTROLLER_PRESS &&
                fresh->device_index == slot)
                 held &= ~(UINT64_C(1) << fresh->code);
@@ -1672,7 +1746,8 @@ static void input_block_native_sources(s_input_native_walk *walk,
                 for(code = 0; code < JOY_MAX_INPUTS; ++code)
                     if(held & (UINT64_C(1) << code)) input->controllers[slot][code].game_blocked = 1;
         }
-    if(sources & INPUT_NATIVE_SOURCE_TOUCH) walk->blocked.touch |= walk->devices.touch;
+    if(sources & INPUT_NATIVE_SOURCE_TOUCH)
+        walk->blocked.touch |= walk->devices.touch & ~(preserved ? preserved->touch : 0);
 }
 
 static void input_cancel_active_native(int player_index, e_input_device device,
@@ -1686,7 +1761,7 @@ static void input_cancel_active_native(int player_index, e_input_device device,
     sources = input_native_device_sources(device, slot);
     walk->pending_cancel |= sources;
     walk->discarded_sources |= sources;
-    input_block_native_sources(walk, sources, NULL);
+    input_block_native_sources(walk, sources, NULL, NULL);
 }
 
 static int input_native_key_allowed(const s_input_native_walk *walk,
@@ -1792,9 +1867,18 @@ static void input_native_capture(s_input_native_walk *walk,
     memset(sample, 0, sizeof(*sample));
     sample->observation_index = walk->observation_index;
     sample->cancelled_sources = cancelled;
+    if(walk->preserve_cancel_sources & INPUT_NATIVE_SOURCE_KEYBOARD)
+        memcpy(sample->preserved.keyboard, walk->baseline_lifetimes.keyboard,
+               sizeof(sample->preserved.keyboard));
+    for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        if(walk->preserve_cancel_sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot))
+            sample->preserved.controllers[slot] = walk->baseline_lifetimes.controllers[slot];
+    if(walk->preserve_cancel_sources & INPUT_NATIVE_SOURCE_TOUCH)
+        sample->preserved.touch = walk->baseline_lifetimes.touch;
+    walk->preserve_cancel_sources = 0;
     walk->pending_cancel = 0;
     if(input) input->native_cancel_sources = 0;
-    input_block_native_sources(walk, cancelled, fresh);
+    input_block_native_sources(walk, cancelled, fresh, &sample->preserved);
     if(event && result && !result->native_admitted)
     {
         if(event->device == INPUT_DEVICE_KEYBOARD && event->type >= INPUT_EVENT_KEY_PRESS &&
@@ -1806,13 +1890,19 @@ static void input_native_capture(s_input_native_walk *walk,
     }
     for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
     {
+        uint64_t flag = UINT64_C(1) << (code % 64);
+        if((cancelled & INPUT_NATIVE_SOURCE_KEYBOARD) &&
+           !(sample->preserved.keyboard[code / 64] & flag))
+            walk->baseline_lifetimes.keyboard[code / 64] &= ~flag;
         if(input_consumed_keys[walk->player_index][code])
         {
-            sample->consumed_keyboard[code / 64] |= UINT64_C(1) << (code % 64);
+            sample->consumed_keyboard[code / 64] |= flag;
+            walk->baseline_lifetimes.keyboard[code / 64] &= ~flag;
             walk->blocked.keyboard[code] = walk->devices.keyboard[code] != 0;
         }
         if(!walk->devices.keyboard[code])
         {
+            walk->baseline_lifetimes.keyboard[code / 64] &= ~flag;
             walk->blocked.keyboard[code] = 0;
             if(input)
                 input->keys[code].blocked = input->keys[code].game_blocked = 0;
@@ -1821,6 +1911,10 @@ static void input_native_capture(s_input_native_walk *walk,
     for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
     {
         sample->consumed_controllers[slot] = input_consumed_controllers[walk->player_index][slot];
+        if(cancelled & INPUT_NATIVE_SOURCE_CONTROLLER(slot))
+            walk->baseline_lifetimes.controllers[slot] &= sample->preserved.controllers[slot];
+        walk->baseline_lifetimes.controllers[slot] &=
+            walk->devices.controllers[slot] & ~sample->consumed_controllers[slot];
         walk->blocked.controllers[slot] |= sample->consumed_controllers[slot] & walk->devices.controllers[slot];
         walk->blocked.controllers[slot] &= walk->devices.controllers[slot];
         if(input)
@@ -1829,6 +1923,9 @@ static void input_native_capture(s_input_native_walk *walk,
                     input->controllers[slot][code].blocked = input->controllers[slot][code].game_blocked = 0;
     }
     walk->blocked.touch &= walk->devices.touch;
+    if(cancelled & INPUT_NATIVE_SOURCE_TOUCH)
+        walk->baseline_lifetimes.touch &= sample->preserved.touch;
+    walk->baseline_lifetimes.touch &= walk->devices.touch;
     memset(input_consumed_keys[walk->player_index], 0, sizeof(input_consumed_keys[walk->player_index]));
     memset(input_consumed_controllers[walk->player_index], 0, sizeof(input_consumed_controllers[walk->player_index]));
     input_native_candidates(walk, &sample->candidates);
@@ -2007,7 +2104,8 @@ static uint64_t input_native_cancel_sample(const s_input_native_sample *sample,
     int action, code, slot;
     for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
     {
-        int reset = (sample->cancelled_sources & INPUT_NATIVE_SOURCE_KEYBOARD) != 0;
+        int reset = (sample->cancelled_sources & INPUT_NATIVE_SOURCE_KEYBOARD) &&
+            !(sample->preserved.keyboard[code / 64] & (UINT64_C(1) << (code % 64)));
         if(reset || (sample->consumed_keyboard[code / 64] & (UINT64_C(1) << (code % 64))))
         {
             discarded |= active->keyboard_pressed[code] | active->keyboard_released[code];
@@ -2025,7 +2123,8 @@ static uint64_t input_native_cancel_sample(const s_input_native_sample *sample,
     for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
         for(code = 0; code < JOY_MAX_INPUTS; ++code)
         {
-            int reset = (sample->cancelled_sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot)) != 0;
+            int reset = (sample->cancelled_sources & INPUT_NATIVE_SOURCE_CONTROLLER(slot)) &&
+                !(sample->preserved.controllers[slot] & (UINT64_C(1) << code));
             if(reset || (sample->consumed_controllers[slot] & (UINT64_C(1) << code)))
             {
                 discarded |= active->controller_pressed[slot][code] | active->controller_released[slot][code];
@@ -2042,11 +2141,14 @@ static uint64_t input_native_cancel_sample(const s_input_native_sample *sample,
         }
     if(sample->cancelled_sources & INPUT_NATIVE_SOURCE_TOUCH)
     {
-        discarded |= active->touch_pressed | active->touch_released |
-            completed->touch_pressed | completed->touch_released;
-        previous->touch = 0;
-        active->touch_pressed = active->touch_released = 0;
-        completed->touch_pressed = completed->touch_released = 0;
+        uint64_t retained = sample->preserved.touch;
+        discarded |= (active->touch_pressed | active->touch_released |
+            completed->touch_pressed | completed->touch_released) & ~retained;
+        previous->touch &= retained;
+        active->touch_pressed &= retained;
+        active->touch_released &= retained;
+        completed->touch_pressed &= retained;
+        completed->touch_released &= retained;
     }
     return discarded;
 }
@@ -2154,7 +2256,7 @@ static void input_native_focus(s_input_native_walk *walk, int focused)
         walk->fresh_touch = 0;
     }
     if(!walk->devices.focused && focused)
-        input_block_native_sources(walk, INPUT_NATIVE_SOURCE_ALL, NULL);
+        input_block_native_sources(walk, INPUT_NATIVE_SOURCE_ALL, NULL, NULL);
     walk->devices.focused = focused;
 }
 
@@ -2207,7 +2309,7 @@ static void input_native_snapshot(s_input_native_walk *walk,
         walk->saw_focus_regain = 1;
         walk->focus_regain_pending = 0;
     }
-    input_block_native_sources(walk, walk->discarded_sources, NULL);
+    input_block_native_sources(walk, walk->discarded_sources, NULL, NULL);
 }
 
 static void input_native_observation(s_input_native_walk *walk,
@@ -2289,7 +2391,7 @@ static void input_native_observation(s_input_native_walk *walk,
         default:
             break;
     }
-    input_block_native_sources(walk, walk->discarded_sources, NULL);
+    input_block_native_sources(walk, walk->discarded_sources, NULL, NULL);
 }
 
 static size_t input_native_raw_holds(const s_player_input *input)
@@ -2305,7 +2407,7 @@ static size_t input_native_raw_holds(const s_player_input *input)
 }
 
 static int input_native_prepare(s_playercontrols **controls, int numplayers,
-                                 const s_input_frame *frame)
+    const s_input_frame *frame, const s_input_tick_fence *fences, size_t fence_count)
 {
     size_t routes[MAX_PLAYERS] = {0}, last[MAX_PLAYERS];
     int compatibility[MAX_PLAYERS] = {0};
@@ -2330,12 +2432,20 @@ static int input_native_prepare(s_playercontrols **controls, int numplayers,
     for(player = 0; player < MAX_PLAYERS; ++player)
     {
         s_input_native_walk *walk = &input_native_walks[player];
+        const s_input_native_sources *previous = &input_native_sources[player];
         s_input_native_sample *samples = walk->samples;
         size_t capacity = walk->sample_capacity, count = input_native_raw_holds(input_players[player]);
+        int action, slot;
         if(routes[player] > (SIZE_MAX - count - 5) / 2) return 0;
         count += routes[player] * 2 + 5;
         if(frame->observation_count > SIZE_MAX - count) return 0;
         count += frame->observation_count;
+        for(index = 0; index < fence_count; ++index)
+            if(fences[index].player_index == player)
+            {
+                if(count == SIZE_MAX) return 0;
+                ++count;
+            }
         memset(walk, 0, sizeof(*walk));
         walk->samples = samples;
         walk->sample_capacity = capacity;
@@ -2349,11 +2459,57 @@ static int input_native_prepare(s_playercontrols **controls, int numplayers,
         walk->compatibility = compatibility[player] || !frame->observation_count ||
             (walk->input && walk->input->event_count != 0);
         walk->observation_index = INPUT_NATIVE_BASELINE;
+        if(previous->controls == walk->controls)
+        {
+            walk->baseline_lifetimes.touch = previous->touch;
+            for(action = 0; action < JOY_MAX_INPUTS; ++action)
+            {
+                uint64_t flag = UINT64_C(1) << action;
+                int code = previous->keyboard_codes[action];
+                if(previous->keyboard & flag)
+                    walk->baseline_lifetimes.keyboard[code / 64] |= UINT64_C(1) << (code % 64);
+                code = previous->controller_codes[action] % JOY_MAX_INPUTS;
+                for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+                    if(previous->controllers[slot] & flag)
+                        walk->baseline_lifetimes.controllers[slot] |= UINT64_C(1) << code;
+            }
+        }
     }
     return 1;
 }
 
-static void input_apply_native_frame(const s_input_frame *frame, uint64_t time)
+/* Pending timeline fences cancel only the history before their source
+ * boundary. Unlike an explicit reset inside a running callback, they must
+ * leave later fresh physical observations eligible in this same tick. */
+static void input_native_queue_fence(s_input_native_walk *walk,
+                                    const s_input_tick_fence *fence)
+{
+    s_player_input *input = input_players[walk->player_index];
+    uint32_t ordinary = walk->pending_cancel | (input ? input->native_cancel_sources : 0);
+    /* Preservation belongs only to this future-history fence. Focus, device,
+     * or creator cancellation already pending at the boundary takes priority. */
+    walk->preserve_cancel_sources = fence->preserve_baseline ?
+        fence->native_sources & ~ordinary : 0;
+    walk->pending_cancel |= fence->native_sources;
+}
+
+static void input_native_apply_fences(s_input_native_walk *walk,
+    const s_input_tick_fence *fences, size_t fence_count, size_t *cursor, size_t offset)
+{
+    while(*cursor < fence_count && fences[*cursor].observation_offset <= offset)
+    {
+        const s_input_tick_fence *fence = &fences[(*cursor)++];
+        if(fence->player_index == walk->player_index)
+        {
+            input_native_queue_fence(walk, fence);
+            walk->observation_index = offset ? offset - 1 : INPUT_NATIVE_BASELINE;
+            input_native_capture(walk, NULL, NULL);
+        }
+    }
+}
+
+static void input_apply_native_frame(const s_input_frame *frame, uint64_t time,
+    const s_input_tick_fence *fences, size_t fence_count)
 {
     s_input_device_state current = frame->devices;
     int player;
@@ -2365,12 +2521,12 @@ static void input_apply_native_frame(const s_input_frame *frame, uint64_t time)
     for(player = 0; player < MAX_PLAYERS; ++player)
     {
         s_input_native_walk *walk = &input_native_walks[player];
-        size_t index, route = 0, checkpoint = 0;
+        size_t index, route = 0, checkpoint = 0, fence_cursor = 0;
         uint64_t sequence = walk->first_route_sequence;
         int dispatch = walk->input && input_players[player] == walk->input &&
             player_input_dispatch_begin(walk->input, walk->boundary, time, current.ticks);
         input_block_native_sources(walk,
-            walk->pending_cancel | (input_players[player] ? input_players[player]->native_cancel_sources : 0), NULL);
+            walk->pending_cancel | (input_players[player] ? input_players[player]->native_cancel_sources : 0), NULL, NULL);
         input_native_capture_baseline(walk);
         if(walk->compatibility)
         {
@@ -2384,6 +2540,7 @@ static void input_apply_native_frame(const s_input_frame *frame, uint64_t time)
             size_t expected = 0;
             int enabled;
             const s_input_observation *observation = &frame->observations[index];
+            input_native_apply_fences(walk, fences, fence_count, &fence_cursor, index);
             while(checkpoint < frame->observation_count &&
                   (checkpoint < index || frame->observations[checkpoint].type != INPUT_OBSERVATION_SNAPSHOT))
                 ++checkpoint;
@@ -2412,8 +2569,21 @@ static void input_apply_native_frame(const s_input_frame *frame, uint64_t time)
             }
             input_native_close_observation(walk);
         }
+        if(!walk->compatibility)
+            input_native_apply_fences(walk, fences, fence_count, &fence_cursor, frame->observation_count);
         walk->observation_index = INPUT_FRAME_OBSERVATION_NONE;
         input_native_snapshot(walk, &current);
+        if(walk->compatibility)
+        {
+            /* Empty continuation has no source chronology to walk. Its
+             * boundary fences block the carried held state before HOLD. */
+            for(index = 0; index < fence_count; ++index)
+                if(fences[index].player_index == player)
+                {
+                    input_native_queue_fence(walk, &fences[index]);
+                    input_native_capture(walk, NULL, NULL);
+                }
+        }
         if(dispatch)
             player_input_dispatch_end(walk->input,
                 input_dispatch_early, input_dispatch_normal, input_native_observer, walk);
@@ -2543,13 +2713,15 @@ static int input_collect_live(s_playercontrols **playercontrols, int numplayers)
     observation.focused = devices->focused;
     observation.data.snapshot = *devices;
     input_observe(&observation);
+    input_observed_devices = *devices;
+    input_have_observed_devices = 1;
     return !input_collection_failed;
 }
 
 int control_collect_input(s_playercontrols **playercontrols, int numplayers,
                           s_input_frame *frame)
 {
-    if(!input_frame_valid_storage(frame) || frame == input_active_frame ||
+    if(input_tick_enabled || !input_frame_valid_storage(frame) || frame == input_active_frame ||
        frame == &input_live_pending)
         return 0;
     if(!input_collect_live(playercontrols, numplayers)) return 0;
@@ -2616,7 +2788,7 @@ static void control_apply_input_common(s_playercontrols **playercontrols,
         if(input)
         {
             input_previous_processing[player] = input->processing;
-            input_block_native_sources(&walk, input->native_cancel_sources, NULL);
+            input_block_native_sources(&walk, input->native_cancel_sources, NULL, NULL);
         }
         input_native_candidates(&walk, &sample.candidates);
         input_native_select(&walk, &sample, shortcuts, &sources);
@@ -2643,8 +2815,9 @@ static void control_apply_input_common(s_playercontrols **playercontrols,
  * the source remains reusable after restoring an equivalent application state.
  * Failed staging rolls back logical queue contents and sequence counters.
  */
-int control_apply_input(s_playercontrols **playercontrols, int numplayers,
-                        const s_input_frame *frame, uint64_t time)
+static int input_apply_frame(s_playercontrols **playercontrols, int numplayers,
+    const s_input_frame *frame, uint64_t time,
+    const s_input_tick_fence *fences, size_t fence_count)
 {
     struct
     {
@@ -2667,7 +2840,18 @@ int control_apply_input(s_playercontrols **playercontrols, int numplayers,
            type == INPUT_EVENT_KEY_HOLD || type == INPUT_EVENT_MOUSE_BUTTON_HOLD ||
            type == INPUT_EVENT_CONTROLLER_HOLD) return 0;
     }
-    if(!input_native_prepare(playercontrols, numplayers, frame)) return 0;
+    for(index = 0; index < fence_count; ++index)
+    {
+        player_index = fences[index].player_index;
+        if(player_index < 0 || player_index >= MAX_PLAYERS ||
+           (input_players[player_index] && input_players[player_index]->event_count))
+            return 0;
+    }
+    if(fence_count)
+        for(index = 0; index < frame->event_count; ++index)
+            if(frame->events[index].observation_index == INPUT_FRAME_OBSERVATION_NONE)
+                return 0;
+    if(!input_native_prepare(playercontrols, numplayers, frame, fences, fence_count)) return 0;
     for(player_index = 0; player_index < MAX_PLAYERS; ++player_index)
         if(input_players[player_index])
         {
@@ -2691,10 +2875,126 @@ int control_apply_input(s_playercontrols **playercontrols, int numplayers,
         }
     }
     input_active_frame = frame;
-    input_apply_native_frame(frame, time);
+    input_apply_native_frame(frame, time, fences, fence_count);
     input_active_frame = NULL;
     if(input_release_pending) input_release_unused_frames();
     return 1;
+}
+
+int control_apply_input(s_playercontrols **playercontrols, int numplayers,
+                        const s_input_frame *frame, uint64_t time)
+{
+    return input_apply_frame(playercontrols, numplayers, frame, time, NULL, 0);
+}
+
+int control_apply_input_tick(s_playercontrols **playercontrols, int numplayers,
+                            const s_input_tick_view *view)
+{
+    if(!input_tick_view_valid(view)) return 0;
+    return input_apply_frame(playercontrols, numplayers, view->frame,
+        view->world_time, view->fences, view->fence_count);
+}
+
+/* Damon V. Caskey - 2026-12-01
+ * Context transitions discard pending gameplay sources and establish a held
+ * baseline without turning it into fresh actions. The timeline leaves an
+ * active view immutable until commit; an in-flight mapper is cancelled by
+ * its ordinary per-player source fences instead of changing that view.
+ */
+int control_set_tick_context(int enabled)
+{
+    s_input_device_state baseline;
+    int player, code, slot;
+    if(enabled != 0 && enabled != 1) return 0;
+    if(input_tick_enabled == enabled) return 1;
+    if(!input_tick_timeline.initialized) input_timeline_init(&input_tick_timeline);
+    baseline = input_active_devices ? *input_active_devices :
+        input_have_observed_devices ? input_observed_devices : input_last_devices;
+    baseline.focus_regained = 0;
+    if(!input_timeline_change_context(&input_tick_timeline, &baseline)) return 0;
+    input_tick_enabled = enabled;
+    input_frame_reset(&input_legacy_pending);
+    input_safe_devices = input_last_devices = baseline;
+    for(player = 0; player < MAX_PLAYERS; ++player)
+    {
+        s_player_input *input = input_players[player];
+        s_input_native_blocks blocked = {0};
+        player_input_reset(input);
+        input_cancel_active_native(player, INPUT_DEVICE_NONE, -1);
+        for(code = 0; code < PLAYER_INPUT_KEY_COUNT; ++code)
+            if(baseline.keyboard[code])
+            {
+                blocked.keyboard[code] = 1;
+                if(input) input->keys[code].game_blocked = 1;
+            }
+        for(slot = 0; slot < JOY_LIST_TOTAL; ++slot)
+        {
+            blocked.controllers[slot] = baseline.controllers[slot];
+            if(input)
+                for(code = 0; code < JOY_MAX_INPUTS; ++code)
+                    if(baseline.controllers[slot] & (UINT64_C(1) << code))
+                        input->controllers[slot][code].game_blocked = 1;
+        }
+        blocked.touch = baseline.touch;
+        input_safe_blocks[player] = input_preview_blocks[player] = blocked;
+        if(!input_native_walk_active)
+        {
+            s_playercontrols *controls = input_bindings[player];
+            memset(&input_native_sources[player], 0, sizeof(input_native_sources[player]));
+            memset(&input_preview_sources[player], 0, sizeof(input_preview_sources[player]));
+            if(controls)
+            {
+                controls->cancelledkeyflags |= controls->keyflags;
+                controls->keyflags = controls->newkeyflags = controls->releasedkeyflags = 0;
+            }
+        }
+    }
+    return 1;
+}
+
+int control_tick_context_active(void)
+{
+    return input_tick_enabled && (!input_tick_timeline.active_valid ||
+        input_tick_timeline.active_context_id == input_tick_timeline.context_id);
+}
+
+int control_capture_tick_input(s_playercontrols **playercontrols, int numplayers)
+{
+    if(!control_tick_context_active() || input_tick_timeline.active_valid ||
+       input_active_devices || input_active_frame) return 0;
+    if(!input_collect_live(playercontrols, numplayers)) return 0;
+    return input_timeline_publish_capture(&input_tick_timeline);
+}
+
+int control_apply_tick_input(s_playercontrols **playercontrols, int numplayers,
+    uint64_t time, uint64_t *tick_id, uint64_t *context_id)
+{
+    s_input_tick_view view;
+    if(!control_tick_context_active() || input_tick_timeline.active_valid ||
+       input_active_devices || input_active_frame) return 0;
+    if(!input_timeline_begin(&input_tick_timeline, time, &view)) return 0;
+    if(!control_apply_input_tick(playercontrols, numplayers, &view))
+    {
+        if(!input_timeline_abort(&input_tick_timeline))
+            borShutdown(1, "Unable to restore pending tick input.");
+        return 0;
+    }
+    input_tick_applied = 1;
+    if(tick_id) *tick_id = view.tick_id;
+    if(context_id) *context_id = view.context_id;
+    return 1;
+}
+
+void control_commit_tick_input(void)
+{
+    if(!input_tick_applied) return;
+    if(!input_timeline_commit(&input_tick_timeline))
+    {
+        borShutdown(1, "Unable to commit player input tick.");
+        return;
+    }
+    input_tick_applied = 0;
+    if(input_release_pending) input_release_unused_frames();
 }
 
 void control_update(s_playercontrols **playercontrols, int numplayers)
@@ -2712,7 +3012,7 @@ void control_update(s_playercontrols **playercontrols, int numplayers)
 void control_update_input(s_playercontrols **playercontrols, int numplayers,
                          uint64_t time)
 {
-    if(input_active_devices || input_active_frame)
+    if(input_tick_enabled || input_active_devices || input_active_frame)
     {
         input_collect_live(playercontrols, numplayers);
         return;
