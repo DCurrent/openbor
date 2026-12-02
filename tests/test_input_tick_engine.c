@@ -66,6 +66,8 @@ static e_fixture_phase cancel_phase;
 static e_fixture_context_change context_change;
 static unsigned key_callback_count[MAX_PLAYERS][4];
 static int cancel_key_stage;
+static e_input_execution_mode fixture_execution_mode;
+static unsigned execution_failures;
 
 static void phase(char value)
 {
@@ -131,7 +133,20 @@ static void fixture_reset(void)
     context_change = FIXTURE_CONTEXT_FENCE;
     cancel_key_stage = 0;
     player_input_legacy_draining = 0;
+    fixture_execution_mode = INPUT_EXECUTION_FORWARD;
+    execution_failures = 0;
     clear_trace();
+}
+
+e_input_execution_mode control_input_execution_mode(void)
+{
+    return fixture_execution_mode;
+}
+
+void control_input_execution_fail(void)
+{
+    CHECK(fixture_execution_mode == INPUT_EXECUTION_REPEAT);
+    ++execution_failures;
 }
 
 static void player_input_system_init(void)
@@ -770,6 +785,36 @@ static void playback_boundary_contract(void)
     CHECK(strcmp(phase_trace, "IP") == 0 && !fixture_context && commits == 1);
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Standalone UI refreshes can bypass the mixed update loop. Repetition must
+ * reject that path before it retires a source or consumes native input. */
+static void repeated_immediate_refresh_contract(void)
+{
+    static s_player before[MAX_PLAYERS];
+    fixture_reset();
+    fixture_context = 1;
+    context_id = 17;
+    next_tick_id = 91;
+    player_input_legacy_draining = 1;
+    player[0].playkeys = FLAG_JUMP;
+    player[0].native_input_pending.press = FLAG_ATTACK;
+    player[0].native_input_pending.release = FLAG_JUMP;
+    memcpy(before, player, sizeof(before));
+    fixture_execution_mode = INPUT_EXECUTION_REPEAT;
+    inputrefresh(A_REC_STOP);
+    CHECK(execution_failures == 1 && fixture_execution_mode == INPUT_EXECUTION_REPEAT);
+    CHECK(!phase_count && !shutdown_calls && fixture_context);
+    CHECK(context_id == 17 && next_tick_id == 91 && player_input_legacy_draining);
+    CHECK(memcmp(before, player, sizeof(before)) == 0);
+    CHECK(!captures && !applications && !native_calls && !key_calls && !commits);
+
+    /* Leaving the owner scope restores the ordinary UI policy. */
+    fixture_execution_mode = INPUT_EXECUTION_FORWARD;
+    inputrefresh(A_REC_STOP);
+    CHECK(!fixture_context && legacy_mode == A_REC_STOP && legacy_retain == 0);
+    CHECK(!player[0].native_input_pending.press && !player[0].native_input_pending.release);
+}
+
 int main(void)
 {
     policy_contract();
@@ -781,6 +826,7 @@ int main(void)
     key_callback_cancellation_contract();
     presentation_and_pause_contract();
     playback_boundary_contract();
+    repeated_immediate_refresh_contract();
     printf("input tick engine checks passed: %u\n", checks);
     return 0;
 }

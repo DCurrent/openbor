@@ -22,6 +22,7 @@
 #include    "source/player_input.h"
 #include    "source/native_input.h"
 #include    "source/native_input_checkpoint.h"
+#include    "source/native_input_execution.h"
 #include    "source/legacy_input_recorder.h"
 #include    "source/gamelib/entity_pool.h"
 #include    "source/gamelib/meshmap.h"

@@ -213,7 +213,18 @@ fixture's policy, not an engine-wide restoration guarantee.
 For future rollback, session management and file I/O belong outside repeated
 simulation execution. The source packet is captured before gameplay hooks;
 replay applies that source through the same input path. The control hook does
-not belong in a tick resimulation loop. World snapshots, deterministic world
-execution, prediction, network transport, and audio/render/file-effect policies
-still require their own implementation. This interface preserves that
-separation without adding a second input path for creators.
+not belong in a tick resimulation loop.
+
+The C-only [scoped input repetition](player-input.md#scoped-input-repetition)
+API isolates known input host effects and queued forward input while repeating
+supplied input. It preserves `inputearly.c` and `inputevent.c` delivery because
+their handled decisions and processing changes affect native admission.
+`inputsession.c` is not invoked by the repeat adapter, and this scope adds no
+creator session command or script mode. Existing record, stop, save, load,
+and prepared-scene playback workflows keep their current behavior.
+
+The scope does not restore creator variables or protect arbitrary effects
+issued by scripts. World snapshots, deterministic world execution, prediction,
+network transport, and audio/render/file-effect policies still require their
+own implementation. Repeating input alone does not establish a matching game
+world or make a module safe for rollback.

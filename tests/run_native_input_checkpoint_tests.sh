@@ -98,12 +98,21 @@ for name in ('player_native_input_finish', 'player_native_input_fence',
              'player_input_commit_native', 'player_input_tick_context_valid',
              'inputrefresh_native', 'update'):
     function(name)
+begin = '/* NATIVE_INPUT_EXECUTION_BEGIN */'
+end = '/* NATIVE_INPUT_EXECUTION_END */'
+if source.count(begin) != 1 or source.count(end) != 1:
+    raise SystemExit('Expected one native input execution block')
+start = source.index(begin) + len(begin)
+parts.append(f'#line {source.count(chr(10), 0, start) + 1} "engine/openbor.c"\n' + source[start:source.index(end)])
 pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY
 
 # Keep both production backend paths in the same CI gate. Android uses host
 # stubs for video/touch services; input mapping and checkpoint ownership are
 # compiled from the actual backend in each build.
+test_cases=(continuation world_guards registrations boundaries allocations empty_players
+    repeat_continuation repeat_guards repeat_allocations repeat_engine)
+if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
 for test_mode in desktop android; do
     test_mode_flags=()
     if [[ $test_mode == android ]]; then
@@ -115,7 +124,7 @@ for test_mode in desktop android; do
         engine/source/input_recording.c engine/source/input_recording_file.c \
         engine/source/input_recording_session.c engine/source/gamelib/entity_pool.c \
         "${test_sdl_libs[@]}" "${test_links[@]}" -o "$test_binary"
-    for test_case in continuation world_guards registrations boundaries allocations empty_players; do
+    for test_case in "${test_cases[@]}"; do
         printf '%s: ' "$test_mode"
         "$test_binary" "$test_case"
     done

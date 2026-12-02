@@ -247,13 +247,13 @@ text, pointer, and cursor values are restored directly; host synchronization
 remains an explicit source-lifecycle operation.
 
 The engine-native checkpoint below composes this backend owner with native
-pending actions and command history. Entity/script/RNG state, world clocks,
-and execution-effect policy still need coordinated restoration. Repeated
-gameplay callbacks also need a separate execution mode that prevents host
-effects or changes to forward live-input queues. The caller must provide that
-matching state and execution policy before treating repeated supplied input as
-a game-world replay. The controls backend regression suite exercises the
-production mapper with capture, continuation, restore, and repeated continuation.
+pending actions and command history. Scoped input repetition supplies the
+input backend's isolation from host effects and changes to queued forward
+source packets. Entity/script/RNG state and world clocks still need coordinated
+restoration. Effects from general gameplay execution need their own policy.
+The controls backend
+regression suite exercises the production mapper with capture, continuation,
+restore, and repeated continuation.
 
 ### Engine-native input checkpoints
 
@@ -317,11 +317,88 @@ script variables, RNG, or simulation clocks. Its guards check immediate input
 dependencies, not complete world equality. Physical collection, queued future
 source packets, forward tick identities, recording/playback ownership and
 event-token lifetimes remain untouched. General rewind still requires world
-restoration and an execution policy for effects produced by repeated ticks.
+restoration and an execution policy for effects beyond the scoped input work
+described below.
 The focused runner is `tests/run_native_input_checkpoint_tests.sh`; it combines
 the production native helpers with the real applied backend in both desktop
 and Android configurations. Platform services are supplied by the fixture;
 these checks do not run on an Android device or rewind a complete game world.
+
+### Scoped input repetition
+
+Input source selection and execution policy are separate. The C-only
+`control_input_run_repeat(controls, player_count, callback, context)` runs one
+synchronous callback under `INPUT_EXECUTION_REPEAT`, then restores
+`INPUT_EXECUTION_FORWARD` when that callback returns. Its declarations live in
+`source/input_execution.h`. There is no script command or persistent mode switch.
+Ordinary recording and playback keep their existing source lifecycle.
+
+Entry requires an idle controlled live-input context, the complete registered
+player/control layout, and no recording observer or playback attachment.
+Rejected entry does not invoke the callback. Its `input_execution_callback`
+has the signature `int callback(void *context)` and returns true on success;
+the runner succeeds only if that result is true and no forbidden operation
+occurred during the scope. Nested scopes are rejected.
+
+| Work inside the callback | Behavior |
+| --- | --- |
+| Supplied tick application through `control_apply_input_tick()` | Use the existing dispatcher, early/ordinary input hooks, and native mapping. |
+| Logical processing, ownership, reset, binding, text, mouse and cursor changes | Affect applied state without editing queued forward source or calling SDL mode setters. |
+| Native fullscreen/shutdown shortcuts | Retain their input-consumption behavior without repeating the host action. |
+| Rumble and nested loading polls | Perform no host effect or physical collection. |
+| Immediate frame application, explicit collection, forward tick admission, source/context changes, or registration/lifecycle changes | Refuse the operation before mutation and mark the scope failed. Assigning an unchanged registration or callback remains harmless. |
+
+Supplied views must retain the current context identity and the scope's
+registered player/control owners. Malformed or incompatible views fail before
+input callbacks. Historical tick identities remain on their supplied views;
+repetition does not allocate new forward tick identities.
+
+`control_input_execution_mode()` reports the current named mode.
+`control_input_execution_failed()` inspects the scope's failure latch;
+`control_input_execution_fail()` lets an engine adapter mark that scope failed
+without turning the live input source into a failed source. Outside a repeat
+callback, the failure query returns zero. Relative mouse
+requests use the controlled context's declared capability, so their logical
+result does not depend on a repeated SDL call.
+
+The engine adapter `native_input_repeat_tick(view)` applies one supplied
+`s_input_tick_view` at the native checkpoint's idle engine boundary with a
+matching world clock. It is declared in `source/native_input_execution.h`,
+also included by `openbor.h`. Its scope covers input dispatch, native masks
+and command/hold history, InputAll, and player key scripts.
+Nested engine `update()` calls are rejected. It does not
+advance the world clock, run a complete simulation tick, consume queued live
+input, or advance the forward timeline's identities.
+
+Restore the corresponding world and script state before its input checkpoint:
+
+```c
+/* The caller already restored the world/script state for view.world_time. */
+if(!native_input_checkpoint_restore(checkpoint))
+{
+    /* Stop: the input checkpoint is incompatible with this boundary. */
+}
+else if(!native_input_repeat_tick(&view))
+{
+    /* Stop and restore or discard the partial logical continuation. */
+}
+```
+
+Returning from the scope restores execution policy only. Failed callbacks or
+refused operations do not undo logical input changes or script work already
+performed. The caller must restore or discard that partial continuation.
+Exit does not poll, reset input, reconcile SDL modes, or manufacture a fresh
+boundary for recording attachment. Coordinating final logical modes with the
+host remains the surrounding world's responsibility.
+
+Both `inputearly.c` and `inputevent.c` continue to run in their existing order.
+Their handled decisions, processing changes, and script state can affect
+native admission; skipping them would change recorded input behavior. The
+scope isolates the input backend's known effects. Module-defined world changes,
+audio, drawing, file access, and other script effects still require matching
+state and their own repeated-execution policy. This is an input preparation
+step toward rollback. Complete world resimulation and a safe script environment
+for netplay remain separate work.
 
 ## Simulation-tick delivery
 
@@ -737,6 +814,8 @@ an ordered native action timeline.
 Disabled routes receive no ordinary events. Disabled presses do not accumulate
 into actions to execute when their route is enabled again. The early hook stays
 reachable so a device can supply the combination that re-enables its processing.
+These hooks also run during recording playback and scoped input repetition;
+their input handling is not restricted to live device collection.
 
 Both hooks receive these local variables:
 

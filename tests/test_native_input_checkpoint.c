@@ -43,7 +43,11 @@ void *__wrap_realloc(void *pointer, size_t size)
 static Uint8 keyboard[SDL_NUM_SCANCODES];
 static unsigned keyboard_reads, polls, joystick_polls, tick_reads;
 static unsigned mode_calls, fullscreen_calls, shutdown_calls, callbacks, inputall_calls;
-static unsigned video_events, vibrations;
+static unsigned video_events, vibrations, rumble_calls, keyscript_calls;
+static unsigned repeat_policy_calls;
+static int repeat_policy_enabled, repeat_inputall_update, repeat_keyscript_update;
+static int repeat_early_violation, repeat_inputall_clock_change;
+static key_mask_t keyscript_consumption;
 static const Uint8 *fixture_keyboard(int *count)
 {
     ++keyboard_reads;
@@ -57,6 +61,12 @@ static int fixture_relative(SDL_bool enable) { (void)enable; ++mode_calls; retur
 static void fixture_start_text(void) { ++mode_calls; }
 static void fixture_stop_text(void) { ++mode_calls; }
 static int fixture_cursor(int visible) { ++mode_calls; return visible; }
+static int fixture_rumble(SDL_Haptic *haptic, float strength, Uint32 length)
+{
+    (void)haptic; (void)strength; (void)length;
+    ++rumble_calls;
+    return 0;
+}
 #define SDL_GetKeyboardState fixture_keyboard
 #define SDL_PollEvent fixture_poll
 #define SDL_JoystickUpdate fixture_joysticks
@@ -65,6 +75,7 @@ static int fixture_cursor(int visible) { ++mode_calls; return visible; }
 #define SDL_StartTextInput fixture_start_text
 #define SDL_StopTextInput fixture_stop_text
 #define SDL_ShowCursor fixture_cursor
+#define SDL_HapticRumblePlay fixture_rumble
 #include "../engine/sdl/control.c"
 #undef SDL_GetKeyboardState
 #undef SDL_PollEvent
@@ -74,6 +85,7 @@ static int fixture_cursor(int visible) { ++mode_calls; return visible; }
 #undef SDL_StartTextInput
 #undef SDL_StopTextInput
 #undef SDL_ShowCursor
+#undef SDL_HapticRumblePlay
 #undef main
 
 int default_keys[MAX_BTN_NUM];
@@ -136,31 +148,53 @@ void execute_input_scripts(int index)
 {
     ++inputall_calls;
     if(index == 0) player[index].playkeys &= ~inputall_consumption;
+    if(index == 0 && repeat_inputall_update) update(1, 0);
+    if(index == 0 && repeat_inputall_clock_change) ++_time;
+}
+void execute_keyscripts(void)
+{
+    ++keyscript_calls;
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_REPEAT);
+    player[0].playkeys &= ~keyscript_consumption;
+    if(repeat_keyscript_update) update(1, 0);
 }
 static void player_input_early_callback(s_player_input *input,
     s_player_input_event *event, void *context);
 static void player_input_event_callback(s_player_input *input,
     s_player_input_event *event, void *context);
 static void update_internal(int ingame, int usevwait);
+static void repeat_policy_event(void);
 #include "native_input_checkpoint.inc"
 
 typedef struct s_host_counts
 {
     unsigned keyboard, events, joysticks, ticks, modes, fullscreen, shutdown;
-    unsigned callbacks, inputall, video_events, vibrations;
+    unsigned callbacks, inputall, video_events, vibrations, rumble, keyscripts;
 } s_host_counts;
 
 static s_host_counts host_counts(void)
 {
     s_host_counts result = {keyboard_reads, polls, joystick_polls, tick_reads,
         mode_calls, fullscreen_calls, shutdown_calls, callbacks, inputall_calls,
-        video_events, vibrations};
+        video_events, vibrations, rumble_calls, keyscript_calls};
     return result;
 }
 static void host_unchanged(s_host_counts before)
 {
     s_host_counts after = host_counts();
     CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+}
+
+/* Repeated execution intentionally runs ordinary callbacks. Keep host effect
+ * counters separate so those callbacks cannot hide a nested physical poll or
+ * text/mouse mode change behind an otherwise deterministic input trace. */
+static void host_effects_unchanged(s_host_counts before)
+{
+    s_host_counts after = host_counts();
+    after.callbacks = before.callbacks;
+    after.inputall = before.inputall;
+    after.keyscripts = before.keyscripts;
+    CHECK(memcmp(&before, &after, sizeof(after)) == 0);
 }
 
 /* Capture complete player/world structs as an independent observation. This
@@ -237,6 +271,16 @@ static void player_input_early_callback(s_player_input *input,
 {
     (void)context;
     ++callbacks;
+    if(repeat_policy_enabled)
+    {
+        CHECK(control_input_execution_mode() == INPUT_EXECUTION_REPEAT);
+        CHECK(player_input_event_is_current(input, event));
+    }
+    if(repeat_early_violation)
+    {
+        CHECK(control_input_execution_mode() == INPUT_EXECUTION_REPEAT);
+        CHECK(!control_set_tick_context(0));
+    }
     if(callback_checkpoint && event->type == INPUT_EVENT_KEY_PRESS)
     {
         s_native_input_checkpoint *owner = callback_checkpoint;
@@ -254,6 +298,8 @@ static void player_input_event_callback(s_player_input *input,
     ++callbacks;
     CHECK(delivered_count < EVENT_LIMIT);
     delivered[delivered_count++] = *event;
+    if(repeat_policy_enabled && event->type == INPUT_EVENT_KEY_PRESS &&
+       event->code == SDL_SCANCODE_F6) repeat_policy_event();
 }
 
 /* This stand-in exercises the extracted public update wrapper, including a
@@ -916,6 +962,619 @@ static void empty_players_contract(void)
     CHECK(!native_input_checkpoint_capture(NULL));
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Keep an independent copy of forward source ownership, packet contents and
+ * cancellation fences. Historical callbacks must never edit pending input
+ * which belongs to a later, ordinary simulation update. */
+enum { FORWARD_PACKET_COUNT = 3, FORWARD_FENCE_LIMIT = 16 };
+typedef struct s_forward_image
+{
+    s_input_timeline timeline;
+    s_input_frame packets[FORWARD_PACKET_COUNT], legacy, live;
+    s_input_tick_fence fences[FORWARD_PACKET_COUNT][FORWARD_FENCE_LIMIT];
+    s_input_device_state observed;
+    s_input_source_status source;
+    s_input_tick_view assigned;
+    unsigned char shortcuts[PLAYER_INPUT_KEY_COUNT];
+    uint64_t controllers[JOY_LIST_TOTAL], lifecycle, context_time;
+    int observed_valid, focused, regained, tick_enabled, tick_applied;
+    int assigned_active, controlled, fresh, collecting_failed, releasing;
+} s_forward_image;
+
+static const s_input_tick_packet *forward_packet(int index)
+{
+    if(index == 0) return &input_tick_timeline.pending;
+    if(index == 1) return &input_tick_timeline.future;
+    return &input_tick_timeline.active;
+}
+
+static void forward_capture(s_forward_image *image)
+{
+    int index;
+    memset(image, 0, sizeof(*image));
+    image->timeline = input_tick_timeline;
+    for(index = 0; index < FORWARD_PACKET_COUNT; ++index)
+    {
+        const s_input_tick_packet *packet = forward_packet(index);
+        CHECK(packet->fence_count <= FORWARD_FENCE_LIMIT);
+        CHECK(input_frame_copy(&image->packets[index], &packet->frame));
+        if(packet->fence_count) memcpy(image->fences[index], packet->fences,
+            packet->fence_count * sizeof(*packet->fences));
+    }
+    CHECK(input_frame_copy(&image->legacy, &input_legacy_pending));
+    CHECK(input_frame_copy(&image->live, &input_live_frame));
+    image->observed = input_observed_devices;
+    control_get_input_source_status(&image->source);
+    image->assigned = input_assigned_view;
+    memcpy(image->shortcuts, input_host_shortcut_keys, sizeof(image->shortcuts));
+    memcpy(image->controllers, input_controller_physical, sizeof(image->controllers));
+    image->lifecycle = input_checkpoint_lifecycle;
+    image->context_time = input_context_world_time;
+    image->observed_valid = input_have_observed_devices;
+    image->focused = input_window_focused;
+    image->regained = input_focus_regained;
+    image->tick_enabled = input_tick_enabled;
+    image->tick_applied = input_tick_applied;
+    image->assigned_active = input_assigned_active;
+    image->controlled = input_controlled_context;
+    image->fresh = input_context_fresh;
+    image->collecting_failed = input_collection_failed;
+    image->releasing = input_release_pending;
+}
+
+static void forward_matches(const s_forward_image *image)
+{
+    s_input_source_status source;
+    int index;
+    CHECK(memcmp(&image->timeline, &input_tick_timeline, sizeof(image->timeline)) == 0);
+    for(index = 0; index < FORWARD_PACKET_COUNT; ++index)
+    {
+        const s_input_tick_packet *packet = forward_packet(index);
+        compare_frame(&image->packets[index], &packet->frame);
+        if(packet->fence_count) CHECK(memcmp(image->fences[index], packet->fences,
+            packet->fence_count * sizeof(*packet->fences)) == 0);
+    }
+    compare_frame(&image->legacy, &input_legacy_pending);
+    compare_frame(&image->live, &input_live_frame);
+    CHECK(memcmp(&image->observed, &input_observed_devices, sizeof(image->observed)) == 0);
+    control_get_input_source_status(&source);
+    CHECK(memcmp(&image->source, &source, sizeof(source)) == 0);
+    CHECK(memcmp(&image->assigned, &input_assigned_view, sizeof(image->assigned)) == 0);
+    CHECK(memcmp(image->shortcuts, input_host_shortcut_keys, sizeof(image->shortcuts)) == 0);
+    CHECK(memcmp(image->controllers, input_controller_physical, sizeof(image->controllers)) == 0);
+    CHECK(image->lifecycle == input_checkpoint_lifecycle);
+    CHECK(image->context_time == input_context_world_time);
+    CHECK(image->observed_valid == input_have_observed_devices);
+    CHECK(image->focused == input_window_focused && image->regained == input_focus_regained);
+    CHECK(image->tick_enabled == input_tick_enabled && image->tick_applied == input_tick_applied);
+    CHECK(image->assigned_active == input_assigned_active);
+    CHECK(image->controlled == input_controlled_context && image->fresh == input_context_fresh);
+    CHECK(image->collecting_failed == input_collection_failed && image->releasing == input_release_pending);
+}
+
+static void forward_free(s_forward_image *image)
+{
+    int index;
+    for(index = 0; index < FORWARD_PACKET_COUNT; ++index) input_frame_free(&image->packets[index]);
+    input_frame_free(&image->legacy);
+    input_frame_free(&image->live);
+}
+
+static void push_live_key(SDL_Scancode code)
+{
+    SDL_Event event = {0};
+    event.type = SDL_KEYDOWN;
+    event.key.keysym.scancode = code;
+    keyboard[code] = 1;
+    CHECK(SDL_PushEvent(&event) == 1);
+}
+
+static void seed_forward_input(void)
+{
+    SDL_Event event = {0};
+    CHECK(control_input_set_text(0, 1));
+    push_live_key(SDL_SCANCODE_P);
+    event.type = SDL_TEXTINPUT;
+    strcpy(event.text.text, "forward text");
+    CHECK(SDL_PushEvent(&event) == 1);
+    CHECK(control_capture_tick_input(playercontrolpointers, MAX_PLAYERS));
+    push_live_key(SDL_SCANCODE_Q);
+    memset(&event, 0, sizeof(event));
+    event.type = SDL_MOUSEMOTION;
+    event.motion.x = 123; event.motion.y = 45;
+    event.motion.xrel = 7; event.motion.yrel = -3;
+    CHECK(SDL_PushEvent(&event) == 1);
+    control_update(playercontrolpointers, MAX_PLAYERS);
+    CHECK(input_timeline_cancel_native(&input_tick_timeline, 2, INPUT_NATIVE_SOURCE_KEYBOARD));
+    CHECK(input_tick_timeline.pending.frame.event_count > 0);
+    CHECK(input_tick_timeline.future.frame.event_count > 0);
+    CHECK(input_tick_timeline.pending.fence_count > 0);
+    CHECK(input_tick_timeline.future.fence_count > 0);
+}
+
+static void repeat_policy_event(void)
+{
+    s_input_source_status status;
+    ++repeat_policy_calls;
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_REPEAT);
+    control_get_input_source_status(&status);
+    CHECK(!status.idle && !status.source_failed);
+    CHECK(control_input_set_processing(1, INPUT_PROCESS_ALL &
+        ~(INPUT_PROCESS_GAME | INPUT_PROCESS_KEYBOARD_BINDINGS | INPUT_PROCESS_CONTROLLER)));
+    CHECK(control_input_set_processing(1, INPUT_PROCESS_ALL));
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 1));
+    CHECK(control_input_get_owner(INPUT_DEVICE_KEYBOARD) == 1);
+    CHECK(control_input_set_text(1, 1) && control_input_get_text(1));
+    CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 0));
+    CHECK(control_input_set_text(0, 1) && control_input_get_text(0));
+    CHECK(control_input_set_owner(INPUT_DEVICE_MOUSE, 1));
+    CHECK(control_input_set_mouse_mode(1, 1) && control_input_get_mouse_mode(1));
+    CHECK(control_input_set_cursor(1, 1) && control_input_get_cursor(1));
+    CHECK(control_input_set_owner(INPUT_DEVICE_MOUSE, 0));
+    CHECK(control_input_set_mouse_mode(0, 1) && control_input_get_mouse_mode(0));
+    CHECK(control_input_set_cursor(0, 1) && control_input_get_cursor(0));
+    CHECK(control_input_set_mouse_mode(0, 0) && !control_input_get_mouse_mode(0));
+    control_reset_player_input(2, INPUT_DEVICE_KEYBOARD, -1);
+    control_setkey(&controls[1], FLAG_ATTACK4, SDL_SCANCODE_V);
+    control_setkey(&default_control, FLAG_ATTACK5, SDL_SCANCODE_N);
+    CHECK(controls[1].settings[flag_to_index(FLAG_ATTACK4)] == SDL_SCANCODE_V);
+    CHECK(default_control.settings[flag_to_index(FLAG_ATTACK5)] == SDL_SCANCODE_N);
+    control_update(playercontrolpointers, MAX_PLAYERS);
+    control_update_input(playercontrolpointers, MAX_PLAYERS, _time);
+    joystick[0] = (SDL_Joystick *)(uintptr_t)1;
+    joystick_haptic[0] = (SDL_Haptic *)(uintptr_t)1;
+    control_rumble(0, 1, 25);
+    joystick[0] = NULL;
+    joystick_haptic[0] = NULL;
+    CHECK(!control_input_execution_failed());
+}
+
+static void repeat_continuation_contract(void)
+{
+    s_native_input_checkpoint *checkpoint = NULL;
+    s_input_frame suffix[SUFFIX_COUNT], originals[SUFFIX_COUNT];
+    static s_fixture_image expected[SUFFIX_COUNT];
+    static s_forward_image forward;
+    s_player_input_event expected_delivery[EVENT_LIMIT];
+    unsigned expected_count = 0, key_calls;
+    int iteration, step, index;
+    CHECK(control_reset_live_input_context(playercontrolpointers, MAX_PLAYERS, _time, 1));
+    prime_native();
+    CHECK(native_input_checkpoint_capture(&checkpoint));
+    for(step = 0; step < SUFFIX_COUNT; ++step)
+    {
+        frame_init(&suffix[step], step ? &suffix[step - 1].devices : &input_safe_devices);
+        if(step == 1)
+        {
+            frame_key(&suffix[step], SDL_SCANCODE_B, 1);
+            frame_key(&suffix[step], SDL_SCANCODE_B, 0);
+            frame_key(&suffix[step], SDL_SCANCODE_F6, 1);
+            frame_key(&suffix[step], SDL_SCANCODE_F6, 0);
+        }
+        if(step == 2)
+        {
+            frame_key(&suffix[step], SDL_SCANCODE_A, 0);
+            frame_key(&suffix[step], SDL_SCANCODE_RIGHT, 0);
+        }
+        frame_end(&suffix[step]);
+        input_frame_init(&originals[step]);
+        CHECK(input_frame_copy(&originals[step], &suffix[step]));
+    }
+    seed_forward_input();
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    forward_capture(&forward);
+    push_live_key(SDL_SCANCODE_Z); /* Nested polling must leave this in SDL. */
+    repeat_policy_enabled = 1;
+    keyscript_consumption = FLAG_ATTACK2;
+    for(iteration = 0; iteration < 2; ++iteration)
+    {
+        delivered_count = 0;
+        for(step = 0; step < SUFFIX_COUNT; ++step)
+        {
+            s_input_tick_view view = {0}, original;
+            s_host_counts host = host_counts();
+            _time = fixture_time + 1 + step;
+            view.frame = &suffix[step]; view.world_time = _time;
+            view.tick_id = (UINT64_C(1) << 45) + step;
+            view.context_id = input_tick_timeline.context_id;
+            original = view;
+            key_calls = keyscript_calls;
+            CHECK(native_input_repeat_tick(&view));
+            CHECK(keyscript_calls == key_calls + 1);
+            CHECK(_time == view.world_time);
+            CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+            CHECK(!control_input_execution_failed());
+            CHECK(!(player[0].playkeys & FLAG_ATTACK2));
+            CHECK(memcmp(&view, &original, sizeof(view)) == 0);
+            host_effects_unchanged(host);
+            forward_matches(&forward);
+            compare_frame(&suffix[step], &originals[step]);
+            for(index = 0; index < MAX_PLAYERS; ++index) player_native_input_finish(&player[index]);
+            if(iteration) image_matches(&expected[step], 1);
+            else image_capture(&expected[step], 1);
+        }
+        if(iteration)
+        {
+            CHECK(delivered_count == expected_count);
+            CHECK(memcmp(delivered, expected_delivery, expected_count * sizeof(*delivered)) == 0);
+        }
+        else
+        {
+            expected_count = delivered_count;
+            memcpy(expected_delivery, delivered, expected_count * sizeof(*delivered));
+            _time = fixture_time + 1;
+            CHECK(native_input_checkpoint_restore(checkpoint));
+        }
+    }
+    CHECK(repeat_policy_calls == 2);
+    CHECK(SDL_HasEvent(SDL_KEYDOWN));
+    repeat_policy_enabled = 0;
+    for(step = 0; step < SUFFIX_COUNT; ++step)
+    {
+        input_frame_free(&suffix[step]);
+        input_frame_free(&originals[step]);
+    }
+    forward_free(&forward);
+    native_input_checkpoint_free(&checkpoint);
+}
+
+typedef enum e_repeat_operation
+{
+    REPEAT_EMPTY, REPEAT_FALSE, REPEAT_EXPLICIT_FAILURE, REPEAT_NESTED,
+    REPEAT_COLLECT, REPEAT_CAPTURE, REPEAT_PREPARE, REPEAT_BEGIN, REPEAT_FINISH,
+    REPEAT_COMMIT, REPEAT_RESET_CONTEXT, REPEAT_CHANGE_CONTEXT,
+    REPEAT_RECORD_START, REPEAT_RECORD_STOP, REPEAT_PLAY_START, REPEAT_PLAY_STOP,
+    REPEAT_REGISTER, REPEAT_CALLBACKS, REPEAT_EXIT, REPEAT_INIT, REPEAT_USEJOY,
+    REPEAT_SCAN, REPEAT_FOREIGN_BINDING, REPEAT_BARE_APPLY, REPEAT_BAD_VIEW,
+    REPEAT_FOREIGN_CONTEXT, REPEAT_FOREIGN_CONTROLS, REPEAT_ENGINE_NESTED,
+    REPEAT_UPDATE, REPEAT_NATIVE_CAPTURE, REPEAT_NATIVE_RESTORE,
+    REPEAT_APPLIED_CAPTURE, REPEAT_APPLIED_RESTORE,
+    REPEAT_NATIVE_CAPTURE_NULL, REPEAT_NATIVE_RESTORE_NULL,
+    REPEAT_APPLIED_CAPTURE_NULL, REPEAT_APPLIED_RESTORE_NULL,
+    REPEAT_OPERATION_COUNT
+} e_repeat_operation;
+
+typedef struct s_repeat_request
+{
+    e_repeat_operation operation;
+    s_input_tick_view view;
+    s_input_recording recording;
+    s_player_input foreign_input;
+    s_playercontrols foreign_controls;
+    s_native_input_checkpoint *native;
+    s_input_applied_checkpoint *applied;
+    unsigned calls;
+} s_repeat_request;
+
+static int repeat_operation(void *context)
+{
+    s_repeat_request *request = context;
+    s_input_source_status status;
+    s_playercontrols *layout[MAX_PLAYERS];
+    s_input_frame collected = {0};
+    s_input_tick_view view = request->view;
+    int index;
+    ++request->calls;
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_REPEAT);
+    CHECK(!control_input_execution_failed());
+    control_get_input_source_status(&status);
+    CHECK(!status.idle && !status.source_failed);
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        layout[index] = playercontrolpointers[index];
+        control_set_player_input(index, &player[index].input);
+    }
+    control_set_input_callbacks(player_input_early_callback, player_input_event_callback, NULL);
+    CHECK(!control_input_execution_failed());
+    switch(request->operation)
+    {
+        case REPEAT_EMPTY: return 1;
+        case REPEAT_FALSE:
+            CHECK(control_input_set_text(0, 1));
+            return 0;
+        case REPEAT_EXPLICIT_FAILURE: control_input_execution_fail(); break;
+        case REPEAT_NESTED:
+            CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, context)); break;
+        case REPEAT_COLLECT:
+            CHECK(!control_collect_input(playercontrolpointers, MAX_PLAYERS, &collected)); break;
+        case REPEAT_CAPTURE:
+            CHECK(!control_capture_tick_input(playercontrolpointers, MAX_PLAYERS)); break;
+        case REPEAT_PREPARE:
+            CHECK(control_prepare_tick_input(playercontrolpointers, MAX_PLAYERS) == INPUT_REPLAY_ERROR); break;
+        case REPEAT_BEGIN:
+            CHECK(control_begin_tick_input(playercontrolpointers, MAX_PLAYERS, _time, NULL, NULL) == INPUT_REPLAY_ERROR); break;
+        case REPEAT_FINISH: CHECK(!control_finish_tick_input(INPUT_TICK_ADVANCED, _time)); break;
+        case REPEAT_COMMIT: control_commit_tick_input(); break;
+        case REPEAT_RESET_CONTEXT:
+            CHECK(!control_reset_live_input_context(playercontrolpointers, MAX_PLAYERS, _time, 0)); break;
+        case REPEAT_CHANGE_CONTEXT: CHECK(!control_set_tick_context(0)); break;
+        case REPEAT_RECORD_START:
+            CHECK(!control_start_input_recording(&request->recording, playercontrolpointers, MAX_PLAYERS)); break;
+        case REPEAT_RECORD_STOP: CHECK(!control_stop_input_recording()); break;
+        case REPEAT_PLAY_START:
+            CHECK(!control_start_input_playback(&request->recording, playercontrolpointers, MAX_PLAYERS, _time)); break;
+        case REPEAT_PLAY_STOP: CHECK(!control_stop_input_playback()); break;
+        case REPEAT_REGISTER: control_set_player_input(MAX_PLAYERS - 1, &request->foreign_input); break;
+        case REPEAT_CALLBACKS: control_set_input_callbacks(foreign_callback, player_input_event_callback, NULL); break;
+        case REPEAT_EXIT: control_exit(); break;
+        case REPEAT_INIT: control_init(1); break;
+        case REPEAT_USEJOY: control_usejoy(!control_getjoyenabled()); break;
+        case REPEAT_SCAN: control_scankey(); break;
+        case REPEAT_FOREIGN_BINDING:
+            control_setkey(&request->foreign_controls, FLAG_ATTACK, SDL_SCANCODE_B); break;
+        case REPEAT_BARE_APPLY:
+            CHECK(!control_apply_input(playercontrolpointers, MAX_PLAYERS, view.frame, _time)); break;
+        case REPEAT_BAD_VIEW:
+            view.frame = NULL;
+            CHECK(!control_apply_input_tick(playercontrolpointers, MAX_PLAYERS, &view)); break;
+        case REPEAT_FOREIGN_CONTEXT:
+            ++view.context_id;
+            CHECK(!control_apply_input_tick(playercontrolpointers, MAX_PLAYERS, &view)); break;
+        case REPEAT_FOREIGN_CONTROLS:
+            layout[MAX_PLAYERS - 1] = &request->foreign_controls;
+            CHECK(!control_apply_input_tick(layout, MAX_PLAYERS, &view)); break;
+        case REPEAT_ENGINE_NESTED: CHECK(!native_input_repeat_tick(&view)); break;
+        case REPEAT_UPDATE: update(1, 0); break;
+        case REPEAT_NATIVE_CAPTURE: CHECK(!native_input_checkpoint_capture(&request->native)); break;
+        case REPEAT_NATIVE_RESTORE: CHECK(!native_input_checkpoint_restore(request->native)); break;
+        case REPEAT_APPLIED_CAPTURE:
+            CHECK(!control_input_checkpoint_capture(&request->applied, playercontrolpointers, MAX_PLAYERS)); break;
+        case REPEAT_APPLIED_RESTORE:
+            CHECK(!control_input_checkpoint_restore(request->applied, playercontrolpointers, MAX_PLAYERS)); break;
+        case REPEAT_NATIVE_CAPTURE_NULL: CHECK(!native_input_checkpoint_capture(NULL)); break;
+        case REPEAT_NATIVE_RESTORE_NULL: CHECK(!native_input_checkpoint_restore(NULL)); break;
+        case REPEAT_APPLIED_CAPTURE_NULL:
+            CHECK(!control_input_checkpoint_capture(NULL, playercontrolpointers, MAX_PLAYERS)); break;
+        case REPEAT_APPLIED_RESTORE_NULL:
+            CHECK(!control_input_checkpoint_restore(NULL, playercontrolpointers, MAX_PLAYERS)); break;
+        default: CHECK(0);
+    }
+    CHECK(control_input_execution_failed());
+    CHECK(!control_apply_input_tick(playercontrolpointers, MAX_PLAYERS, &request->view));
+    CHECK(!collected.event_count && !collected.observation_count);
+    input_frame_free(&collected);
+    return 1; /* A callback cannot erase an earlier execution violation. */
+}
+
+static void repeat_guards_contract(void)
+{
+    s_repeat_request request = {0};
+    s_input_frame frame;
+    static s_forward_image forward;
+    static s_fixture_image before;
+    s_playercontrols foreign_before;
+    s_native_input_checkpoint *native_owner;
+    s_input_applied_checkpoint *applied_owner;
+    int operation, joy;
+    frame_init(&frame, &input_safe_devices);
+    frame_end(&frame);
+    request.view.frame = &frame;
+    request.view.context_id = input_tick_timeline.context_id;
+    request.view.world_time = _time;
+    input_recording_init(&request.recording);
+    player_input_init(&request.foreign_input, MAX_PLAYERS - 1);
+    foreign_before = request.foreign_controls;
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+    control_input_execution_fail();
+    CHECK(!control_input_execution_failed());
+    CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, NULL, &request));
+    CHECK(!request.calls);
+    request.operation = REPEAT_EMPTY;
+    CHECK(control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+    request.operation = REPEAT_FALSE;
+    CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+    CHECK(control_input_get_text(0)); /* Scope exit does not roll back logical writes. */
+    CHECK(control_input_set_text(0, 0));
+    CHECK(native_input_checkpoint_capture(&request.native));
+    CHECK(control_input_checkpoint_capture(&request.applied, playercontrolpointers, MAX_PLAYERS));
+    native_owner = request.native;
+    applied_owner = request.applied;
+    seed_forward_input();
+    forward_capture(&forward);
+    joy = control_getjoyenabled();
+    for(operation = REPEAT_EXPLICIT_FAILURE; operation < REPEAT_OPERATION_COUNT; ++operation)
+    {
+        s_host_counts host = host_counts();
+        unsigned called = request.calls;
+        request.operation = (e_repeat_operation)operation;
+        image_capture(&before, 0);
+        allocation_calls = 0;
+        allocation_failure = 1;
+        watch_allocations = operation >= REPEAT_NATIVE_CAPTURE;
+        CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+        watch_allocations = 0;
+        if(operation >= REPEAT_NATIVE_CAPTURE) CHECK(allocation_calls == 0);
+        CHECK(request.native == native_owner && request.applied == applied_owner);
+        CHECK(request.calls == called + 1);
+        CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+        CHECK(!control_input_execution_failed());
+        CHECK(control_getjoyenabled() == joy);
+        CHECK(memcmp(&request.foreign_controls, &foreign_before, sizeof(foreign_before)) == 0);
+        host_unchanged(host);
+        image_matches(&before, 0);
+        forward_matches(&forward);
+        request.operation = REPEAT_EMPTY;
+        CHECK(control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+    }
+    forward_free(&forward);
+    /* Rejected entry never invokes the callback or borrows an attached
+     * recording, and leaves the next ordinary source operation available. */
+    {
+        unsigned called = request.calls;
+        s_playercontrols *layout[MAX_PLAYERS];
+        int index;
+        for(index = 0; index < MAX_PLAYERS; ++index) layout[index] = playercontrolpointers[index];
+        layout[MAX_PLAYERS - 1] = &request.foreign_controls;
+        CHECK(!control_input_run_repeat(layout, MAX_PLAYERS, repeat_operation, &request));
+        CHECK(control_reset_live_input_context(playercontrolpointers, MAX_PLAYERS, _time, 0));
+        CHECK(control_start_input_recording(&request.recording, playercontrolpointers, MAX_PLAYERS));
+        CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+        CHECK(control_stop_input_recording());
+        CHECK(control_start_input_playback(&request.recording, playercontrolpointers, MAX_PLAYERS, _time));
+        CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+        CHECK(control_stop_input_playback());
+        CHECK(control_reset_live_input_context(playercontrolpointers, MAX_PLAYERS, _time, 0));
+        CHECK(control_set_tick_context(0));
+        CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+        CHECK(control_reset_live_input_context(playercontrolpointers, MAX_PLAYERS, _time, 0));
+        CHECK(control_begin_tick_input(playercontrolpointers, MAX_PLAYERS, _time, NULL, NULL) == INPUT_REPLAY_READY);
+        CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+        CHECK(control_finish_tick_input(INPUT_TICK_ADVANCED, _time + 1));
+        CHECK(request.calls == called);
+        CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+        CHECK(!control_input_execution_failed());
+        CHECK(control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_operation, &request));
+    }
+    native_input_checkpoint_free(&request.native);
+    control_input_checkpoint_free(&request.applied);
+    input_recording_free(&request.recording);
+    player_input_free(&request.foreign_input);
+    input_frame_free(&frame);
+}
+
+static int repeat_apply(void *context)
+{
+    const s_input_tick_view *view = context;
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_REPEAT);
+    return control_apply_input_tick(playercontrolpointers, MAX_PLAYERS, view);
+}
+
+static void repeat_allocations_contract(void)
+{
+    s_input_frame frame;
+    s_input_tick_view view = {0};
+    s_native_input_checkpoint *checkpoint = NULL;
+    static s_forward_image forward;
+    static s_fixture_image before;
+    unsigned failure, rejected = 0, calls;
+    int index, accepted;
+    frame_init(&frame, &input_safe_devices);
+    for(index = 0; index < 32; ++index)
+    {
+        frame_key(&frame, SDL_SCANCODE_A, 1);
+        frame_key(&frame, SDL_SCANCODE_A, 0);
+    }
+    frame_end(&frame);
+    view.frame = &frame; view.world_time = _time;
+    view.context_id = input_tick_timeline.context_id;
+    CHECK(native_input_checkpoint_capture(&checkpoint));
+    seed_forward_input();
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    forward_capture(&forward);
+    for(failure = 1; failure < 32; ++failure)
+    {
+        s_host_counts host = host_counts();
+        image_capture(&before, 1);
+        allocation_calls = 0; allocation_failure = failure; watch_allocations = 1;
+        accepted = control_input_run_repeat(playercontrolpointers, MAX_PLAYERS, repeat_apply, &view);
+        calls = allocation_calls; watch_allocations = 0;
+        CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+        CHECK(!control_input_execution_failed());
+        host_effects_unchanged(host);
+        forward_matches(&forward);
+        if(accepted)
+        {
+            CHECK(failure > calls);
+            break;
+        }
+        ++rejected;
+        CHECK(calls >= failure);
+        CHECK(callbacks == host.callbacks && inputall_calls == host.inputall);
+        image_matches(&before, 1);
+        CHECK(native_input_checkpoint_restore(checkpoint));
+    }
+    CHECK(rejected > 0 && failure < 32);
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    forward_free(&forward);
+    input_frame_free(&frame);
+    native_input_checkpoint_free(&checkpoint);
+}
+
+static void repeat_engine_contract(void)
+{
+    s_native_input_checkpoint *checkpoint = NULL;
+    s_input_frame frame;
+    s_input_tick_view view = {0};
+    static s_fixture_image before;
+    s_host_counts host;
+    unsigned key_calls, native_calls, outer_updates;
+    frame_init(&frame, &input_safe_devices);
+    frame_key(&frame, SDL_SCANCODE_A, 1);
+    frame_key(&frame, SDL_SCANCODE_B, 1);
+    frame_key(&frame, SDL_SCANCODE_B, 0);
+    frame_end(&frame);
+    view.frame = &frame; view.world_time = _time;
+    view.context_id = input_tick_timeline.context_id;
+    view.tick_id = UINT64_C(1) << 48;
+    CHECK(native_input_checkpoint_capture(&checkpoint));
+    image_capture(&before, 0);
+    host = host_counts();
+    CHECK(!native_input_repeat_tick(NULL));
+    ++view.world_time;
+    CHECK(!native_input_repeat_tick(&view));
+    --view.world_time;
+    pcurrentscript = &fixture_script;
+    CHECK(!native_input_repeat_tick(&view));
+    pcurrentscript = NULL;
+    _pause = 1; CHECK(!native_input_repeat_tick(&view)); _pause = 0;
+    player[0].native_input_entity = NULL;
+    CHECK(!native_input_repeat_tick(&view));
+    player[0].native_input_entity = player[0].ent;
+    image_matches(&before, 0);
+    host_unchanged(host);
+    keyscript_consumption = FLAG_ATTACK;
+    key_calls = keyscript_calls;
+    CHECK(native_input_repeat_tick(&view));
+    CHECK(keyscript_calls == key_calls + 1);
+    CHECK(!(player[0].playkeys & FLAG_ATTACK));
+    CHECK(player[0].keys & FLAG_ATTACK);
+    CHECK(_time == view.world_time);
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    delivered_count = 0;
+    key_calls = keyscript_calls;
+    native_calls = inputall_calls;
+    repeat_early_violation = 1;
+    CHECK(!native_input_repeat_tick(&view));
+    repeat_early_violation = 0;
+    CHECK(!delivered_count && inputall_calls == native_calls && keyscript_calls == key_calls);
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+    CHECK(!control_input_execution_failed());
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    key_calls = keyscript_calls;
+    native_calls = inputall_calls;
+    outer_updates = update_calls;
+    repeat_inputall_update = 1;
+    CHECK(!native_input_repeat_tick(&view));
+    repeat_inputall_update = 0;
+    CHECK(inputall_calls > native_calls && keyscript_calls == key_calls);
+    CHECK(update_calls == outer_updates);
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+    CHECK(!control_input_execution_failed());
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    repeat_keyscript_update = 1;
+    CHECK(!native_input_repeat_tick(&view));
+    repeat_keyscript_update = 0;
+    CHECK(keyscript_calls == key_calls + 1 && update_calls == outer_updates);
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+    CHECK(!control_input_execution_failed());
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    repeat_inputall_clock_change = 1;
+    CHECK(!native_input_repeat_tick(&view));
+    repeat_inputall_clock_change = 0;
+    CHECK(_time == view.world_time + 1 && keyscript_calls == key_calls + 1);
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+    CHECK(!control_input_execution_failed());
+    _time = view.world_time; /* Input execution never repairs world mutations. */
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    input_frame_reset(&frame);
+    frame.devices = input_safe_devices;
+    view.frame = &frame;
+    CHECK(native_input_repeat_tick(&view)); /* Held-only/empty continuation is legal. */
+    host_effects_unchanged(host);
+    native_input_checkpoint_free(&checkpoint);
+    input_frame_free(&frame);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -926,6 +1585,10 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[1], "boundaries")) boundaries_contract();
     else if(!strcmp(argv[1], "allocations")) allocations_contract();
     else if(!strcmp(argv[1], "empty_players")) empty_players_contract();
+    else if(!strcmp(argv[1], "repeat_continuation")) repeat_continuation_contract();
+    else if(!strcmp(argv[1], "repeat_guards")) repeat_guards_contract();
+    else if(!strcmp(argv[1], "repeat_allocations")) repeat_allocations_contract();
+    else if(!strcmp(argv[1], "repeat_engine")) repeat_engine_contract();
     else CHECK(0);
     cleanup();
     CHECK(shutdown_calls == 0);

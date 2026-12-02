@@ -12,6 +12,7 @@
 #define OPENBOR_INPUT_SOURCE_H
 
 #include "input_recording.h"
+#include "input_execution.h"
 
 struct s_playercontrols;
 
@@ -23,7 +24,8 @@ struct s_playercontrols;
  * snapshot's lifetime. Callers must not replace or free an owner while either
  * identity still matches it.
  *
- * idle is false while dispatch/application or an assigned tick is in flight.
+ * idle is false while dispatch/application, an assigned tick, or a repeated
+ * execution scope is in flight.
  * Playback remains selected at EOF/error until an explicit stop or teardown.
  * source_failed can remain true after stop released the playback borrower,
  * so an unselected source alone does not establish successful live recovery.

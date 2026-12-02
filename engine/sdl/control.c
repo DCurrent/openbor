@@ -82,6 +82,48 @@ static int input_assigned_active, input_source_failed;
 static int input_controlled_context, input_context_fresh;
 static int input_relative_mouse_supported;
 static uint64_t input_context_world_time;
+
+/* Damon V. Caskey - 2026-12-02
+ * Historical execution borrows the existing application owners without
+ * selecting a different source. Retain these identities only while the
+ * synchronous callback runs; neither entry nor exit changes live input.
+ */
+static e_input_execution_mode input_execution = INPUT_EXECUTION_FORWARD;
+static int input_execution_violation;
+static int input_execution_player_count;
+static s_playercontrols *input_execution_controls[MAX_PLAYERS];
+static s_player_input *input_execution_players[MAX_PLAYERS];
+static uint64_t input_execution_context_id;
+
+e_input_execution_mode control_input_execution_mode(void)
+{
+    return input_execution;
+}
+
+int control_input_execution_failed(void)
+{
+    return input_execution == INPUT_EXECUTION_REPEAT && input_execution_violation;
+}
+
+void control_input_execution_fail(void)
+{
+    if(input_execution == INPUT_EXECUTION_REPEAT) input_execution_violation = 1;
+}
+
+/* Void lifecycle operations still make their enclosing repetition fail.
+ * Polling and haptics have separate neutral suppression paths below. */
+static int input_execution_reject(void)
+{
+    if(input_execution != INPUT_EXECUTION_REPEAT) return 0;
+    control_input_execution_fail();
+    return 1;
+}
+
+static int input_host_effects_allowed(void)
+{
+    return !input_playback_selected && input_execution != INPUT_EXECUTION_REPEAT;
+}
+
 /* The live collector has one owner in either cadence. Tick packets retain
  * cancellation metadata beside the frame; explicit legacy collection keeps
  * its original independent-frame contract. */
@@ -218,6 +260,9 @@ static void input_checkpoint_bind_controls(int player_index,
 static int input_cancel_pending_device(int player_index, e_input_device device,
                                        int slot)
 {
+    /* Repeated policy edits cancel the applied player's state below, never
+     * observations waiting for the next real forward admission. */
+    if(input_execution == INPUT_EXECUTION_REPEAT) return 1;
     if(input_tick_enabled && !input_playback_selected &&
        !input_timeline_cancel_device(&input_tick_timeline, player_index, device, slot))
         return 0;
@@ -348,6 +393,7 @@ void control_set_player_input(int player_index, s_player_input *input)
 {
     if(player_index < 0 || player_index >= MAX_PLAYERS) return;
     if(input_players[player_index] == input) return;
+    if(input_execution_reject()) return;
     if(!input_cancel_pending_device(player_index, INPUT_DEVICE_NONE, -1))
     {
         borShutdown(1, "Unable to replace pending player input.");
@@ -369,12 +415,12 @@ void control_set_player_input(int player_index, s_player_input *input)
     memset(input_consumed_keys[player_index], 0, sizeof(input_consumed_keys[player_index]));
     memset(input_consumed_controllers[player_index], 0, sizeof(input_consumed_controllers[player_index]));
     input_previous_processing[player_index] = input ? input->processing : 0;
-    if(!input_playback_selected && input && player_index == input_keyboard_player && !input->text_active)
+    if(input_host_effects_allowed() && input && player_index == input_keyboard_player && !input->text_active)
         SDL_StopTextInput();
     if(!input)
     {
-        if(!input_playback_selected && player_index == input_keyboard_player) SDL_StopTextInput();
-        if(!input_playback_selected && player_index == input_mouse_player)
+        if(input_host_effects_allowed() && player_index == input_keyboard_player) SDL_StopTextInput();
+        if(input_host_effects_allowed() && player_index == input_mouse_player)
         {
             SDL_SetRelativeMouseMode(SDL_FALSE);
             SDL_ShowCursor(SDL_DISABLE);
@@ -386,6 +432,9 @@ void control_set_player_input(int player_index, s_player_input *input)
 void control_set_input_callbacks(player_input_callback early,
                                  player_input_callback normal, void *context)
 {
+    if(input_early_callback == early && input_normal_callback == normal &&
+       input_callback_context == context) return;
+    if(input_execution_reject()) return;
     if(input_early_callback != early || input_normal_callback != normal ||
        input_callback_context != context)
         input_checkpoint_invalidate_lifecycle();
@@ -440,7 +489,8 @@ int control_input_set_processing(int player_index, uint32_t processing)
     if(changed & INPUT_PROCESS_KEYBOARD_BINDINGS) sources |= INPUT_NATIVE_SOURCE_KEYBOARD;
     if(changed & INPUT_PROCESS_CONTROLLER)
         sources |= input_native_device_sources(INPUT_DEVICE_CONTROLLER, -1);
-    if(sources && input_tick_enabled && !input_playback_selected)
+    if(sources && input_tick_enabled && !input_playback_selected &&
+       input_execution != INPUT_EXECUTION_REPEAT)
     {
         int accepted = input_native_walk_active ?
             input_timeline_cancel_future_native(&input_tick_timeline, player_index, sources) :
@@ -481,12 +531,12 @@ int control_input_set_owner(int device, int player_index)
     }
     if(device == INPUT_DEVICE_KEYBOARD)
     {
-        if(!input_playback_selected) SDL_StopTextInput();
+        if(input_host_effects_allowed()) SDL_StopTextInput();
         input_keyboard_player = player_index;
     }
     else
     {
-        if(!input_playback_selected) SDL_SetRelativeMouseMode(SDL_FALSE);
+        if(input_host_effects_allowed()) SDL_SetRelativeMouseMode(SDL_FALSE);
         input_mouse_player = player_index;
     }
     if(player_index >= 0)
@@ -500,11 +550,11 @@ int control_input_set_owner(int device, int player_index)
         else
         {
             input_players[player_index]->mouse_relative = 0;
-            if(!input_playback_selected)
+            if(input_host_effects_allowed())
                 SDL_ShowCursor(input_players[player_index]->cursor_visible ? SDL_ENABLE : SDL_DISABLE);
         }
     }
-    else if(device == INPUT_DEVICE_MOUSE && !input_playback_selected) SDL_ShowCursor(SDL_DISABLE);
+    else if(device == INPUT_DEVICE_MOUSE && input_host_effects_allowed()) SDL_ShowCursor(SDL_DISABLE);
     return 1;
 }
 
@@ -514,7 +564,7 @@ int control_input_set_text(int player_index, int enable)
     if(player_index < 0 || player_index >= MAX_PLAYERS ||
        player_index != input_keyboard_player || !(input = input_players[player_index])) return 0;
     input->text_active = enable != 0;
-    if(!input_playback_selected)
+    if(input_host_effects_allowed())
     {
         if(input->text_active && input_window_focused) SDL_StartTextInput();
         else SDL_StopTextInput();
@@ -535,7 +585,7 @@ int control_input_set_mouse_mode(int player_index, int relative)
     if(player_index < 0 || player_index >= MAX_PLAYERS ||
        player_index != input_mouse_player || !(input = input_players[player_index])) return 0;
     if(input_controlled_context && relative && !input_relative_mouse_supported) return 0;
-    if(!input_playback_selected && SDL_SetRelativeMouseMode(relative ? SDL_TRUE : SDL_FALSE) < 0)
+    if(input_host_effects_allowed() && SDL_SetRelativeMouseMode(relative ? SDL_TRUE : SDL_FALSE) < 0)
     {
         /* A live capability change cannot be reproduced by the descriptor's
          * fixed logical policy. Preserve gameplay, but fail its observer. */
@@ -544,7 +594,7 @@ int control_input_set_mouse_mode(int player_index, int relative)
     }
     control_reset_player_input(player_index, INPUT_DEVICE_MOUSE, -1);
     input->mouse_relative = relative != 0;
-    if(!relative && !input_playback_selected)
+    if(!relative && input_host_effects_allowed())
         SDL_ShowCursor(input->cursor_visible ? SDL_ENABLE : SDL_DISABLE);
     return 1;
 }
@@ -562,7 +612,7 @@ int control_input_set_cursor(int player_index, int visible)
     if(player_index < 0 || player_index >= MAX_PLAYERS ||
        player_index != input_mouse_player || !(input = input_players[player_index])) return 0;
     input->cursor_visible = visible != 0;
-    if(!input->mouse_relative && !input_playback_selected)
+    if(!input->mouse_relative && input_host_effects_allowed())
         SDL_ShowCursor(visible ? SDL_ENABLE : SDL_DISABLE);
     return 1;
 }
@@ -673,12 +723,12 @@ static int input_native_shortcut(const s_player_input_event *event,
        (event->modifiers & (KMOD_LALT | KMOD_RALT)))
     {
         shortcut_keys[event->code] = 1;
-        if(!input_playback_selected) video_fullscreen_flip();
+        if(input_host_effects_allowed()) video_fullscreen_flip();
         return 1;
     }
     if(event->code == SDL_SCANCODE_F10)
     {
-        if(!input_playback_selected) borShutdown(0, DEFAULT_SHUTDOWN_MESSAGE);
+        if(input_host_effects_allowed()) borShutdown(0, DEFAULT_SHUTDOWN_MESSAGE);
         return 1;
     }
     return 0;
@@ -704,6 +754,11 @@ static void input_dispatch_early(s_player_input *input,
     e_input_device device = event->device;
     uint64_t generation = input->device_generation[device];
     (void)context;
+    if(control_input_execution_failed())
+    {
+        event->handled = 1;
+        return;
+    }
     if(event->type == INPUT_EVENT_KEY_RELEASE &&
        event->code >= 0 && event->code < PLAYER_INPUT_KEY_COUNT)
         input_shortcut_keys[event->code] = 0;
@@ -711,7 +766,8 @@ static void input_dispatch_early(s_player_input *input,
     /* Hooks can replace/reset this delivery before the core resumes. Check
      * its original identity now so an obsolete event cannot execute a host
      * shortcut or record consumption against the replacement player. */
-    if(!input->initialized || !input->dispatching || input->current_event != event ||
+    if(control_input_execution_failed() ||
+       !input->initialized || !input->dispatching || input->current_event != event ||
        input->player_index != player_index || player_index < 0 || player_index >= MAX_PLAYERS ||
        input_players[player_index] != input || input->device_generation[device] != generation)
     {
@@ -740,8 +796,14 @@ static void input_dispatch_normal(s_player_input *input,
     e_input_device device = event->device;
     uint64_t generation = input->device_generation[device];
     (void)context;
+    if(control_input_execution_failed())
+    {
+        event->handled = 1;
+        return;
+    }
     if(input_normal_callback) input_normal_callback(input, event, input_callback_context);
-    if(!input->initialized || !input->dispatching || input->current_event != event ||
+    if(control_input_execution_failed() ||
+       !input->initialized || !input->dispatching || input->current_event != event ||
        input->player_index != player_index || player_index < 0 || player_index >= MAX_PLAYERS ||
        input_players[player_index] != input || input->device_generation[device] != generation)
     {
@@ -984,6 +1046,7 @@ static void getPads(void)
 {
 	int i, j, x, axis;
 	SDL_Event ev;
+    if(input_execution == INPUT_EXECUTION_REPEAT) return;
 	while(SDL_PollEvent(&ev))
 	{
         input_collect_sdl_event(&ev);
@@ -1276,6 +1339,7 @@ static int open_joystick_device(int device_index)
     SDL_Joystick *handle;
     SDL_JoystickID instance;
 
+    if(input_execution_reject()) return -1;
     if(device_index < 0 || device_index >= SDL_NumJoysticks()) return -1;
     name = SDL_JoystickNameForIndex(device_index);
     if(name && strcmp(name, "Android Accelerometer") == 0) return -1;
@@ -1324,6 +1388,7 @@ void joystick_scan(int scan)
 {
     int device_index, count = 0;
     if(!scan) return;
+    if(input_execution_reject()) return;
     numjoy = SDL_NumJoysticks();
     for(device_index = 0; device_index < numjoy; ++device_index)
     {
@@ -1344,6 +1409,7 @@ void joystick_scan(int scan)
 
 void reset_joystick_map(int i)
 {
+    if(input_execution_reject()) return;
 	memset(joysticks[i].Name,0,sizeof(joysticks[i].Name));
 	memset(joysticks[i].KeyName,0,sizeof(joysticks[i].KeyName));
 	joysticks[i].Type = 0;
@@ -1365,6 +1431,7 @@ void control_exit()
 {
 	int i;
 
+    if(input_execution_reject()) return;
     input_checkpoint_invalidate_lifecycle();
 	for(i = 0; i < JOY_LIST_TOTAL; i++)
     {
@@ -1386,6 +1453,7 @@ Reset single joystick
 void close_joystick(int i)
 {
 	if(i < 0 || i >= JOY_LIST_TOTAL) return;
+    if(input_execution_reject()) return;
 	if(input_controller_physical[i])
         input_reset_event(INPUT_DEVICE_CONTROLLER, i, SDL_GetTicks());
     input_controller_physical[i] = 0;
@@ -1404,6 +1472,7 @@ void control_init(int joy_enable)
 {
 	int i;
 
+	if(input_execution_reject()) return;
 	control_exit();
 	usejoy = joy_enable;
 
@@ -1424,6 +1493,7 @@ void control_init(int joy_enable)
 void set_default_joystick_keynames(int i)
 {
 	int j;
+	if(input_execution_reject()) return;
 	for(j = 0; j < JOY_MAX_INPUTS + 1; j++)
 	{
 		// Kratus (20-04-21) rename all keys when disconnected
@@ -1456,6 +1526,7 @@ enabling and disabling all joysticks.
 */
 int control_usejoy(int enable)
 {
+	if(input_execution_reject()) return -1;
 	usejoy = enable;
 	/* Damon V. Caskey - 2026-11-29
 	 * The input menu may have initialized with pads disabled after their add
@@ -1480,14 +1551,30 @@ of joystick usage.
 */
 int control_getjoyenabled()
 {
-	return usejoy;
+    if(input_execution == INPUT_EXECUTION_REPEAT)
+    {
+        return input_active_devices ? input_active_devices->controllers_enabled :
+            input_safe_devices.controllers_enabled;
+    }
+    return usejoy;
 }
 
 
 void control_setkey(s_playercontrols * pcontrols, u64 flag, int key)
 {
+	int index;
 	/* Damon V. Caskey - 2026-11-29: one binding addresses one logical bit. */
 	if(!pcontrols || !flag || (flag & (flag - 1))) return;
+    if(input_execution == INPUT_EXECUTION_REPEAT && pcontrols != &default_control)
+    {
+        for(index = 0; index < input_execution_player_count; ++index)
+            if(pcontrols == input_execution_controls[index]) break;
+        if(index == input_execution_player_count)
+        {
+            control_input_execution_fail();
+            return;
+        }
+    }
 	pcontrols->settings[flag_to_index(flag)] = key;
 	pcontrols->keyflags = pcontrols->newkeyflags = 0;
     pcontrols->releasedkeyflags = pcontrols->cancelledkeyflags = 0;
@@ -1510,6 +1597,7 @@ void control_update_android_touch(TouchStatus *touch_info, int maxp, Uint8* keys
 	float r[MAXTOUCHB];
 	float dirx, diry, circlea, circleb, tan;
 
+    if(input_execution_reject()) return;
 	/* Touch input is composed as logical actions below, independently of
 	 * saved keyboard/joystick bindings and SDL's read-only keyboard state.
 	 * Damon V. Caskey - 2026-11-29 */
@@ -1733,7 +1821,9 @@ int is_touch_area(float x, float y)
 
 int keyboard_getlastkey()
 {
-		int i, ret = lastkey;
+		int i, ret;
+		if(input_execution_reject()) return 0;
+		ret = lastkey;
 		lastkey = 0;
 		for(i = 0; i < JOY_LIST_TOTAL; i++) joysticks[i].Buttons = 0;
 		return ret;
@@ -1750,6 +1840,7 @@ int control_scankey()
 	static unsigned ready = 0;
 	unsigned k = 0, j = 0;
 
+	if(input_execution_reject()) return -1;
 	k = keyboard_getlastkey();
 	j = lastjoy;
 	lastjoy = 0;
@@ -2762,6 +2853,7 @@ static int input_collect_live(s_playercontrols **playercontrols, int numplayers)
     s_input_observation observation = {0};
     int focus_regained = devices->focus_regained;
     int player, slot, count = 0;
+    if(input_execution_reject()) return 0;
     if(input_playback_selected || !playercontrols || numplayers < 1 ||
        numplayers > MAX_PLAYERS || input_collection_failed)
         return 0;
@@ -2812,6 +2904,7 @@ static int input_collect_live(s_playercontrols **playercontrols, int numplayers)
 int control_collect_input(s_playercontrols **playercontrols, int numplayers,
                           s_input_frame *frame)
 {
+    if(input_execution_reject()) return 0;
     if(input_source_failed || input_playback_selected || input_tick_enabled ||
        !input_frame_valid_storage(frame) || frame == input_active_frame ||
        frame == &input_live_pending)
@@ -2991,6 +3084,7 @@ static int input_apply_frame(s_playercontrols **playercontrols, int numplayers,
 int control_apply_input(s_playercontrols **playercontrols, int numplayers,
                         const s_input_frame *frame, uint64_t time)
 {
+    if(input_execution_reject()) return 0;
     if(input_playback_selected) return 0;
     return input_apply_frame(playercontrols, numplayers, frame, time, NULL, 0);
 }
@@ -2998,14 +3092,41 @@ int control_apply_input(s_playercontrols **playercontrols, int numplayers,
 int control_apply_input_tick(s_playercontrols **playercontrols, int numplayers,
                             const s_input_tick_view *view)
 {
-    if(input_source_failed || !input_tick_view_valid(view)) return 0;
+    int index, accepted;
+    if(input_execution == INPUT_EXECUTION_REPEAT)
+    {
+        if(control_input_execution_failed() || !view ||
+           !playercontrols || numplayers != input_execution_player_count ||
+           view->context_id != input_execution_context_id ||
+           input_tick_timeline.context_id != input_execution_context_id)
+        {
+            control_input_execution_fail();
+            return 0;
+        }
+        for(index = 0; index < MAX_PLAYERS; ++index)
+            if(input_players[index] != input_execution_players[index] ||
+               (index < numplayers &&
+                (playercontrols[index] != input_execution_controls[index] ||
+                 input_bindings[index] != input_execution_controls[index])))
+            {
+                control_input_execution_fail();
+                return 0;
+            }
+    }
+    if(input_source_failed || !input_tick_view_valid(view))
+    {
+        control_input_execution_fail();
+        return 0;
+    }
     if(input_playback_selected && (!input_assigned_active ||
        view->frame != input_assigned_view.frame || view->fences != input_assigned_view.fences ||
        view->fence_count != input_assigned_view.fence_count ||
        view->tick_id != input_assigned_view.tick_id || view->context_id != input_assigned_view.context_id ||
        view->world_time != input_assigned_view.world_time)) return 0;
-    return input_apply_frame(playercontrols, numplayers, view->frame,
+    accepted = input_apply_frame(playercontrols, numplayers, view->frame,
         view->world_time, view->fences, view->fence_count);
+    if(!accepted) control_input_execution_fail();
+    return accepted && !control_input_execution_failed();
 }
 
 static void input_fail_recording(void)
@@ -3040,7 +3161,8 @@ static int input_source_players_valid(s_playercontrols **controls, int count)
 static int input_source_idle(void)
 {
     int player;
-    if(input_assigned_active || input_tick_applied || input_tick_timeline.active_valid ||
+    if(input_execution == INPUT_EXECUTION_REPEAT ||
+       input_assigned_active || input_tick_applied || input_tick_timeline.active_valid ||
        input_active_devices || input_active_frame || input_native_walk_active) return 0;
     for(player = 0; player < MAX_PLAYERS; ++player)
         if(input_players[player] && input_players[player]->dispatching) return 0;
@@ -3123,6 +3245,37 @@ static int input_checkpoint_boundary(s_playercontrols **controls, int count)
     return 1;
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Scope cleanup belongs to this synchronous owner rather than a public end
+ * operation which a nested callback could close prematurely. The caller's
+ * world and logical input may advance; no source or host state is swapped.
+ */
+int control_input_run_repeat(s_playercontrols **controls, int count,
+    input_execution_callback callback, void *context)
+{
+    int index, accepted;
+    if(input_execution_reject()) return 0;
+    if(!callback || !input_checkpoint_boundary(controls, count)) return 0;
+    input_execution_player_count = count;
+    input_execution_context_id = input_tick_timeline.context_id;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        input_execution_players[index] = input_players[index];
+        input_execution_controls[index] = index < count ? controls[index] : NULL;
+    }
+    input_execution_violation = 0;
+    input_execution = INPUT_EXECUTION_REPEAT;
+    accepted = callback(context) != 0;
+    accepted = accepted && !input_execution_violation;
+    input_execution = INPUT_EXECUTION_FORWARD;
+    input_execution_violation = 0;
+    input_execution_player_count = 0;
+    input_execution_context_id = 0;
+    memset(input_execution_players, 0, sizeof(input_execution_players));
+    memset(input_execution_controls, 0, sizeof(input_execution_controls));
+    return accepted;
+}
+
 void control_input_checkpoint_free(s_input_applied_checkpoint **checkpoint)
 {
     int player;
@@ -3139,6 +3292,7 @@ int control_input_checkpoint_capture(s_input_applied_checkpoint **checkpoint,
 {
     s_input_applied_checkpoint *captured;
     int player;
+    if(input_execution_reject()) return 0;
     if(!checkpoint || !input_checkpoint_boundary(controls, count)) return 0;
     captured = (calloc)(1, sizeof(*captured));
     if(!captured) return 0;
@@ -3182,6 +3336,7 @@ int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoin
 {
     s_player_input *grown[MAX_PLAYERS] = {0};
     int player, saved;
+    if(input_execution_reject()) return 0;
     if(!checkpoint || !input_checkpoint_boundary(controls, count) ||
        checkpoint->player_count != count ||
        checkpoint->lifecycle != input_checkpoint_lifecycle ||
@@ -3354,6 +3509,7 @@ int control_reset_live_input_context(s_playercontrols **controls, int count,
 {
     s_input_device_state baseline;
     int player;
+    if(input_execution_reject()) return 0;
     if(input_playback_selected || input_recording || !input_source_idle() ||
        (relative_mouse_supported != 0 && relative_mouse_supported != 1) ||
        !input_source_players_valid(controls, count)) return 0;
@@ -3378,6 +3534,7 @@ int control_start_input_recording(s_input_recording *recording,
 {
     s_input_recording_descriptor descriptor = {0};
     int player, device, accepted;
+    if(input_execution_reject()) return 0;
     if(!recording || input_recording || !input_source_idle() || input_source_failed ||
        !input_tick_enabled || !input_controlled_context || !input_context_fresh ||
        !input_source_players_valid(controls, count) ||
@@ -3422,6 +3579,7 @@ int control_start_input_recording(s_input_recording *recording,
 
 int control_stop_input_recording(void)
 {
+    if(input_execution_reject()) return 0;
     if(!input_recording) return 1;
     if(!input_recording_stop(input_recording)) return 0;
     if(!input_recording->staged_valid) input_recording = NULL;
@@ -3433,6 +3591,7 @@ int control_start_input_playback(const s_input_recording *recording,
 {
     s_input_replay cursor = {0};
     const s_input_recording_descriptor *descriptor;
+    if(input_execution_reject()) return 0;
     if(!recording || input_recording || !input_source_idle() ||
        !input_source_players_valid(controls, count) ||
        !input_replay_start(&cursor, recording)) return 0;
@@ -3456,6 +3615,7 @@ int control_stop_input_playback(void)
     s_playercontrols *controls[MAX_PLAYERS];
     s_input_device_state baseline;
     int player, count = 0;
+    if(input_execution_reject()) return 0;
     if(!input_playback_selected) return 1;
     if(input_recording || !input_source_idle()) return 0;
     for(player = 0; player < MAX_PLAYERS; ++player)
@@ -3503,6 +3663,7 @@ int control_set_tick_context(int enabled)
 {
     s_input_device_state baseline;
     int player, code, slot;
+    if(input_execution_reject()) return 0;
     if((enabled != 0 && enabled != 1) || input_source_failed) return 0;
     if(input_playback_selected && enabled && !input_playback_context_current) return 0;
     if(input_tick_enabled == enabled) return 1;
@@ -3558,6 +3719,7 @@ int control_set_tick_context(int enabled)
 
 int control_tick_context_active(void)
 {
+    if(control_input_execution_failed()) return 0;
     return !input_source_failed && input_tick_enabled &&
         (input_playback_selected ? input_playback_context_current :
          (!input_tick_timeline.active_valid ||
@@ -3568,6 +3730,7 @@ e_input_replay_result control_prepare_tick_input(s_playercontrols **playercontro
     int numplayers)
 {
     e_input_replay_result result;
+    if(input_execution_reject()) return INPUT_REPLAY_ERROR;
     if(input_source_failed || input_assigned_active || input_active_devices || input_active_frame)
         return INPUT_REPLAY_ERROR;
     if(input_playback_selected)
@@ -3593,6 +3756,7 @@ e_input_replay_result control_begin_tick_input(s_playercontrols **playercontrols
 {
     s_input_tick_view view;
     e_input_replay_result result;
+    if(input_execution_reject()) return INPUT_REPLAY_ERROR;
     if(input_source_failed || input_assigned_active || input_active_devices || input_active_frame)
         return INPUT_REPLAY_ERROR;
     if(input_playback_selected)
@@ -3651,6 +3815,7 @@ int control_apply_tick_input(s_playercontrols **playercontrols, int numplayers,
 int control_finish_tick_input(e_input_tick_outcome outcome, uint64_t world_time)
 {
     int accepted;
+    if(input_execution_reject()) return 0;
     if(!input_tick_applied || !input_assigned_active) return 0;
     if(input_playback_selected)
         accepted = input_replay_complete(&input_replay, outcome, world_time);
@@ -3680,6 +3845,7 @@ void control_commit_tick_input(void)
 {
     e_input_tick_outcome outcome;
     uint64_t world_time;
+    if(input_execution_reject()) return;
     if(!input_tick_applied) return;
     if(input_recording || input_playback_selected)
     {
@@ -3696,6 +3862,7 @@ void control_commit_tick_input(void)
 
 void control_update(s_playercontrols **playercontrols, int numplayers)
 {
+    if(input_execution == INPUT_EXECUTION_REPEAT) return;
     if(input_playback_selected || input_source_failed) return;
     if(input_collect_live(playercontrols, numplayers) && !input_active_devices)
     {
@@ -3710,6 +3877,7 @@ void control_update(s_playercontrols **playercontrols, int numplayers)
 void control_update_input(s_playercontrols **playercontrols, int numplayers,
                          uint64_t time)
 {
+    if(input_execution == INPUT_EXECUTION_REPEAT) return;
     if(input_playback_selected || input_source_failed) return;
     if(input_tick_enabled || input_active_devices || input_active_frame)
     {
@@ -3726,6 +3894,7 @@ void control_update_input(s_playercontrols **playercontrols, int numplayers,
 
 void control_rumble(int port, int ratio, int msec)
 {
+    if(input_execution == INPUT_EXECUTION_REPEAT) return;
     #if SDL
     if(port < 0 || port >= JOY_LIST_TOTAL) return;
     if (joystick[port] != NULL && joystick_haptic[port] != NULL) {

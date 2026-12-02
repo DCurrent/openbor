@@ -1324,7 +1324,8 @@ static int native_input_checkpoint_boundary(void)
 {
     s_player_input *inputs[MAX_PLAYERS];
     int index;
-    if(native_input_update_depth || pcurrentscript ||
+    if(control_input_execution_mode() != INPUT_EXECUTION_FORWARD ||
+       native_input_update_depth || pcurrentscript ||
        input_session_control.active || input_session_control.blocked ||
        player_input_legacy_draining || !playrecstatus ||
        playrecstatus->status != A_REC_STOP ||
@@ -1442,6 +1443,14 @@ int native_input_checkpoint_capture(s_native_input_checkpoint **checkpoint)
 {
     s_native_input_checkpoint *captured;
     int index;
+    /* Damon V. Caskey - 2026-12-02
+     * Reject checkpoint lifecycle work as a scope violation even when a
+     * caller ignores the result. Match the applied backend's repeat policy. */
+    if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
+    {
+        control_input_execution_fail();
+        return 0;
+    }
     if(!checkpoint || !native_input_checkpoint_boundary()) return 0;
     captured = (calloc)(1, sizeof(*captured));
     if(!captured) return 0;
@@ -1469,6 +1478,11 @@ failed:
 int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint)
 {
     int index;
+    if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
+    {
+        control_input_execution_fail();
+        return 0;
+    }
     if(!checkpoint || !native_input_checkpoint_boundary() ||
        checkpoint->time != _time || checkpoint->level != level ||
        checkpoint->current_set != current_set) return 0;
@@ -52356,6 +52370,83 @@ static void inputrefresh_native(int playrecmode, int retain_native) {
 
 }
 
+/* NATIVE_INPUT_EXECUTION_BEGIN */
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Supplied input must keep the same isolation policy through InputAll and
+ * key scripts, not just the lower device hooks. The backend callback scope
+ * owns that policy and always closes it on return. This adapter performs
+ * input admission only; it neither rewinds nor advances the game world.
+ */
+typedef struct s_native_input_execution_context
+{
+    const s_input_tick_view *view;
+    s_level *level;
+    int current_set;
+    uint64_t world_time;
+} s_native_input_execution_context;
+
+static int native_input_execution_context_valid(
+    const s_native_input_execution_context *context)
+{
+    /* Creator code can change the world while handling input. Do not carry
+     * the rest of this historical admission into another level or clock.
+     * These immediate guards cannot certify equality of a complete world. */
+    return !control_input_execution_failed() &&
+        level == context->level && current_set == context->current_set &&
+        _time == context->world_time && !endgame && !(goto_mainmenu_flag & 1) &&
+        playrecstatus && playrecstatus->status == A_REC_STOP &&
+        !player_input_legacy_draining && !input_session_control.active &&
+        !input_session_control.blocked && player_input_tick_context_valid();
+}
+
+static int native_input_repeat_apply(void *opaque)
+{
+    const s_native_input_execution_context *context = opaque;
+    if(!control_apply_input_tick(playercontrolpointers, MAX_PLAYERS, context->view))
+        return 0;
+    if(!native_input_execution_context_valid(context)) goto failed;
+
+    inputrefresh_native(A_REC_STOP, 1);
+    if(!native_input_execution_context_valid(context)) goto failed;
+    execute_keyscripts();
+    if(!native_input_execution_context_valid(context)) goto failed;
+    return 1;
+
+failed:
+    /* Logical/script changes may already have happened. Report a failed
+     * repetition without replacing or poisoning the live input source. */
+    control_input_execution_fail();
+    return 0;
+}
+
+int native_input_repeat_tick(const s_input_tick_view *view)
+{
+    s_native_input_execution_context context;
+    s_native_player_checkpoint owner;
+    int index;
+    if(control_input_execution_mode() != INPUT_EXECUTION_FORWARD)
+    {
+        control_input_execution_fail();
+        return 0;
+    }
+    if(!view || !input_tick_view_valid(view) || view->world_time != _time ||
+       !native_input_checkpoint_boundary()) return 0;
+    /* Establish coherent player/entity ownership before any historical
+     * callback runs. Reuse the checkpoint's checked pool lookup, without
+     * allocating a checkpoint or repairing an unsynchronized association. */
+    for(index = 0; index < MAX_PLAYERS; ++index)
+        if(!native_input_checkpoint_capture_player(&owner, index)) return 0;
+    context.view = view;
+    context.level = level;
+    context.current_set = current_set;
+    context.world_time = _time;
+    return control_input_run_repeat(playercontrolpointers, MAX_PLAYERS,
+        native_input_repeat_apply, &context);
+}
+/* NATIVE_INPUT_EXECUTION_END */
+
 static void inputrefresh_game(int playrecmode, int retain_native)
 {
     player_input_system_init();
@@ -52548,6 +52639,14 @@ static int player_input_pause_requested(void)
 /* Standalone menu/movie polling has no pending gameplay opportunity. */
 void inputrefresh(int playrecmode)
 {
+    /* Damon V. Caskey - 2026-12-02
+     * Repeated input has its own admission. A nested menu refresh must not
+     * retire the forward source or run InputAll a second time. */
+    if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
+    {
+        control_input_execution_fail();
+        return;
+    }
     /* The controlled replay owns admission even at EOF. A blocking menu or
      * movie must explicitly leave that source before using immediate input;
      * otherwise stale masks could run InputAll again without a recorded tick. */
@@ -53219,6 +53318,14 @@ static void update_internal(int ingame, int usevwait)
  */
 void update(int ingame, int usevwait)
 {
+    /* Damon V. Caskey - 2026-12-02
+     * The mixed update loop also polls, presents and services audio. It is
+     * not the repeated input executor; reject reentry before any phase runs. */
+    if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
+    {
+        control_input_execution_fail();
+        return;
+    }
     ++native_input_update_depth;
     update_internal(ingame, usevwait);
     --native_input_update_depth;
