@@ -1593,6 +1593,18 @@ static HRESULT ScriptVariant_CompareIntegerValues(ScriptVariant *left, ScriptVar
 }
 
 /*
+* Damon V. Caskey
+* 2026-12-02
+*
+* The comparison functions retain their numeric, string, pointer, and empty
+* pair rules. Otherwise, incompatible valid types compare unequal and their
+* ordering follows the stable VARTYPE tags. Never compare raw variant bytes:
+* string payloads contain cache indices, and restoring owned text can assign
+* a different index to the same string. Payload comparisons would therefore
+* make script decisions depend on allocator history and host representation.
+*/
+
+/*
 * Caskey, Damon V.
 * Original author (Utunnels?) and date unknown.
 *
@@ -1648,7 +1660,7 @@ ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = 1;
     
     } else {
-        retvar.lVal = !(memcmp(svar, rightChild, sizeof(ScriptVariant)));
+        retvar.lVal = 0;
     }
 
     return &retvar;
@@ -1710,7 +1722,7 @@ ScriptVariant *ScriptVariant_Ne(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = 0;
 
     } else {
-        retvar.lVal = (memcmp(svar, rightChild, sizeof(ScriptVariant)) != 0);
+        retvar.lVal = 1;
     }
 
     return &retvar;
@@ -1773,7 +1785,7 @@ ScriptVariant *ScriptVariant_Lt(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = 0;
 
     } else {
-        retvar.lVal = (memcmp(svar, rightChild, sizeof(ScriptVariant)) < 0);
+        retvar.lVal = (svar->vt < rightChild->vt);
     }
 
     return &retvar;
@@ -1838,7 +1850,7 @@ ScriptVariant *ScriptVariant_Gt(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = 0;
 
     } else {
-        retvar.lVal = (memcmp(svar, rightChild, sizeof(ScriptVariant)) > 0);
+        retvar.lVal = (svar->vt > rightChild->vt);
     }
 
     return &retvar;
@@ -1901,7 +1913,7 @@ ScriptVariant *ScriptVariant_Ge(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = 0;
 
     } else {
-        retvar.lVal = (memcmp(svar, rightChild, sizeof(ScriptVariant)) >= 0);
+        retvar.lVal = (svar->vt >= rightChild->vt);
     }
 
     return &retvar;
@@ -1964,7 +1976,7 @@ ScriptVariant *ScriptVariant_Le(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = 0;
 
     } else {
-        retvar.lVal = (memcmp(svar, rightChild, sizeof(ScriptVariant)) <= 0);
+        retvar.lVal = (svar->vt <= rightChild->vt);
     }
 
     return &retvar;

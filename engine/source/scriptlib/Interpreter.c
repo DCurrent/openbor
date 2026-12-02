@@ -8,6 +8,7 @@
 
 #include "../openborscript/config.h"
 #include "Interpreter.h"
+#include "InterpreterCheckpoint.h"
 #include "ImportCache.h"
 #include "engine_profile.h"
 #include <string.h>
@@ -48,6 +49,11 @@ void Interpreter_Init(Interpreter *pinterpreter, LPCSTR name, List *pflist)
     Stack_Init(&(pinterpreter->theDataStack));
     Stack_Init(&(pinterpreter->theLabelStack));
     pp_context_init(&(pinterpreter->theContext));
+
+    /* Damon V. Caskey - 2026-12-02
+     * Register the storage owner once. Script aliases and imported calls
+     * share its instruction slots without introducing another owner. */
+    Interpreter_Checkpoint_Register(pinterpreter);
 }
 
 void Interpreter_Clear(Interpreter *pinterpreter)
@@ -56,6 +62,8 @@ void Interpreter_Clear(Interpreter *pinterpreter)
     Instruction *pinstruction = NULL;
     ScriptVariant *pvariant = NULL;
 
+    /* Retire saved references before any compiled storage is released. */
+    Interpreter_Checkpoint_Unregister(pinterpreter);
     pp_context_destroy(&(pinterpreter->theContext));
 
     StackedSymbolTable_Clear(&(pinterpreter->theSymbolTable));
@@ -107,6 +115,8 @@ void Interpreter_Clear(Interpreter *pinterpreter)
 HRESULT Interpreter_ParseText(Interpreter *pinterpreter, LPSTR scriptText,
                               ULONG startingLineNumber, LPCSTR path)
 {
+    /* Parsing can change code even when a later error rejects the input. */
+    Interpreter_Checkpoint_InvalidateCode(pinterpreter);
 
     //Parse the script
     Parser_ParseText(&(pinterpreter->theParser), &(pinterpreter->theContext),
@@ -357,6 +367,7 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter) {
         return E_FAIL;
     }
 
+    Interpreter_Checkpoint_EnterExecution();
     previousCall = pinterpreter->pCurrentCall;
     pCurrentCall = (Instruction **)pinterpreter->pCurrentInstruction;
 
@@ -492,6 +503,7 @@ endcall:
     */
     pinterpreter->bCallCompleted = !pinterpreter->bReset;
 
+    Interpreter_Checkpoint_LeaveExecution();
     return hr;
 }
 
@@ -515,6 +527,11 @@ HRESULT Interpreter_EvaluateImmediate(Interpreter *pinterpreter)
     Instruction *pInstruction = NULL;
     int size, index;
     ep_script_scope script_scope = {0, 0, 0};
+
+    /* Damon V. Caskey - 2026-12-02
+     * The global execution scope covers imports executing through this caller
+     * and native callbacks that change bReset before returning to the VM. */
+    Interpreter_Checkpoint_EnterExecution();
 
     /*
     * Damon V. Caskey
@@ -588,6 +605,7 @@ HRESULT Interpreter_EvaluateImmediate(Interpreter *pinterpreter)
     {
         engine_profile_script_end(script_scope);
     }
+    Interpreter_Checkpoint_LeaveExecution();
     return hr;
 }
 
@@ -605,6 +623,8 @@ HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
 {
     HRESULT hr = S_OK;
     ep_script_scope script_scope = {0, 0, 0};
+
+    Interpreter_Checkpoint_EnterExecution();
 
     /*
     * Damon V. Caskey
@@ -627,6 +647,7 @@ HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
     {
         engine_profile_script_end(script_scope);
     }
+    Interpreter_Checkpoint_LeaveExecution();
     return hr;
 }
 
@@ -688,6 +709,9 @@ HRESULT Interpreter_CompileInstructions(Interpreter *pinterpreter)
     ScriptVariant *pRetVal = NULL;
     ImportNode *pImport = NULL;
     HRESULT hr = S_OK;
+
+    /* Code compatibility is retired before imports or lowering can fail. */
+    Interpreter_Checkpoint_InvalidateCode(pinterpreter);
 
     // Import any scripts named in #import directives (parsed by the preprocessor)
     size = pinterpreter->theContext.imports.size;
@@ -1433,6 +1457,7 @@ HRESULT Interpreter_CompileInstructions(Interpreter *pinterpreter)
         }
     }
 
+    Interpreter_Checkpoint_MarkCompiled(pinterpreter, SUCCEEDED(hr));
     return hr;
 }
 
@@ -1760,7 +1785,12 @@ static INTERPRETER_FORCE_INLINE HRESULT Interpreter_ExecuteInstruction(Interpret
 */
 HRESULT Interpreter_EvalInstruction(Interpreter *pinterpreter)
 {
-    return Interpreter_ExecuteInstruction(pinterpreter);
+    HRESULT hr;
+
+    Interpreter_Checkpoint_EnterExecution();
+    hr = Interpreter_ExecuteInstruction(pinterpreter);
+    Interpreter_Checkpoint_LeaveExecution();
+    return hr;
 }
 
 /******************************************************************************

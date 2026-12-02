@@ -136,16 +136,24 @@ those containers and the existing RNG checkpoint, then executes the same
 compiled script again to compare the resulting sequence. The separate retained
 VM-value case demonstrates the state that this component does not restore.
 
-Future script restoration must cover each unique interpreter's mutable slots,
-shared imports, and owned heap objects together with the variable containers.
-Entity and level state, object creation/destruction, and repeated external
-effects need corresponding world ownership rules.
+[Compiled interpreter checkpoints](script-interpreter-checkpoints.md) cover
+the supported retained values of each unique live interpreter owner, including
+shared imports. They restore existing instruction slots in place while these
+container checkpoints restore the separate `Varlist` storage. The retained
+VM-value regression remains a deliberate demonstration of what a container
+checkpoint alone does not restore.
+
+Owned heap objects and object references still need corresponding ownership
+rules. Entity and level state, object creation/destruction, and repeated
+external effects remain separate world-restoration responsibilities.
 
 ## Recording and other checkpoint components
 
-[Input checkpoints and scoped input execution](player-input.md) and
-[RNG checkpoints](random-nodes.md) remain separate owners. Calling several
-component restores in succession does not provide an atomic world restore: a
+[Input checkpoints and scoped input execution](player-input.md),
+[RNG checkpoints](random-nodes.md), and
+[compiled interpreter checkpoints](script-interpreter-checkpoints.md) remain
+separate owners. Calling several component restores in succession does not
+provide an atomic world restore: a
 later component can reject after an earlier one succeeds. Their caller needs
 coordinated preparation, validation, and commit before exposing general
 rollback.

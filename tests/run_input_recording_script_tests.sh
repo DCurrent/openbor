@@ -86,6 +86,7 @@ for path, enums in families.items():
 PY
 
 test_script_sources=(engine/source/scriptlib/Interpreter.c
+    engine/source/scriptlib/InterpreterCheckpoint.c
     engine/source/scriptlib/Instruction.c engine/source/scriptlib/Parser.c
     engine/source/scriptlib/ParserSet.c engine/source/scriptlib/Lexer.c
     engine/source/scriptlib/List.c engine/source/scriptlib/Stack.c

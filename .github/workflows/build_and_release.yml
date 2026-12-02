@@ -69,6 +69,10 @@ jobs:
       if: runner.os == 'Linux'
       shell: bash
       run: bash tests/run_varlist_checkpoint_tests.sh
+    - name: Native compiled interpreter checkpoint regression tests
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash tests/run_interpreter_checkpoint_tests.sh
     - name: Native random node regression tests
       if: runner.os == 'Linux'
       shell: bash

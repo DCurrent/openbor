@@ -100,6 +100,7 @@ run_test "$test_build_dir/test_native_call_descriptor"
 # PP_TEST=0 retains test-safe logging declarations while selecting the normal
 # packed-file preprocessor path supplied by the fixture's in-memory file API.
 test_script_sources=(engine/source/scriptlib/Interpreter.c
+    engine/source/scriptlib/InterpreterCheckpoint.c
     engine/source/scriptlib/Instruction.c engine/source/scriptlib/Parser.c
     engine/source/scriptlib/ParserSet.c engine/source/scriptlib/Lexer.c
     engine/source/scriptlib/List.c engine/source/scriptlib/Stack.c

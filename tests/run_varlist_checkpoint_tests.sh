@@ -103,7 +103,8 @@ PY
 test_sources=(tests/test_varlist_checkpoint.c
     engine/source/openborscript/random.c
     engine/source/randlib/rand32.c engine/source/gamelib/engine_profile.c
-    engine/source/scriptlib/Interpreter.c engine/source/scriptlib/Instruction.c
+    engine/source/scriptlib/Interpreter.c engine/source/scriptlib/InterpreterCheckpoint.c
+    engine/source/scriptlib/Instruction.c
     engine/source/scriptlib/Parser.c engine/source/scriptlib/ParserSet.c
     engine/source/scriptlib/Lexer.c engine/source/scriptlib/List.c
     engine/source/scriptlib/Stack.c engine/source/scriptlib/StackedSymbolTable.c
