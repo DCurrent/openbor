@@ -1,0 +1,74 @@
+/*
+ * OpenBOR - http://www.chronocrash.com
+ * All rights reserved. See LICENSE in OpenBOR root for license details.
+ *
+ * Damon V. Caskey
+ * 2026-12-02
+ * Coordinate the existing input, script-value and RNG checkpoint owners at
+ * one idle engine boundary. Entity/world restoration is a separate owner.
+ */
+#ifndef SIMULATION_CHECKPOINT_H
+#define SIMULATION_CHECKPOINT_H
+
+#include <stddef.h>
+#include "openborscript/config.h"
+
+typedef struct s_simulation_checkpoint s_simulation_checkpoint;
+
+/* Check the named result explicitly; OK is zero. Component rejection covers
+ * incompatible state, unsupported values and allocation within that owner.
+ * ALLOCATION_FAILED identifies coordinator storage allocation specifically. */
+typedef enum e_simulation_checkpoint_result
+{
+    SIMULATION_CHECKPOINT_OK = 0,
+    SIMULATION_CHECKPOINT_INVALID_ARGUMENT,
+    SIMULATION_CHECKPOINT_ALLOCATION_FAILED,
+    SIMULATION_CHECKPOINT_INPUT_REJECTED,
+    SIMULATION_CHECKPOINT_VARIABLES_REJECTED,
+    SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED,
+    SIMULATION_CHECKPOINT_RNG_REJECTED
+} e_simulation_checkpoint_result;
+
+/*
+ * Initialize *owner to NULL. Capture replaces it only after every component
+ * has been captured successfully. Free accepts NULL and clears *owner, even
+ * after the original engine objects have been destroyed.
+ *
+ * variables is an explicit, ordered manifest of distinct initialized live
+ * Varlists. The array itself is borrowed only during the call; its pointer
+ * entries are copied. A zero count permits a NULL array. Restore requires the
+ * same manifest in the same order and rechecks each Varlist lifetime. The
+ * caller must supply valid live objects, retain their outer owners, and hold
+ * no borrowed pointers into their replaceable storage. Entity/array reuse is
+ * outside this contract: a Varlist lifetime alone does not prove that the
+ * entity or resource owning it has the same incarnation.
+ *
+ * Every live compiled interpreter and every RNG node are captured, while only
+ * the explicitly enrolled variable containers are included. Non-NULL script
+ * pointers remain unsupported in both stored and current values, including
+ * retained interpreter temporaries. Script compilation, owner creation or
+ * destruction, RNG membership changes and cache teardown can invalidate a
+ * checkpoint. Ordinary values and draws may change within those lifetimes.
+ *
+ * Call on the engine thread outside update(), script execution, callbacks and
+ * borrowed string views. Existing native-input eligibility applies, including
+ * controlled-live input and no active recording/playback session. Restore
+ * requires the matching world/clock to have been prepared by its owner; this
+ * checkpoint does not rewind entity state, levels, clocks or external effects.
+ *
+ * Restore stages every fallible allocation and validates every component
+ * before publishing any live value. Rejection leaves all participating logical
+ * state unchanged. Preparation may grow string-cache capacity without changing
+ * existing strings. Commit allocates nothing and invokes no scripts or host
+ * callbacks. Forward input collection and timeline ownership are untouched.
+ * These are C-only operations, not script functions or a full-world replay API.
+ */
+e_simulation_checkpoint_result simulation_checkpoint_capture(
+    s_simulation_checkpoint **owner, Varlist *const *variables, size_t variable_count);
+e_simulation_checkpoint_result simulation_checkpoint_restore(
+    const s_simulation_checkpoint *checkpoint, Varlist *const *variables,
+    size_t variable_count);
+void simulation_checkpoint_free(s_simulation_checkpoint **owner);
+const char *simulation_checkpoint_result_name(e_simulation_checkpoint_result result);
+
+#endif

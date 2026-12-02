@@ -3217,6 +3217,21 @@ struct s_input_applied_checkpoint
     int default_settings[JOY_MAX_INPUTS];
 };
 
+/* Damon V. Caskey - 2026-12-02
+ * Checkpoint values remain immutable and borrowed for this short transaction.
+ * Only growth queues are owned by the plan. Save the working allocation shape
+ * so final validation cannot publish through storage replaced after prepare.
+ */
+struct s_input_applied_checkpoint_restore
+{
+    const s_input_applied_checkpoint *checkpoint;
+    s_playercontrols *controls[MAX_PLAYERS];
+    s_player_input *grown[MAX_PLAYERS];
+    s_player_input_event *working_events[MAX_PLAYERS];
+    size_t working_capacity[MAX_PLAYERS];
+    int player_count;
+};
+
 static int input_checkpoint_boundary(s_playercontrols **controls, int count)
 {
     int player, previous;
@@ -3331,12 +3346,10 @@ int control_input_checkpoint_capture(s_input_applied_checkpoint **checkpoint,
     return 1;
 }
 
-int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoint,
+static int input_checkpoint_restore_matches(const s_input_applied_checkpoint *checkpoint,
     s_playercontrols **controls, int count)
 {
-    s_player_input *grown[MAX_PLAYERS] = {0};
     int player, saved;
-    if(input_execution_reject()) return 0;
     if(!checkpoint || !input_checkpoint_boundary(controls, count) ||
        checkpoint->player_count != count ||
        checkpoint->lifecycle != input_checkpoint_lifecycle ||
@@ -3353,31 +3366,83 @@ int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoin
                input_players[player]->events == checkpoint->players[saved].events)
                 return 0;
     }
+    return 1;
+}
+
+static void input_checkpoint_discard_storage(s_input_applied_checkpoint_restore *plan)
+{
+    int player;
+    for(player = 0; player < MAX_PLAYERS; ++player)
+        if(plan->grown[player])
+        {
+            player_input_free(plan->grown[player]);
+            (free)(plan->grown[player]);
+            plan->grown[player] = NULL;
+        }
+}
+
+static int input_checkpoint_prepare_storage(s_input_applied_checkpoint_restore *plan,
+    const s_input_applied_checkpoint *checkpoint, s_playercontrols **controls, int count)
+{
+    int player;
+    plan->checkpoint = checkpoint;
+    plan->player_count = count;
+    for(player = 0; player < count; ++player)
+    {
+        plan->controls[player] = controls[player];
+        plan->working_events[player] = input_players[player]->events;
+        plan->working_capacity[player] = input_players[player]->event_capacity;
+    }
     /* Most completed ticks have no queued routes and need no allocation.
      * Prepare every required growth separately before changing any player,
      * so failure for a later player cannot leave an earlier one rewound. */
     for(player = 0; player < count; ++player)
         if(input_players[player]->event_capacity < checkpoint->players[player].event_count)
         {
-            grown[player] = (calloc)(1, sizeof(*grown[player]));
-            if(!grown[player]) goto failed;
-            player_input_init(grown[player], player);
-            if(!player_input_copy(grown[player], &checkpoint->players[player])) goto failed;
+            plan->grown[player] = (calloc)(1, sizeof(*plan->grown[player]));
+            if(!plan->grown[player]) goto failed;
+            player_input_init(plan->grown[player], player);
+            if(!player_input_copy(plan->grown[player], &checkpoint->players[player])) goto failed;
         }
+    return 1;
+failed:
+    input_checkpoint_discard_storage(plan);
+    return 0;
+}
+
+int control_input_checkpoint_validate(const s_input_applied_checkpoint_restore *plan)
+{
+    s_playercontrols *controls[MAX_PLAYERS];
+    int player;
+    if(input_execution_reject()) return 0;
+    if(!plan) return 0;
+    memcpy(controls, plan->controls, sizeof(controls));
+    if(!input_checkpoint_restore_matches(plan->checkpoint, controls, plan->player_count)) return 0;
+    for(player = 0; player < plan->player_count; ++player)
+        if(input_players[player]->events != plan->working_events[player] ||
+           input_players[player]->event_capacity != plan->working_capacity[player])
+            return 0;
+    return 1;
+}
+
+static void input_checkpoint_commit_storage(s_input_applied_checkpoint_restore *plan)
+{
+    const s_input_applied_checkpoint *checkpoint = plan->checkpoint;
+    int player;
 
     /* All fallible work is complete. Publish into the existing registered
      * player addresses without callbacks, allocation, or registration changes.
      * Capture canonicalized each saved queue into one chronological span. */
-    for(player = 0; player < count; ++player)
+    for(player = 0; player < plan->player_count; ++player)
     {
         s_player_input *input = input_players[player];
         s_player_input_event *events = input->events;
         size_t capacity = input->event_capacity;
-        if(grown[player])
+        if(plan->grown[player])
         {
-            *input = *grown[player];
-            (free)(grown[player]);
-            grown[player] = NULL;
+            *input = *plan->grown[player];
+            (free)(plan->grown[player]);
+            plan->grown[player] = NULL;
             (free)(events);
         }
         else
@@ -3389,7 +3454,7 @@ int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoin
                 memcpy(events, checkpoint->players[player].events,
                     input->event_count * sizeof(*events));
         }
-        *controls[player] = checkpoint->controls[player];
+        *plan->controls[player] = checkpoint->controls[player];
     }
     input_safe_devices = checkpoint->safe_devices;
     input_last_devices = checkpoint->last_devices;
@@ -3406,15 +3471,60 @@ int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoin
     memcpy(input_safe_shortcuts, checkpoint->safe_shortcuts, sizeof(input_safe_shortcuts));
     memcpy(default_control.settings, checkpoint->default_settings, sizeof(default_control.settings));
     input_context_fresh = 0;
+}
+
+void control_input_checkpoint_discard(s_input_applied_checkpoint_restore **owner)
+{
+    s_input_applied_checkpoint_restore *plan;
+    if(!owner || !(plan = *owner)) return;
+    input_checkpoint_discard_storage(plan);
+    (free)(plan);
+    *owner = NULL;
+}
+
+int control_input_checkpoint_prepare(const s_input_applied_checkpoint *checkpoint,
+    s_playercontrols **controls, int count, s_input_applied_checkpoint_restore **owner)
+{
+    s_input_applied_checkpoint_restore *plan;
+    if(input_execution_reject()) return 0;
+    if(!owner || !input_checkpoint_restore_matches(checkpoint, controls, count)) return 0;
+    plan = (calloc)(1, sizeof(*plan));
+    if(!plan) return 0;
+    if(!input_checkpoint_prepare_storage(plan, checkpoint, controls, count))
+    {
+        control_input_checkpoint_discard(&plan);
+        return 0;
+    }
+    control_input_checkpoint_discard(owner);
+    *owner = plan;
     return 1;
-failed:
-    for(player = 0; player < count; ++player)
-        if(grown[player])
-        {
-            player_input_free(grown[player]);
-            (free)(grown[player]);
-        }
-    return 0;
+}
+
+void control_input_checkpoint_commit(s_input_applied_checkpoint_restore **owner)
+{
+    if(!owner || !*owner) return;
+    input_checkpoint_commit_storage(*owner);
+    control_input_checkpoint_discard(owner);
+}
+
+int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoint,
+    s_playercontrols **controls, int count)
+{
+    s_input_applied_checkpoint_restore plan = {0};
+    if(input_execution_reject()) return 0;
+    if(!input_checkpoint_restore_matches(checkpoint, controls, count) ||
+       !input_checkpoint_prepare_storage(&plan, checkpoint, controls, count)) return 0;
+    if(!control_input_checkpoint_validate(&plan))
+    {
+        input_checkpoint_discard_storage(&plan);
+        return 0;
+    }
+    /* Stack storage preserves the existing allocation-free restore when the
+     * working queues fit. Coordinator plans use these same preparation,
+     * validation and publication functions with an independently owned plan. */
+    input_checkpoint_commit_storage(&plan);
+    input_checkpoint_discard_storage(&plan);
+    return 1;
 }
 
 /* Logical modes may have changed while replay deliberately skipped SDL.

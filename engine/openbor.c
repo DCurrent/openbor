@@ -1315,6 +1315,17 @@ struct s_native_input_checkpoint
     key_mask_t bothkeys, bothnewkeys;
 };
 
+/* Damon V. Caskey - 2026-12-02
+ * Fixed native values remain borrowed from the immutable checkpoint. Only
+ * backend queue reservations and the short-lived plan metadata need storage.
+ */
+struct s_native_input_checkpoint_restore
+{
+    const s_native_input_checkpoint *checkpoint;
+    s_input_applied_checkpoint_restore *applied;
+    s_playercontrols *controls[MAX_PLAYERS];
+};
+
 /* Backend idleness alone does not exclude the gaps between simulation ticks
  * or presentation callbacks inside update(). The public update wrapper keeps
  * this depth balanced for nested calls and every internal early return. */
@@ -1475,7 +1486,7 @@ failed:
     return 0;
 }
 
-int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint)
+static int native_input_checkpoint_restore_matches(const s_native_input_checkpoint *checkpoint)
 {
     int index;
     if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
@@ -1489,18 +1500,83 @@ int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint)
     for(index = 0; index < MAX_PLAYERS; ++index)
         if(!native_input_checkpoint_world_matches(&checkpoint->players[index], index))
             return 0;
-    if(!control_input_checkpoint_restore(checkpoint->applied,
-        playercontrolpointers, MAX_PLAYERS)) return 0;
+    return 1;
+}
 
-    /* The backend prepares all allocations before committing. Once it has
-     * succeeded, only infallible fixed-size copies remain: no callback can
-     * observe partially restored players, and no later failure can split the
-     * engine and backend layers. World state and forward input stay owned by
-     * their callers, including stalltime and the physical device queues. */
+static void native_input_checkpoint_publish(const s_native_input_checkpoint *checkpoint)
+{
+    int index;
+    /* Final validation has succeeded and backend storage is already prepared.
+     * These fixed copies cannot allocate, call scripts, or reject after some
+     * other coordinated component has committed. World and forward input
+     * remain owned by their callers, including stalltime and device queues. */
     for(index = 0; index < MAX_PLAYERS; ++index)
         native_input_checkpoint_restore_player(&checkpoint->players[index], index);
     bothkeys = checkpoint->bothkeys;
     bothnewkeys = checkpoint->bothnewkeys;
+}
+
+void native_input_checkpoint_discard(s_native_input_checkpoint_restore **owner)
+{
+    s_native_input_checkpoint_restore *plan;
+    if(!owner || !(plan = *owner)) return;
+    control_input_checkpoint_discard(&plan->applied);
+    (free)(plan);
+    *owner = NULL;
+}
+
+int native_input_checkpoint_prepare(const s_native_input_checkpoint *checkpoint,
+    s_native_input_checkpoint_restore **owner)
+{
+    s_native_input_checkpoint_restore *plan;
+    int index;
+    /* Preserve the existing repeat-scope violation even for an invalid owner
+     * argument; ignoring a rejected operation cannot make repetition valid. */
+    if(!native_input_checkpoint_restore_matches(checkpoint) || !owner) return 0;
+    plan = (calloc)(1, sizeof(*plan));
+    if(!plan) return 0;
+    plan->checkpoint = checkpoint;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+        plan->controls[index] = playercontrolpointers[index];
+    if(!control_input_checkpoint_prepare(checkpoint->applied,
+        playercontrolpointers, MAX_PLAYERS, &plan->applied))
+    {
+        native_input_checkpoint_discard(&plan);
+        return 0;
+    }
+    native_input_checkpoint_discard(owner);
+    *owner = plan;
+    return 1;
+}
+
+int native_input_checkpoint_validate(const s_native_input_checkpoint_restore *plan)
+{
+    int index;
+    if(!native_input_checkpoint_restore_matches(plan ? plan->checkpoint : NULL)) return 0;
+    for(index = 0; index < MAX_PLAYERS; ++index)
+        if(plan->controls[index] != playercontrolpointers[index]) return 0;
+    return control_input_checkpoint_validate(plan->applied);
+}
+
+void native_input_checkpoint_commit(s_native_input_checkpoint_restore **owner)
+{
+    s_native_input_checkpoint_restore *plan;
+    if(!owner || !(plan = *owner)) return;
+    control_input_checkpoint_commit(&plan->applied);
+    native_input_checkpoint_publish(plan->checkpoint);
+    native_input_checkpoint_discard(owner);
+}
+
+int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint)
+{
+    if(!native_input_checkpoint_restore_matches(checkpoint)) return 0;
+    /* The immediate wrapper uses the same backend prepare/validate/commit
+     * implementation with its stack-backed plan. Keep the established zero-
+     * allocation path when working queues fit; no callback or world mutation
+     * can intervene before the native fixed-size publication. */
+    if(!control_input_checkpoint_restore(checkpoint->applied,
+        playercontrolpointers, MAX_PLAYERS)) return 0;
+    native_input_checkpoint_publish(checkpoint);
     return 1;
 }
 /* NATIVE_INPUT_CHECKPOINT_END */

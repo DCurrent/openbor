@@ -419,6 +419,72 @@ static void capture_allocation_contract(void)
     }
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Coordination needs preparation to remain unpublished across other work,
+ * then a final allocation-free check and commit. Delayed plans also outlive
+ * their public snapshot, and must discard safely after owner/cache teardown. */
+static void prepared_restore_contract(void)
+{
+    Varlist list;
+    s_varlist_checkpoint *checkpoint = NULL;
+    s_varlist_checkpoint_restore *plan = NULL, *prior;
+    s_varlist_image original, changed;
+    ScriptVariant saved, survivors[128] = {0};
+    size_t allocations;
+    int index;
+
+    CHECK(!Varlist_Checkpoint_Validate(NULL));
+    CHECK(!Varlist_Checkpoint_Prepare(NULL, NULL, &plan));
+    Varlist_Checkpoint_Discard(NULL); Varlist_Checkpoint_Commit(NULL);
+    Varlist_Checkpoint_Discard(&plan); Varlist_Checkpoint_Commit(&plan);
+    initialize_complex(&list); take_image(&original, &list);
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, &list));
+    mutate_complex(&list); take_image(&changed, &list);
+    CHECK(!Varlist_Checkpoint_Prepare(checkpoint, &list, NULL));
+    CHECK(Varlist_Checkpoint_Prepare(checkpoint, &list, &plan));
+    compare_image(&changed, &list, 1);
+    prior = plan; allocations = tracked_count;
+    allocation_begin(1);
+    CHECK(!Varlist_Checkpoint_Prepare(checkpoint, &list, &plan));
+    CHECK(allocation_end() == 1 && plan == prior && tracked_count == allocations);
+    compare_image(&changed, &list, 1);
+
+    saved = list.vars[1]; list.vars[1].vt = VT_PTR; list.vars[1].ptrVal = &list;
+    allocation_begin(1);
+    CHECK(!Varlist_Checkpoint_Validate(plan));
+    CHECK(allocation_end() == 0 && list.vars[1].ptrVal == &list);
+    list.vars[1] = saved;
+    Varlist_Checkpoint_Free(&checkpoint);
+    allocation_begin(1);
+    CHECK(Varlist_Checkpoint_Validate(plan));
+    Varlist_Checkpoint_Commit(&plan);
+    CHECK(allocation_end() == 0 && !plan && !checkpoint);
+    compare_image(&original, &list, 0);
+    release_image(&original); release_image(&changed);
+
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, &list));
+    CHECK(Varlist_Checkpoint_Prepare(checkpoint, &list, &plan));
+    Varlist_Clear(&list);
+    CHECK(!Varlist_Checkpoint_Validate(plan));
+    Varlist_Init(&list, 0);
+    CHECK(!Varlist_Checkpoint_Validate(plan));
+    Varlist_Checkpoint_Free(&checkpoint); StrCache_Clear();
+    /* Occupy recycled cache indices before discarding the retired plan. */
+    for(index = 0; index < 128; ++index)
+        CHECK(ScriptVariant_TrySetString(survivors + index, "new lifetime", 12));
+    allocation_begin(1);
+    CHECK(!Varlist_Checkpoint_Validate(plan));
+    Varlist_Checkpoint_Discard(&plan);
+    CHECK(allocation_end() == 0 && !plan);
+    for(index = 0; index < 128; ++index)
+    {
+        CHECK(strcache[survivors[index].strVal].ref == 1);
+        CHECK(strcmp(StrCache_Get(survivors[index].strVal), "new lifetime") == 0);
+        ScriptVariant_Clear(survivors + index);
+    }
+    Varlist_Clear(&list); StrCache_Clear();
+}
+
 static void restore_allocation_contract(void)
 {
     unsigned fail_at, total = 0;
@@ -1005,6 +1071,7 @@ int main(void)
     size_t baseline = tracked_count;
     prepare_collision_names();
     basic_ownership_contract();
+    prepared_restore_contract();
     capture_allocation_contract();
     restore_allocation_contract();
     lifecycle_and_rejection_contract();

@@ -153,10 +153,12 @@ external effects remain separate world-restoration responsibilities.
 [RNG checkpoints](random-nodes.md), and
 [compiled interpreter checkpoints](script-interpreter-checkpoints.md) remain
 separate owners. Calling several component restores in succession does not
-provide an atomic world restore: a
-later component can reject after an earlier one succeeds. Their caller needs
-coordinated preparation, validation, and commit before exposing general
-rollback.
+provide an atomic world restore: a later component can reject after an earlier
+one succeeds. The [simulation checkpoint coordinator](simulation-checkpoints.md)
+now prepares and validates an explicit manifest of these containers together
+with input, every compiled interpreter and RNG, then commits all participating
+components without further failure points. Matching world state and stable
+outer owner lifetimes remain the caller's responsibility.
 
 Controlled `OBORTICK` recordings still contain input rather than world or
 script snapshots. This change adds no recording format, module-facing

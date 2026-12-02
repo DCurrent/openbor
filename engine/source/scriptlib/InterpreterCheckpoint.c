@@ -65,11 +65,18 @@ typedef struct s_interpreter_checkpoint_state
 
 struct s_interpreter_checkpoint
 {
+    size_t references;
     uint64_t epoch;
     uint64_t string_lifetime;
     size_t owner_count;
     size_t value_count;
     s_interpreter_checkpoint_state *owners;
+};
+
+struct s_interpreter_checkpoint_restore
+{
+    s_interpreter_checkpoint *checkpoint;
+    ScriptVariant *values;
 };
 
 /*
@@ -331,6 +338,11 @@ void Interpreter_Checkpoint_Free(s_interpreter_checkpoint **owner)
     {
         return;
     }
+    *owner = NULL;
+    if(--checkpoint->references)
+    {
+        return;
+    }
     if(checkpoint->owners)
     {
         for(owner_index = 0; owner_index < checkpoint->owner_count; ++owner_index)
@@ -349,7 +361,6 @@ void Interpreter_Checkpoint_Free(s_interpreter_checkpoint **owner)
     }
     free(checkpoint->owners);
     free(checkpoint);
-    *owner = NULL;
 }
 
 bool Interpreter_Checkpoint_Capture(s_interpreter_checkpoint **owner)
@@ -378,6 +389,7 @@ bool Interpreter_Checkpoint_Capture(s_interpreter_checkpoint **owner)
     {
         return false;
     }
+    captured->references = 1;
     captured->epoch = interpreter_checkpoint_epoch;
     captured->string_lifetime = string_lifetime;
     captured->owner_count = count;
@@ -532,22 +544,64 @@ static bool interpreter_checkpoint_validate(const s_interpreter_checkpoint *chec
     return owner_index == checkpoint->owner_count;
 }
 
-bool Interpreter_Checkpoint_Restore(const s_interpreter_checkpoint *checkpoint)
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Preparation owns cache references while other components are still allowed
+ * to fail. The saved layout stays alive through a small ownership count, so
+ * releasing or replacing the public checkpoint cannot invalidate its plan.
+ * Cache teardown has already destroyed its old entries: discarding that plan
+ * must not collect the same integer handles from a later cache lifetime.
+ */
+void Interpreter_Checkpoint_Discard(s_interpreter_checkpoint_restore **owner)
 {
-    ScriptVariant *staged = NULL;
+    s_interpreter_checkpoint_restore *plan;
+    size_t value_index;
+
+    if(!owner || !(plan = *owner))
+    {
+        return;
+    }
+    *owner = NULL;
+    if(plan->values && plan->checkpoint->string_lifetime == StrCache_GetLifetime())
+    {
+        for(value_index = 0; value_index < plan->checkpoint->value_count; ++value_index)
+        {
+            ScriptVariant_Clear(plan->values + value_index);
+        }
+    }
+    free(plan->values);
+    Interpreter_Checkpoint_Free(&plan->checkpoint);
+    free(plan);
+}
+
+bool Interpreter_Checkpoint_Prepare(const s_interpreter_checkpoint *checkpoint,
+    s_interpreter_checkpoint_restore **owner)
+{
+    s_interpreter_checkpoint_restore *plan;
     size_t owner_index, value_index = 0;
     int index;
 
-    if(!interpreter_checkpoint_validate(checkpoint))
+    if(!owner || !interpreter_checkpoint_validate(checkpoint) ||
+       checkpoint->references == SIZE_MAX)
     {
         return false;
     }
+    plan = (calloc)(1, sizeof(*plan));
+    if(!plan)
+    {
+        return false;
+    }
+    /* Only this ownership field is mutable; capture created the opaque object
+     * in writable storage. Restore never changes its saved state or layout. */
+    plan->checkpoint = (s_interpreter_checkpoint *)checkpoint;
+    ++plan->checkpoint->references;
     if(checkpoint->value_count)
     {
-        staged = (calloc)(checkpoint->value_count, sizeof(*staged));
-        if(!staged)
+        plan->values = (calloc)(checkpoint->value_count, sizeof(*plan->values));
+        if(!plan->values)
         {
-            return false;
+            goto failed;
         }
     }
     for(owner_index = 0; owner_index < checkpoint->owner_count; ++owner_index)
@@ -558,7 +612,7 @@ bool Interpreter_Checkpoint_Restore(const s_interpreter_checkpoint *checkpoint)
             const s_interpreter_checkpoint_instruction *entry = state->entries + index;
             if(entry->structure.theVal)
             {
-                ScriptVariant *destination = staged + value_index++;
+                ScriptVariant *destination = plan->values + value_index++;
                 if(entry->value.value.vt == VT_STR)
                 {
                     if(!ScriptVariant_TrySetString(destination, entry->value.text, entry->value.length))
@@ -574,11 +628,37 @@ bool Interpreter_Checkpoint_Restore(const s_interpreter_checkpoint *checkpoint)
         }
     }
 
-    /* Every owner has passed validation and every string has been built.
-     * Publication below performs no allocation, script callback, or fallible
-     * work. Transfer references into the EXISTING compiled slots, not their
-     * addresses, so aliases, parameter tables, and descriptors stay valid. */
-    value_index = 0;
+    Interpreter_Checkpoint_Discard(owner);
+    *owner = plan;
+    return true;
+
+failed:
+    Interpreter_Checkpoint_Discard(&plan);
+    return false;
+}
+
+bool Interpreter_Checkpoint_Validate(const s_interpreter_checkpoint_restore *plan)
+{
+    return plan && interpreter_checkpoint_validate(plan->checkpoint);
+}
+
+void Interpreter_Checkpoint_Commit(s_interpreter_checkpoint_restore **owner)
+{
+    s_interpreter_checkpoint_restore *plan;
+    const s_interpreter_checkpoint *checkpoint;
+    size_t owner_index, value_index = 0;
+    int index;
+
+    if(!owner || !(plan = *owner))
+    {
+        return;
+    }
+    checkpoint = plan->checkpoint;
+
+    /* The coordinator has validated every prepared component and kept the
+     * engine idle since that final check. Do not add another fallible gate
+     * after some other component may already have committed. Transfer owned
+     * references into EXISTING slots, preserving all compiled borrow targets. */
     for(owner_index = 0; owner_index < checkpoint->owner_count; ++owner_index)
     {
         const s_interpreter_checkpoint_state *state = checkpoint->owners + owner_index;
@@ -590,8 +670,8 @@ bool Interpreter_Checkpoint_Restore(const s_interpreter_checkpoint *checkpoint)
             {
                 ScriptVariant *destination = entry->structure.theVal;
                 ScriptVariant_Clear(destination);
-                memcpy(destination, staged + value_index, sizeof(*destination));
-                staged[value_index++].vt = VT_EMPTY;
+                memcpy(destination, plan->values + value_index, sizeof(*destination));
+                plan->values[value_index++].vt = VT_EMPTY;
             }
             if(entry->structure.theRefList)
             {
@@ -606,14 +686,22 @@ bool Interpreter_Checkpoint_Restore(const s_interpreter_checkpoint *checkpoint)
         interpreter->bMainCompleted = state->main_completed;
         interpreter->bReset = state->reset;
     }
-    free(staged);
-    return true;
+    Interpreter_Checkpoint_Discard(owner);
+}
 
-failed:
-    for(value_index = 0; value_index < checkpoint->value_count; ++value_index)
+bool Interpreter_Checkpoint_Restore(const s_interpreter_checkpoint *checkpoint)
+{
+    s_interpreter_checkpoint_restore *plan = NULL;
+
+    if(!Interpreter_Checkpoint_Prepare(checkpoint, &plan))
     {
-        ScriptVariant_Clear(staged + value_index);
+        return false;
     }
-    free(staged);
-    return false;
+    if(!Interpreter_Checkpoint_Validate(plan))
+    {
+        Interpreter_Checkpoint_Discard(&plan);
+        return false;
+    }
+    Interpreter_Checkpoint_Commit(&plan);
+    return true;
 }

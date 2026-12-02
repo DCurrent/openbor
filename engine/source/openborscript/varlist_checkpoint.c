@@ -41,6 +41,14 @@ struct s_varlist_checkpoint
     s_varlist_checkpoint_named *named;
 };
 
+struct s_varlist_checkpoint_restore
+{
+    Varlist *destination;
+    uint64_t varlist_lifetime;
+    uint64_t string_lifetime;
+    Varlist staged;
+};
+
 static uint64_t varlist_checkpoint_next_lifetime = UINT64_C(1);
 static bool varlist_checkpoint_lifetime_exhausted;
 
@@ -303,14 +311,14 @@ static bool varlist_checkpoint_restore_value(ScriptVariant *destination,
 
 /* Staging can stop at any allocation. Clear only completed values, without
  * invoking Varlist lifecycle hooks or depending on a named cursor position. */
-static void varlist_checkpoint_release_storage(Varlist *storage)
+static void varlist_checkpoint_release_storage(Varlist *storage, bool release_values)
 {
     Node *node;
     size_t index;
 
     if(storage->vars)
     {
-        for(index = 1; index <= (size_t)storage->vars[0].lVal; ++index)
+        for(index = 1; release_values && index <= (size_t)storage->vars[0].lVal; ++index)
         {
             ScriptVariant_Clear(storage->vars + index);
         }
@@ -321,7 +329,10 @@ static void varlist_checkpoint_release_storage(Varlist *storage)
     {
         for(node = storage->list->first; node; node = node->next)
         {
-            ScriptVariant_Clear(node->value);
+            if(release_values)
+            {
+                ScriptVariant_Clear(node->value);
+            }
             free(node->value);
         }
         List_Clear(storage->list);
@@ -330,42 +341,81 @@ static void varlist_checkpoint_release_storage(Varlist *storage)
     }
 }
 
-bool Varlist_Checkpoint_Restore(const s_varlist_checkpoint *checkpoint, Varlist *destination)
+static bool varlist_checkpoint_validate_destination(const Varlist *destination,
+    uint64_t varlist_lifetime, uint64_t string_lifetime)
 {
-    Varlist staged = {0};
-    Varlist previous;
-    ScriptVariant *value;
-    Node *current = NULL;
     size_t indexed_count;
     size_t named_count;
     ptrdiff_t current_index;
+
+    return destination && !varlist_checkpoint_lifetime_exhausted &&
+        varlist_lifetime && string_lifetime && string_lifetime == StrCache_GetLifetime() &&
+        varlist_lifetime == destination->checkpoint_lifetime &&
+        varlist_checkpoint_inspect(destination, &indexed_count, &named_count, &current_index);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Plans keep replacement storage private until every coordinated component
+ * can commit. Discard needs neither the original checkpoint nor its live
+ * destination. After cache teardown, its string handles have already been
+ * retired and must not collect unrelated entries in the replacement cache.
+ */
+void Varlist_Checkpoint_Discard(s_varlist_checkpoint_restore **owner)
+{
+    s_varlist_checkpoint_restore *plan;
+
+    if(!owner || !(plan = *owner))
+    {
+        return;
+    }
+    *owner = NULL;
+    varlist_checkpoint_release_storage(&plan->staged,
+        plan->string_lifetime == StrCache_GetLifetime());
+    free(plan);
+}
+
+bool Varlist_Checkpoint_Prepare(const s_varlist_checkpoint *checkpoint,
+    Varlist *destination, s_varlist_checkpoint_restore **owner)
+{
+    s_varlist_checkpoint_restore *plan;
+    Varlist *staged;
+    ScriptVariant *value;
+    Node *current = NULL;
     size_t index;
 
-    if(!checkpoint || !destination || checkpoint->source != destination ||
-       varlist_checkpoint_lifetime_exhausted ||
-       checkpoint->varlist_lifetime != destination->checkpoint_lifetime ||
-       !checkpoint->string_lifetime || checkpoint->string_lifetime != StrCache_GetLifetime() ||
-       !varlist_checkpoint_inspect(destination, &indexed_count, &named_count, &current_index))
+    if(!owner || !checkpoint || checkpoint->source != destination ||
+       !varlist_checkpoint_validate_destination(destination,
+           checkpoint->varlist_lifetime, checkpoint->string_lifetime))
     {
         return false;
     }
-
-    staged.list = (calloc)(1, sizeof(*staged.list));
-    if(!staged.list)
+    plan = (calloc)(1, sizeof(*plan));
+    if(!plan)
     {
         return false;
     }
-    List_Init(staged.list);
-    staged.vars = (calloc)(checkpoint->indexed_count + 1, sizeof(*staged.vars));
-    if(!staged.vars)
+    plan->destination = destination;
+    plan->varlist_lifetime = checkpoint->varlist_lifetime;
+    plan->string_lifetime = checkpoint->string_lifetime;
+    staged = &plan->staged;
+    staged->list = (calloc)(1, sizeof(*staged->list));
+    if(!staged->list)
     {
         goto failed;
     }
-    staged.vars[0].vt = VT_INTEGER;
-    staged.vars[0].lVal = (LONG)checkpoint->indexed_count;
+    List_Init(staged->list);
+    staged->vars = (calloc)(checkpoint->indexed_count + 1, sizeof(*staged->vars));
+    if(!staged->vars)
+    {
+        goto failed;
+    }
+    staged->vars[0].vt = VT_INTEGER;
+    staged->vars[0].lVal = (LONG)checkpoint->indexed_count;
     for(index = 0; index < checkpoint->indexed_count; ++index)
     {
-        if(!varlist_checkpoint_restore_value(staged.vars + index + 1,
+        if(!varlist_checkpoint_restore_value(staged->vars + index + 1,
             checkpoint->indexed + index))
         {
             goto failed;
@@ -379,7 +429,7 @@ bool Varlist_Checkpoint_Restore(const s_varlist_checkpoint *checkpoint, Varlist 
             goto failed;
         }
         if(!varlist_checkpoint_restore_value(value, &checkpoint->named[index].value) ||
-           !List_TryInsertAfter(staged.list, value, checkpoint->named[index].name))
+           !List_TryInsertAfter(staged->list, value, checkpoint->named[index].name))
         {
             ScriptVariant_Clear(value);
             free(value);
@@ -387,22 +437,62 @@ bool Varlist_Checkpoint_Restore(const s_varlist_checkpoint *checkpoint, Varlist 
         }
         if((ptrdiff_t)index == checkpoint->current_index)
         {
-            current = staged.list->current;
+            current = staged->list->current;
         }
     }
-    staged.list->current = current;
-    staged.list->index = checkpoint->list_index;
+    staged->list->current = current;
+    staged->list->index = checkpoint->list_index;
 
-    /* Every allocation and pointer-value guard has succeeded. Keep the same
-     * Varlist owner/lifetime and publish only its complete replacement data.
-     * Cleanup below has no callbacks or fallible allocations. */
-    previous = *destination;
-    destination->list = staged.list;
-    destination->vars = staged.vars;
-    varlist_checkpoint_release_storage(&previous);
+    Varlist_Checkpoint_Discard(owner);
+    *owner = plan;
     return true;
 
 failed:
-    varlist_checkpoint_release_storage(&staged);
+    Varlist_Checkpoint_Discard(&plan);
     return false;
+}
+
+bool Varlist_Checkpoint_Validate(const s_varlist_checkpoint_restore *plan)
+{
+    return plan && varlist_checkpoint_validate_destination(plan->destination,
+        plan->varlist_lifetime, plan->string_lifetime);
+}
+
+void Varlist_Checkpoint_Commit(s_varlist_checkpoint_restore **owner)
+{
+    s_varlist_checkpoint_restore *plan;
+    Varlist previous;
+
+    if(!owner || !(plan = *owner))
+    {
+        return;
+    }
+
+    /* Every component has passed final validation, and the caller preserves
+     * that idle boundary until all commits finish. Publish complete storage
+     * without allocating, validating again, or exposing a partial restore. */
+    previous = *plan->destination;
+    plan->destination->list = plan->staged.list;
+    plan->destination->vars = plan->staged.vars;
+    plan->staged.list = NULL;
+    plan->staged.vars = NULL;
+    varlist_checkpoint_release_storage(&previous, true);
+    Varlist_Checkpoint_Discard(owner);
+}
+
+bool Varlist_Checkpoint_Restore(const s_varlist_checkpoint *checkpoint, Varlist *destination)
+{
+    s_varlist_checkpoint_restore *plan = NULL;
+
+    if(!Varlist_Checkpoint_Prepare(checkpoint, destination, &plan))
+    {
+        return false;
+    }
+    if(!Varlist_Checkpoint_Validate(plan))
+    {
+        Varlist_Checkpoint_Discard(&plan);
+        return false;
+    }
+    Varlist_Checkpoint_Commit(&plan);
+    return true;
 }

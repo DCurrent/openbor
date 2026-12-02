@@ -110,7 +110,7 @@ PY
 # Keep both production backend paths in the same CI gate. Android uses host
 # stubs for video/touch services; input mapping and checkpoint ownership are
 # compiled from the actual backend in each build.
-test_cases=(continuation world_guards registrations boundaries allocations empty_players
+test_cases=(continuation world_guards registrations boundaries allocations plans empty_players
     repeat_continuation repeat_guards repeat_allocations repeat_engine)
 if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
 for test_mode in desktop android; do

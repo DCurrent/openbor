@@ -212,7 +212,7 @@ bool random_node_checkpoint_capture(s_random_node_checkpoint **checkpoint)
     return true;
 }
 
-bool random_node_checkpoint_restore(const s_random_node_checkpoint *checkpoint)
+bool random_node_checkpoint_validate(const s_random_node_checkpoint *checkpoint)
 {
     size_t index;
     if(!checkpoint || random_node_checkpoint_lifecycle_exhausted ||
@@ -222,13 +222,30 @@ bool random_node_checkpoint_restore(const s_random_node_checkpoint *checkpoint)
         return false;
     for(index = 0; index < random_node_count; ++index)
         if(checkpoint->nodes[index].id != random_nodes[index].id) return false;
+    return true;
+}
 
-    /* Every guard passed. Only infallible state copies remain, with no
-     * callbacks, allocation, identity changes or partial failure afterward. */
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * The coordinator validates every component before the first live write.
+ * Keeping publication separate prevents a later script/input preparation
+ * failure from leaving RNG rewound on its own. The checkpoint must remain
+ * alive and the registry unchanged between validation and this commit.
+ */
+void random_node_checkpoint_commit(const s_random_node_checkpoint *checkpoint)
+{
+    size_t index;
     seed = checkpoint->gameplay_state;
     random_audio_state = checkpoint->audio_state;
     for(index = 0; index < random_node_count; ++index)
         random_nodes[index].state = checkpoint->nodes[index].state;
+}
+
+bool random_node_checkpoint_restore(const s_random_node_checkpoint *checkpoint)
+{
+    if(!random_node_checkpoint_validate(checkpoint)) return false;
+    random_node_checkpoint_commit(checkpoint);
     return true;
 }
 

@@ -963,6 +963,107 @@ static void empty_players_contract(void)
 }
 
 /* Damon V. Caskey - 2026-12-02
+ * Preparation must reserve every queue without publishing either layer.
+ * Final validation catches a changed boundary, and commit cannot discover
+ * allocation failure after another coordinated component has committed. */
+static void plans_contract(void)
+{
+    s_native_input_checkpoint *checkpoint = NULL;
+    s_native_input_checkpoint_restore *plan = NULL, *previous;
+    static s_fixture_image saved, working;
+    s_host_counts host;
+    unsigned failure, calls, rejected = 0;
+    int accepted, index;
+    prime_native(); queue_each(300);
+    image_capture(&saved, 1);
+    CHECK(native_input_checkpoint_capture(&checkpoint));
+    change_native();
+    for(index = 0; index < MAX_PLAYERS; ++index)
+    {
+        s_player_input *input = &player[index].input;
+        (free)(input->events);
+        input->events = NULL;
+        input->event_count = input->event_head = input->event_capacity = 0;
+    }
+    image_capture(&working, 0); host = host_counts();
+    CHECK(native_input_checkpoint_prepare(checkpoint, &plan));
+    CHECK(native_input_checkpoint_validate(plan));
+    image_matches(&working, 0); host_unchanged(host);
+    for(failure = 1; failure < 32; ++failure)
+    {
+        previous = plan;
+        allocation_calls = 0; allocation_failure = failure; watch_allocations = 1;
+        accepted = native_input_checkpoint_prepare(checkpoint, &plan);
+        calls = allocation_calls; watch_allocations = 0;
+        image_matches(&working, 0); host_unchanged(host);
+        if(accepted)
+        {
+            CHECK(failure > calls && plan != previous);
+            break;
+        }
+        ++rejected;
+        CHECK(calls == failure && plan == previous);
+        CHECK(native_input_checkpoint_validate(plan));
+    }
+    CHECK(rejected >= MAX_PLAYERS * 2 + 2 && failure < 32);
+    ++_time; CHECK(!native_input_checkpoint_validate(plan)); --_time;
+    pcurrentscript = &fixture_script;
+    CHECK(!native_input_checkpoint_validate(plan)); pcurrentscript = NULL;
+    ++native_input_update_depth;
+    CHECK(!native_input_checkpoint_validate(plan)); --native_input_update_depth;
+    playercontrolpointers[0] = &controls[1];
+    CHECK(!native_input_checkpoint_validate(plan)); playercontrolpointers[0] = &controls[0];
+    fixture_entities[0].direction = DIRECTION_LEFT;
+    CHECK(!native_input_checkpoint_validate(plan)); fixture_entities[0].direction = DIRECTION_RIGHT;
+    input_relative_mouse_supported ^= 1;
+    CHECK(!native_input_checkpoint_validate(plan)); input_relative_mouse_supported ^= 1;
+    image_matches(&working, 0); host_unchanged(host);
+    allocation_calls = 0; allocation_failure = 1; watch_allocations = 1;
+    CHECK(native_input_checkpoint_validate(plan));
+    native_input_checkpoint_commit(&plan);
+    watch_allocations = 0;
+    CHECK(!plan && allocation_calls == 0);
+    image_matches(&saved, 1); host_unchanged(host);
+
+    /* Metadata is owned by the explicit plan; adequate live queue capacity
+     * must still be retained, and publication must make no allocation. */
+    image_capture(&working, 0);
+    allocation_calls = 0; allocation_failure = 0; watch_allocations = 1;
+    CHECK(native_input_checkpoint_prepare(checkpoint, &plan));
+    watch_allocations = 0; CHECK(allocation_calls == 2);
+    CHECK(native_input_checkpoint_validate(plan));
+    allocation_calls = 0; allocation_failure = 1; watch_allocations = 1;
+    native_input_checkpoint_commit(&plan);
+    watch_allocations = 0; CHECK(!plan && allocation_calls == 0);
+    image_matches(&working, 0); host_unchanged(host);
+
+    CHECK(native_input_checkpoint_prepare(checkpoint, &plan));
+    previous = plan;
+    CHECK(!native_input_checkpoint_prepare(NULL, &plan) && plan == previous);
+    CHECK(!native_input_checkpoint_prepare(checkpoint, NULL));
+    CHECK(!native_input_checkpoint_validate(NULL));
+    /* An owner can retain its registration while replacing its queue. Such
+     * storage no longer matches this plan's prepared capacity decision. */
+    {
+        s_player_input *input = &player[0].input;
+        s_player_input_event *events = (malloc)(input->event_capacity * sizeof(*events));
+        CHECK(events);
+        memcpy(events, input->events, input->event_capacity * sizeof(*events));
+        (free)(input->events); input->events = events;
+        CHECK(!native_input_checkpoint_validate(plan));
+        native_input_checkpoint_discard(&plan); CHECK(!plan);
+    }
+    CHECK(native_input_checkpoint_prepare(checkpoint, &plan));
+    control_set_player_input(0, NULL);
+    player_input_free(&player[0].input);
+    CHECK(!native_input_checkpoint_validate(plan));
+    native_input_checkpoint_discard(&plan); CHECK(!plan);
+    native_input_checkpoint_discard(&plan); native_input_checkpoint_discard(NULL);
+    native_input_checkpoint_commit(&plan); native_input_checkpoint_commit(NULL);
+    native_input_checkpoint_free(&checkpoint);
+}
+
+/* Damon V. Caskey - 2026-12-02
  * Keep an independent copy of forward source ownership, packet contents and
  * cancellation fences. Historical callbacks must never edit pending input
  * which belongs to a later, ordinary simulation update. */
@@ -1231,6 +1332,9 @@ typedef enum e_repeat_operation
     REPEAT_APPLIED_CAPTURE, REPEAT_APPLIED_RESTORE,
     REPEAT_NATIVE_CAPTURE_NULL, REPEAT_NATIVE_RESTORE_NULL,
     REPEAT_APPLIED_CAPTURE_NULL, REPEAT_APPLIED_RESTORE_NULL,
+    REPEAT_NATIVE_PLAN, REPEAT_NATIVE_VALIDATE, REPEAT_APPLIED_PLAN, REPEAT_APPLIED_VALIDATE,
+    REPEAT_NATIVE_PLAN_NULL, REPEAT_NATIVE_VALIDATE_NULL,
+    REPEAT_APPLIED_PLAN_NULL, REPEAT_APPLIED_VALIDATE_NULL,
     REPEAT_OPERATION_COUNT
 } e_repeat_operation;
 
@@ -1243,6 +1347,8 @@ typedef struct s_repeat_request
     s_playercontrols foreign_controls;
     s_native_input_checkpoint *native;
     s_input_applied_checkpoint *applied;
+    s_native_input_checkpoint_restore *native_plan;
+    s_input_applied_checkpoint_restore *applied_plan;
     unsigned calls;
 } s_repeat_request;
 
@@ -1327,6 +1433,20 @@ static int repeat_operation(void *context)
             CHECK(!control_input_checkpoint_capture(NULL, playercontrolpointers, MAX_PLAYERS)); break;
         case REPEAT_APPLIED_RESTORE_NULL:
             CHECK(!control_input_checkpoint_restore(NULL, playercontrolpointers, MAX_PLAYERS)); break;
+        case REPEAT_NATIVE_PLAN:
+            CHECK(!native_input_checkpoint_prepare(request->native, &request->native_plan)); break;
+        case REPEAT_NATIVE_VALIDATE:
+            CHECK(!native_input_checkpoint_validate(request->native_plan)); break;
+        case REPEAT_APPLIED_PLAN:
+            CHECK(!control_input_checkpoint_prepare(request->applied, playercontrolpointers,
+                MAX_PLAYERS, &request->applied_plan)); break;
+        case REPEAT_APPLIED_VALIDATE:
+            CHECK(!control_input_checkpoint_validate(request->applied_plan)); break;
+        case REPEAT_NATIVE_PLAN_NULL: CHECK(!native_input_checkpoint_prepare(NULL, NULL)); break;
+        case REPEAT_NATIVE_VALIDATE_NULL: CHECK(!native_input_checkpoint_validate(NULL)); break;
+        case REPEAT_APPLIED_PLAN_NULL:
+            CHECK(!control_input_checkpoint_prepare(NULL, NULL, 0, NULL)); break;
+        case REPEAT_APPLIED_VALIDATE_NULL: CHECK(!control_input_checkpoint_validate(NULL)); break;
         default: CHECK(0);
     }
     CHECK(control_input_execution_failed());
@@ -1345,6 +1465,8 @@ static void repeat_guards_contract(void)
     s_playercontrols foreign_before;
     s_native_input_checkpoint *native_owner;
     s_input_applied_checkpoint *applied_owner;
+    s_native_input_checkpoint_restore *native_plan;
+    s_input_applied_checkpoint_restore *applied_plan;
     int operation, joy;
     frame_init(&frame, &input_safe_devices);
     frame_end(&frame);
@@ -1369,6 +1491,11 @@ static void repeat_guards_contract(void)
     CHECK(control_input_checkpoint_capture(&request.applied, playercontrolpointers, MAX_PLAYERS));
     native_owner = request.native;
     applied_owner = request.applied;
+    CHECK(native_input_checkpoint_prepare(request.native, &request.native_plan));
+    CHECK(control_input_checkpoint_prepare(request.applied, playercontrolpointers,
+        MAX_PLAYERS, &request.applied_plan));
+    native_plan = request.native_plan;
+    applied_plan = request.applied_plan;
     seed_forward_input();
     forward_capture(&forward);
     joy = control_getjoyenabled();
@@ -1385,6 +1512,7 @@ static void repeat_guards_contract(void)
         watch_allocations = 0;
         if(operation >= REPEAT_NATIVE_CAPTURE) CHECK(allocation_calls == 0);
         CHECK(request.native == native_owner && request.applied == applied_owner);
+        CHECK(request.native_plan == native_plan && request.applied_plan == applied_plan);
         CHECK(request.calls == called + 1);
         CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
         CHECK(!control_input_execution_failed());
@@ -1427,6 +1555,8 @@ static void repeat_guards_contract(void)
     }
     native_input_checkpoint_free(&request.native);
     control_input_checkpoint_free(&request.applied);
+    native_input_checkpoint_discard(&request.native_plan);
+    control_input_checkpoint_discard(&request.applied_plan);
     input_recording_free(&request.recording);
     player_input_free(&request.foreign_input);
     input_frame_free(&frame);
@@ -1584,6 +1714,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[1], "registrations")) registrations_contract();
     else if(!strcmp(argv[1], "boundaries")) boundaries_contract();
     else if(!strcmp(argv[1], "allocations")) allocations_contract();
+    else if(!strcmp(argv[1], "plans")) plans_contract();
     else if(!strcmp(argv[1], "empty_players")) empty_players_contract();
     else if(!strcmp(argv[1], "repeat_continuation")) repeat_continuation_contract();
     else if(!strcmp(argv[1], "repeat_guards")) repeat_guards_contract();

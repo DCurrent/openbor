@@ -11,6 +11,7 @@
 #define OPENBOR_NATIVE_INPUT_CHECKPOINT_H
 
 typedef struct s_native_input_checkpoint s_native_input_checkpoint;
+typedef struct s_native_input_checkpoint_restore s_native_input_checkpoint_restore;
 
 /* Initialize the owner pointer to NULL. Capture replaces an existing owner
  * only on success; restore leaves all live input intact on failure. Both
@@ -28,6 +29,28 @@ typedef struct s_native_input_checkpoint s_native_input_checkpoint;
  */
 int native_input_checkpoint_capture(s_native_input_checkpoint **checkpoint);
 int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint);
+
+/* Damon V. Caskey - 2026-12-02
+ * Prepare an independent, short-lived restore plan without publishing input.
+ * Initialize the owner to NULL; failure preserves an existing plan. The saved
+ * checkpoint must remain immutable/alive, and its live input/world owners must
+ * remain valid. Discard needs only the plan's owned storage, so it is safe after
+ * engine teardown and clears the owner pointer.
+ *
+ * After all coordinated components finish preparation, validate this plan
+ * again before the first commit. The caller provides one idle engine-thread
+ * transaction with no callbacks, input/world mutations or lifecycle changes
+ * between preparation, final validation and commit. Script/RNG component
+ * commits may publish their own state without changing these input/world
+ * prerequisites. Commit requires a valid plan, allocates nothing, invokes no
+ * callbacks, cannot fail, and consumes the plan. It does not rewind world
+ * guards, source ownership or the forward input timeline.
+ */
+int native_input_checkpoint_prepare(const s_native_input_checkpoint *checkpoint,
+    s_native_input_checkpoint_restore **owner);
+int native_input_checkpoint_validate(const s_native_input_checkpoint_restore *plan);
+void native_input_checkpoint_commit(s_native_input_checkpoint_restore **owner);
+void native_input_checkpoint_discard(s_native_input_checkpoint_restore **owner);
 
 /* Safe without a live engine context; accepts NULL and clears the owner. */
 void native_input_checkpoint_free(s_native_input_checkpoint **checkpoint);

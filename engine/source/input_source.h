@@ -55,6 +55,7 @@ void control_get_input_source_status(s_input_source_status *status);
  * Capture replaces a prior checkpoint only after every player copy succeeds.
  */
 typedef struct s_input_applied_checkpoint s_input_applied_checkpoint;
+typedef struct s_input_applied_checkpoint_restore s_input_applied_checkpoint_restore;
 
 /* Capture/restore require an idle controlled live tick context, no recording
  * observer/playback attachment or source/collection failure, and the complete
@@ -78,6 +79,29 @@ int control_input_checkpoint_capture(s_input_applied_checkpoint **checkpoint,
 int control_input_checkpoint_restore(const s_input_applied_checkpoint *checkpoint,
     struct s_playercontrols **playercontrols, int numplayers);
 void control_input_checkpoint_free(s_input_applied_checkpoint **checkpoint);
+
+/* Damon V. Caskey - 2026-12-02
+ * Short-lived restore plans let an engine coordinator prepare every component
+ * before publishing any of them. Initialize the plan owner to NULL. Prepare
+ * stages queue growth without changing live input and replaces an old plan
+ * only on success. The controls array is copied; the checkpoint and registered
+ * player/control objects must stay alive and the checkpoint must not change.
+ *
+ * Validate again after all component preparation. Between preparation, final
+ * validation and all commits, the engine thread must remain idle: no callbacks,
+ * input operations or owner/lifecycle changes are permitted. Commit requires
+ * a successfully validated plan, performs no allocations or callbacks, cannot
+ * fail, and consumes the plan. Discard consumes only prepared storage and is
+ * safe after input teardown. These operations do not provide synchronization.
+ * Legacy restore uses the same staging internally, retaining its allocation-
+ * free path when existing player queue capacity is sufficient.
+ */
+int control_input_checkpoint_prepare(const s_input_applied_checkpoint *checkpoint,
+    struct s_playercontrols **playercontrols, int numplayers,
+    s_input_applied_checkpoint_restore **owner);
+int control_input_checkpoint_validate(const s_input_applied_checkpoint_restore *plan);
+void control_input_checkpoint_commit(s_input_applied_checkpoint_restore **owner);
+void control_input_checkpoint_discard(s_input_applied_checkpoint_restore **owner);
 
 /* These C-only entry points support a controlled fresh-context recording.
  * Reset deliberately polls once for a held baseline, discards earlier source

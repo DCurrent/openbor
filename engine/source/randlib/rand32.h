@@ -71,6 +71,14 @@ bool random_node_checkpoint_capture(s_random_node_checkpoint **checkpoint);
 bool random_node_checkpoint_restore(const s_random_node_checkpoint *checkpoint);
 void random_node_checkpoint_free(s_random_node_checkpoint **checkpoint);
 
+/* Native transaction integration. The immutable checkpoint already owns all
+ * replacement states, so RNG preparation needs no additional allocation.
+ * Validate with the other prepared components, then commit while the engine
+ * remains idle and registry membership is unchanged. Commit is an internal
+ * no-fail operation, not a substitute for the checked public restore. */
+bool random_node_checkpoint_validate(const s_random_node_checkpoint *checkpoint);
+void random_node_checkpoint_commit(const s_random_node_checkpoint *checkpoint);
+
 /* Legacy callers and ID-based access share the gameplay state directly. */
 extern u64 seed;
 

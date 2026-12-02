@@ -72,9 +72,10 @@ Incompatible nonempty values now compare by their variant type tags rather
 than their storage representation. Numeric types sort before pointers, which
 sort before strings. Mixed-type equality is false and inequality is true;
 strings are not implicitly converted to numbers. Comparisons between numeric
-values keep their existing numeric rules, and comparisons between strings
-keep their text rules. Existing empty-value and pointer-to-pointer comparison
-rules are unchanged. Non-null pointers still prevent checkpoint capture.
+values follow the [numeric contract](script-numeric-contract.md), and
+comparisons between strings keep their text rules. Empty-value rules are
+unchanged. Opaque pointers support identity equality; ordering two references
+is a numeric error. Non-null pointers still prevent checkpoint capture.
 
 This intentionally replaces allocator-dependent mixed-type ordering. Script
 logic that needs a numeric interpretation of text must convert the value
@@ -189,9 +190,12 @@ both ownership layers matter when replaying those scripts.
 
 Calling several component restores in succession does not make the combined
 operation atomic. One component can reject after another has already restored
-its state. General rollback still needs coordinated preparation, validation,
-and commit, together with object-reference handling, entity and level state,
-object creation/destruction, and policies for repeated external effects.
+its state. The [simulation checkpoint coordinator](simulation-checkpoints.md)
+now prepares and validates input, explicitly enrolled variable containers,
+every compiled interpreter and RNG before committing any of them. Its initial
+contract retains the same pointer, lifetime and idle-boundary restrictions.
+General rollback still needs object-reference handling, entity and level
+state, object creation/destruction, and policies for repeated external effects.
 
 Controlled `OBORTICK` recordings remain input recordings. This component adds
 no recording format, creator-facing checkpoint command, network protocol, or

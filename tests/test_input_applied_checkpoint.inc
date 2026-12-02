@@ -566,8 +566,10 @@ static void checkpoint_watch_allocations(unsigned failure)
 static void input_checkpoint_allocations_contract(void)
 {
     s_input_applied_checkpoint *owner = NULL, *changed = NULL, *first_owner = NULL, *original;
+    s_input_applied_checkpoint_restore *plan = NULL, *previous;
     s_checkpoint_image first, second;
     s_player_input before_players[MAX_PLAYERS];
+    s_playercontrols *local_controls[MAX_PLAYERS];
     s_checkpoint_host_counts host;
     unsigned failure, calls, rejected = 0;
     int accepted, player;
@@ -660,8 +662,92 @@ static void input_checkpoint_allocations_contract(void)
     checkpoint_allocations_watched = 0;
     CHECK(!calls);
     CHECK(memcmp(before_players, player_inputs, sizeof(before_players)) == 0);
+
+    /* Damon V. Caskey - 2026-12-02
+     * The explicit plan owns metadata and any growth queue, while retaining
+     * adequate working storage. It copies the caller's controls array so a
+     * coordinator can prepare with temporary array storage. No value is
+     * published until every component has passed final validation. */
+    memcpy(local_controls, pointers, sizeof(local_controls));
+    host = checkpoint_host_counts();
+    checkpoint_watch_allocations(0);
+    CHECK(control_input_checkpoint_prepare(owner, local_controls, MAX_PLAYERS, &plan));
+    calls = checkpoint_allocation_calls;
+    checkpoint_allocations_watched = 0;
+    CHECK(calls == 1);
+    memset(local_controls, 0, sizeof(local_controls));
+    CHECK(control_input_checkpoint_validate(plan));
+    checkpoint_matches(&first);
+    CHECK(memcmp(before_players, player_inputs, sizeof(before_players)) == 0);
+    checkpoint_host_unchanged(host);
+    previous = plan;
+    checkpoint_watch_allocations(1);
+    CHECK(!control_input_checkpoint_prepare(owner, pointers, MAX_PLAYERS, &plan));
+    calls = checkpoint_allocation_calls;
+    checkpoint_allocations_watched = 0;
+    CHECK(calls == 1 && plan == previous);
+    CHECK(!control_input_checkpoint_prepare(NULL, pointers, MAX_PLAYERS, &plan));
+    CHECK(!control_input_checkpoint_prepare(owner, NULL, MAX_PLAYERS, &plan));
+    CHECK(!control_input_checkpoint_prepare(owner, pointers, MAX_PLAYERS - 1, &plan));
+    CHECK(!control_input_checkpoint_prepare(owner, pointers, MAX_PLAYERS, NULL));
+    CHECK(plan == previous && !control_input_checkpoint_validate(NULL));
+    input_source_failed = 1;
+    CHECK(!control_input_checkpoint_validate(plan));
+    input_source_failed = 0;
+    ++input_tick_timeline.context_id;
+    CHECK(!control_input_checkpoint_validate(plan));
+    --input_tick_timeline.context_id;
+    --player_inputs[0].event_capacity;
+    CHECK(!control_input_checkpoint_validate(plan));
+    ++player_inputs[0].event_capacity;
+    checkpoint_watch_allocations(1);
+    CHECK(control_input_checkpoint_validate(plan));
+    control_input_checkpoint_commit(&plan);
+    calls = checkpoint_allocation_calls;
+    checkpoint_allocations_watched = 0;
+    CHECK(!plan && !calls);
+    CHECK(memcmp(before_players, player_inputs, sizeof(before_players)) == 0);
+    checkpoint_matches(&first);
+    checkpoint_host_unchanged(host);
+
+    checkpoint_queue_each(500);
+    checkpoint_observe(&second);
+    memcpy(before_players, player_inputs, sizeof(before_players));
+    CHECK(control_input_checkpoint_prepare(owner, pointers, MAX_PLAYERS, &plan));
+    checkpoint_matches(&second);
+    CHECK(memcmp(before_players, player_inputs, sizeof(before_players)) == 0);
+    CHECK(control_input_checkpoint_validate(plan));
+    checkpoint_watch_allocations(1);
+    control_input_checkpoint_commit(&plan);
+    calls = checkpoint_allocation_calls;
+    checkpoint_allocations_watched = 0;
+    CHECK(!plan && !calls);
+    checkpoint_matches(&first);
+    for(player = 0; player < MAX_PLAYERS; ++player)
+    {
+        CHECK(player_inputs[player].events == before_players[player].events);
+        CHECK(player_inputs[player].event_capacity == before_players[player].event_capacity);
+    }
+    checkpoint_host_unchanged(host);
+
+    /* Discard owns no references to live queues or checkpoint values. Even
+     * a plan with uncommitted growth remains safe after those owners die. */
+    free(player_inputs[0].events);
+    player_inputs[0].events = NULL;
+    player_inputs[0].event_count = player_inputs[0].event_head = 0;
+    player_inputs[0].event_capacity = 0;
+    CHECK(control_input_checkpoint_prepare(owner, pointers, MAX_PLAYERS, &plan));
+    control_set_player_input(0, NULL);
+    player_input_free(&player_inputs[0]);
+    CHECK(!control_input_checkpoint_validate(plan));
     control_input_checkpoint_free(&owner);
     control_input_checkpoint_free(&changed);
     control_input_checkpoint_free(&first_owner);
+    control_input_checkpoint_discard(&plan);
+    CHECK(!plan);
+    control_input_checkpoint_discard(&plan);
+    control_input_checkpoint_discard(NULL);
+    control_input_checkpoint_commit(&plan);
+    control_input_checkpoint_commit(NULL);
     input_cleanup();
 }

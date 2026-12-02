@@ -387,6 +387,8 @@ static void checkpoint_restore_refused(const s_random_node_checkpoint *owner)
     unsigned calls = allocation_calls, allocations = live_allocations;
     registry_image_capture(&before);
     fail_next_allocation = 1;
+    CHECK(!random_node_checkpoint_validate(owner));
+    registry_image_matches(&before);
     CHECK(!random_node_checkpoint_restore(owner));
     CHECK(allocation_calls == calls && live_allocations == allocations);
     CHECK(fail_next_allocation);
@@ -442,7 +444,14 @@ static void checkpoint_continuation_contract(void)
         calls = allocation_calls;
         owned = live_allocations;
         fail_next_allocation = 1;
-        CHECK(random_node_checkpoint_restore(first));
+        /* Coordinator validation must not rewind any generator, and the
+         * separately published commit must retain the allocation-free path. */
+        CHECK(random_node_checkpoint_validate(first));
+        registry_image_matches(&changed);
+        if(pass == 0)
+            random_node_checkpoint_commit(first);
+        else
+            CHECK(random_node_checkpoint_restore(first));
         CHECK(allocation_calls == calls && live_allocations == owned && fail_next_allocation);
         fail_next_allocation = 0;
         registry_image_matches(&original);

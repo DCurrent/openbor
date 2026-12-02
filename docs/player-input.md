@@ -324,6 +324,12 @@ the production native helpers with the real applied backend in both desktop
 and Android configurations. Platform services are supplied by the fixture;
 these checks do not run on an Android device or rewind a complete game world.
 
+The [simulation checkpoint coordinator](simulation-checkpoints.md) stages this
+input owner together with explicitly enrolled variable containers, all compiled
+interpreters and RNG. It validates every component before committing any live
+state. The same input eligibility and matching-world requirements still apply;
+the coordinator does not rewind the world values guarded above.
+
 ### Scoped input repetition
 
 Input source selection and execution policy are separate. The C-only

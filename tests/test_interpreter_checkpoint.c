@@ -782,6 +782,136 @@ static void capture_failure_contract(void)
     Script_Clear(&second, 2); Script_Clear(&first, 2);
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Plans are unpublished, independently owned work. Validate catches changes
+ * after staging; commit has no allocation path and preserves slot addresses.
+ * Retired plans must never release cache entries belonging to a later world. */
+static void prepared_restore_contract(void)
+{
+    Script script;
+    ScriptVariant *slots[2], saved, survivors[128] = {0};
+    s_interpreter_checkpoint *checkpoint = NULL;
+    s_interpreter_checkpoint_restore *plan = NULL, *prior;
+    s_vm_image original, changed;
+    size_t allocations, references;
+    Instruction *instruction;
+    unsigned saved_opcode;
+    int index;
+
+    CHECK(!Interpreter_Checkpoint_Validate(NULL));
+    CHECK(!Interpreter_Checkpoint_Prepare(NULL, &plan));
+    Interpreter_Checkpoint_Discard(NULL); Interpreter_Checkpoint_Commit(NULL);
+    Interpreter_Checkpoint_Discard(&plan); Interpreter_Checkpoint_Commit(&plan);
+    compile_script(&script, "void main() { void text; void count; }");
+    CHECK(find_data_slots(script.pinterpreter, slots, 2) == 2);
+    CHECK(ScriptVariant_TrySetString(slots[0], "snapshot", 8));
+    *slots[1] = integer_value(17);
+    take_vm_image(&original, script.pinterpreter);
+    CHECK(Interpreter_Checkpoint_Capture(&checkpoint));
+    CHECK(ScriptVariant_TrySetString(slots[0], "changed", 7));
+    *slots[1] = integer_value(29);
+    take_vm_image(&changed, script.pinterpreter);
+    CHECK(!Interpreter_Checkpoint_Prepare(checkpoint, NULL));
+    CHECK(Interpreter_Checkpoint_Prepare(checkpoint, &plan));
+    compare_vm_image(&changed, 1);
+    prior = plan; allocations = tracked_count; references = checkpoint->references;
+    allocation_begin(1);
+    CHECK(!Interpreter_Checkpoint_Prepare(checkpoint, &plan));
+    CHECK(allocation_end() == 1 && plan == prior && tracked_count == allocations);
+    CHECK(checkpoint->references == references);
+    checkpoint->references = SIZE_MAX;
+    allocation_begin(1);
+    CHECK(!Interpreter_Checkpoint_Prepare(checkpoint, &plan));
+    CHECK(allocation_end() == 0 && plan == prior);
+    checkpoint->references = references;
+
+    Interpreter_Checkpoint_EnterExecution();
+    CHECK(!Interpreter_Checkpoint_Validate(plan));
+    Interpreter_Checkpoint_LeaveExecution();
+    saved = *slots[1]; slots[1]->vt = VT_PTR; slots[1]->ptrVal = &script;
+    CHECK(!Interpreter_Checkpoint_Validate(plan)); *slots[1] = saved;
+    instruction = script.pinterpreter->theInstructionList.solidlist[0];
+    saved_opcode = instruction->OpCode; instruction->OpCode = OPCODE_END;
+    CHECK(!Interpreter_Checkpoint_Validate(plan)); instruction->OpCode = saved_opcode;
+    compare_vm_image(&changed, 1);
+    Interpreter_Checkpoint_Free(&checkpoint);
+    allocation_begin(1);
+    CHECK(Interpreter_Checkpoint_Validate(plan));
+    Interpreter_Checkpoint_Commit(&plan);
+    CHECK(allocation_end() == 0 && !plan && !checkpoint);
+    compare_vm_image(&original, 0);
+    release_vm_image(&original); release_vm_image(&changed);
+
+    CHECK(Interpreter_Checkpoint_Capture(&checkpoint));
+    CHECK(Interpreter_Checkpoint_Prepare(checkpoint, &plan));
+    Interpreter_Checkpoint_Free(&checkpoint);
+    Script_Clear(&script, 2);
+    CHECK(!Interpreter_Checkpoint_Validate(plan));
+    clear_string_cache();
+    for(index = 0; index < 128; ++index)
+        CHECK(ScriptVariant_TrySetString(survivors + index, "new lifetime", 12));
+    allocation_begin(1);
+    CHECK(!Interpreter_Checkpoint_Validate(plan));
+    Interpreter_Checkpoint_Discard(&plan);
+    CHECK(allocation_end() == 0 && !plan);
+    for(index = 0; index < 128; ++index)
+    {
+        CHECK(strcache[survivors[index].strVal].ref == 1);
+        CHECK(strcmp(StrCache_Get(survivors[index].strVal), "new lifetime") == 0);
+        ScriptVariant_Clear(survivors + index);
+    }
+    clear_string_cache();
+}
+
+static void component_commit_order_contract(void)
+{
+    Script script;
+    Varlist variables;
+    ScriptVariant *slots[1];
+    s_interpreter_checkpoint *checkpoint = NULL;
+    s_varlist_checkpoint *varlist_checkpoint = NULL;
+    s_interpreter_checkpoint_restore *plan = NULL;
+    s_varlist_checkpoint_restore *varlist_plan = NULL;
+    int order;
+
+    compile_script(&script, "void main() { void text; }");
+    CHECK(find_data_slots(script.pinterpreter, slots, 1) == 1);
+    Varlist_Init(&variables, 1);
+    CHECK(ScriptVariant_TrySetString(slots[0], "shared snapshot", 15));
+    CHECK(Varlist_SetByIndex(&variables, 0, slots[0]));
+    CHECK(Interpreter_Checkpoint_Capture(&checkpoint));
+    CHECK(Varlist_Checkpoint_Capture(&varlist_checkpoint, &variables));
+    for(order = 0; order < 2; ++order)
+    {
+        CHECK(ScriptVariant_TrySetString(slots[0], "shared changed", 14));
+        CHECK(Varlist_SetByIndex(&variables, 0, slots[0]));
+        CHECK(strcache[slots[0]->strVal].ref == 2);
+        CHECK(Interpreter_Checkpoint_Prepare(checkpoint, &plan));
+        CHECK(Varlist_Checkpoint_Prepare(varlist_checkpoint, &variables, &varlist_plan));
+        allocation_begin(1);
+        CHECK(Interpreter_Checkpoint_Validate(plan));
+        CHECK(Varlist_Checkpoint_Validate(varlist_plan));
+        if(order)
+        {
+            Interpreter_Checkpoint_Commit(&plan);
+            Varlist_Checkpoint_Commit(&varlist_plan);
+        }
+        else
+        {
+            Varlist_Checkpoint_Commit(&varlist_plan);
+            Interpreter_Checkpoint_Commit(&plan);
+        }
+        CHECK(allocation_end() == 0 && !plan && !varlist_plan);
+        CHECK(strcmp(StrCache_Get(slots[0]->strVal), "shared snapshot") == 0);
+        CHECK(strcmp(StrCache_Get(variables.vars[1].strVal), "shared snapshot") == 0);
+        CHECK(strcache[slots[0]->strVal].ref == 1);
+        CHECK(strcache[variables.vars[1].strVal].ref == 1);
+    }
+    Interpreter_Checkpoint_Free(&checkpoint);
+    Varlist_Checkpoint_Free(&varlist_checkpoint);
+    Varlist_Clear(&variables); Script_Clear(&script, 2);
+}
+
 static void restore_failure_contract(void)
 {
     unsigned failure, total = 0;
@@ -1060,6 +1190,8 @@ int main(void)
     imported_continuation_contract();
     call_cursor_and_structure_contract();
     exact_value_and_reference_contract();
+    prepared_restore_contract();
+    component_commit_order_contract();
     capture_failure_contract();
     restore_failure_contract();
     lifecycle_contract();

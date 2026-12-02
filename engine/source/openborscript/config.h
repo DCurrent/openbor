@@ -91,9 +91,24 @@ typedef struct
  * owner identity; Clear/reinitialization and string-cache Clear retire it.
  */
 typedef struct s_varlist_checkpoint s_varlist_checkpoint;
+typedef struct s_varlist_checkpoint_restore s_varlist_checkpoint_restore;
 bool Varlist_Checkpoint_Capture(s_varlist_checkpoint **owner, const Varlist *source);
 bool Varlist_Checkpoint_Restore(const s_varlist_checkpoint *checkpoint, Varlist *destination);
 void Varlist_Checkpoint_Free(s_varlist_checkpoint **owner);
+
+/* Damon V. Caskey - 2026-12-02
+ * Prepare owns unpublished replacement storage and may outlive its checkpoint.
+ * Initialize the plan owner to NULL; failure preserves an existing plan.
+ * Validate every component before the first coordinated commit. The caller
+ * must then keep every outer owner live and unchanged, with the engine idle
+ * and no mutation or callbacks until all commits finish. Commit allocates
+ * nothing and cannot fail under this contract. Commit and Discard consume
+ * their plan owner; Discard is also safe after container/cache teardown. */
+bool Varlist_Checkpoint_Prepare(const s_varlist_checkpoint *checkpoint,
+    Varlist *destination, s_varlist_checkpoint_restore **owner);
+bool Varlist_Checkpoint_Validate(const s_varlist_checkpoint_restore *plan);
+void Varlist_Checkpoint_Commit(s_varlist_checkpoint_restore **owner);
+void Varlist_Checkpoint_Discard(s_varlist_checkpoint_restore **owner);
 
 /* Internal initialization hook. Exhaustion disables checkpoint work while
  * ordinary variable allocation and use remain available. */
