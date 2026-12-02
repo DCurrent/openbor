@@ -2506,9 +2506,14 @@ static int sound_play_sample_internal(
     record->chance = options && options->chance < SOUND_PLAY_CHANCE_MAX
         ? options->chance
         : SOUND_PLAY_CHANCE_MAX;
-    record->chance_roll = record->chance < SOUND_PLAY_CHANCE_MAX
-        ? rand32()
-        : 0;
+    /* Damon V. Caskey - 2026-12-02
+     * Mixer admission depends on host resources. Keep these chance draws
+     * on the permanent audio node so accepted/rejected sounds cannot shift
+     * gameplay randomness. Delay evaluation still uses the retained roll. */
+    record->chance_roll = 0;
+    if(record->chance < SOUND_PLAY_CHANCE_MAX) {
+        (void)random_node_next(RANDOM_NODE_AUDIO, &record->chance_roll);
+    }
     record->bits = sample->bits;
     record->frequency = sample->frequency;
     record->channels = sample->channels;

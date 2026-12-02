@@ -12,8 +12,40 @@
 // *** INCLUDES ***
 #include <limits.h>   // for CHAR_BIT
 #include <stdlib.h>   // for abs()
+#include <stdbool.h>
+#include <stdint.h>
 #include "types.h"
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Native generators have permanent IDs. Dynamic IDs identify one generator
+ * lifetime and never alias a replacement after destruction or session cleanup.
+ * All operations belong to the engine thread; audio callbacks consume already
+ * prepared values instead of advancing these generators.
+ */
+#define RANDOM_NODE_NONE          UINT64_C(0)
+#define RANDOM_NODE_GAMEPLAY      UINT64_C(1)
+#define RANDOM_NODE_AUDIO         UINT64_C(2)
+#define RANDOM_NODE_DEFAULT_SEED  UINT64_C(1234567890)
+
+/* Creation requires explicit state and consumes no other generator. Failure
+ * returns NONE without issuing an ID. UINT64_MAX is reserved for exhaustion.
+ * Native nodes cannot be destroyed. Invalid/stale IDs and null output pointers
+ * fail without changing any generator or caller output. */
+uint64_t random_node_create(uint64_t initial_state);
+bool random_node_destroy(uint64_t id);
+bool random_node_next(uint64_t id, uint32_t *value);
+bool random_node_get_state(uint64_t id, uint64_t *state);
+bool random_node_set_state(uint64_t id, uint64_t state);
+
+/* Release dynamic nodes after script cleanup callbacks have finished. Native
+ * states and the next lifetime ID survive cleanup, so retained stale IDs remain
+ * invalid. Saving one node's state does not capture registry membership or ID
+ * allocation; complete world restoration must account for those separately. */
+void random_node_clear_dynamic(void);
+
+/* Legacy callers and ID-based access share the gameplay state directly. */
 extern u64 seed;
 
 unsigned int rand32(void);

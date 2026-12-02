@@ -10,6 +10,7 @@
 #define SCRIPT_COMMON_H
 
 #include "openbor.h"
+#include "random.h"
 
 #define _is_not_a_known_subproperty_of_  "'%s' is not a known subproperty of '%s'.\n"
 #define _is_not_supported_by_ "'%s' is not supported by '%s'.\n"

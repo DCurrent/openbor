@@ -32,6 +32,26 @@ const char *Script_GetFunctionName(void *functionRef)
     {
         return "srand";
     }
+    else if (functionRef == ((void *)openbor_random_node_create))
+    {
+        return "random_node_create";
+    }
+    else if (functionRef == ((void *)openbor_random_node_destroy))
+    {
+        return "random_node_destroy";
+    }
+    else if (functionRef == ((void *)openbor_random_node_next))
+    {
+        return "random_node_next";
+    }
+    else if (functionRef == ((void *)openbor_random_node_get_state))
+    {
+        return "random_node_get_state";
+    }
+    else if (functionRef == ((void *)openbor_random_node_set_state))
+    {
+        return "random_node_set_state";
+    }
     else if (functionRef == ((void *)system_getglobalvar))
     {
         return "getglobalvar";
@@ -1383,6 +1403,16 @@ void Script_LoadSystemFunctions()
                      (void *)system_rand, "rand");
     List_InsertAfter(&theFunctionList,
                      (void *)system_srand, "srand");
+    List_InsertAfter(&theFunctionList,
+                     (void *)openbor_random_node_create, "random_node_create");
+    List_InsertAfter(&theFunctionList,
+                     (void *)openbor_random_node_destroy, "random_node_destroy");
+    List_InsertAfter(&theFunctionList,
+                     (void *)openbor_random_node_next, "random_node_next");
+    List_InsertAfter(&theFunctionList,
+                     (void *)openbor_random_node_get_state, "random_node_get_state");
+    List_InsertAfter(&theFunctionList,
+                     (void *)openbor_random_node_set_state, "random_node_set_state");
     List_InsertAfter(&theFunctionList,
                      (void *)system_getglobalvar, "getglobalvar");
     List_InsertAfter(&theFunctionList,

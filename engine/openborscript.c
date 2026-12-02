@@ -555,6 +555,11 @@ void Script_Global_Clear()
     numfilestreams = 0;
     ImportCache_Clear();
     StrCache_Clear();
+    /* Damon V. Caskey - 2026-12-02
+     * Generator IDs may be shared by scripts and used by clear handlers.
+     * Release creator nodes only after the complete runtime has finished
+     * teardown. Native nodes and retired identifier lifetimes are retained. */
+    random_node_clear_dynamic();
 }
 
 int Script_Save_Local_Variant(Script *cs, char *namelist[])

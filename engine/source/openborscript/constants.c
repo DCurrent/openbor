@@ -516,6 +516,15 @@ bool mapstrings_transconst(ScriptVariant **varlist, int paramCount)
         ICMPCONST(BIND_PROPERTY_TARGET)
         ICMPCONST(BIND_PROPERTY_END)
 
+        /* Damon V. Caskey - 2026-12-02
+         * Native random nodes share the exact unsigned identity type used by
+         * creator allocations. The default seed is a state, not a node ID.
+         */
+        ICMPCONSTU64(RANDOM_NODE_NONE)
+        ICMPCONSTU64(RANDOM_NODE_GAMEPLAY)
+        ICMPCONSTU64(RANDOM_NODE_AUDIO)
+        ICMPCONSTU64(RANDOM_NODE_DEFAULT_SEED)
+
         /* Recorder commands are exposed by name, including explicit discard. */
         ICMPCONST(A_REC_STOP)
         ICMPCONST(A_REC_REC)

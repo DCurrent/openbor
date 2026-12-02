@@ -10761,11 +10761,15 @@ void frame_sound_cache_collection(const s_frame_sound_collection* const collecti
 * Select one configured sound bit uniformly from a non-zero
 * candidate mask. Rejection avoids modulo bias while keeping
 * random selection on the entity update thread.
+*
+* Damon V. Caskey - 2026-12-02
+* Audio owns its random sequence. Loaded sound candidates and mixer
+* availability must not determine the next gameplay/script random value.
 */
 static uint64_t frame_sound_select_random_status(uint64_t candidate_status) {
     uint64_t candidate_scan;
     uint64_t random_limit;
-    uint64_t random_value;
+    uint32_t random_value = 0;
     unsigned int candidate_count = 0;
     unsigned int candidate_offset;
 
@@ -10783,7 +10787,8 @@ static uint64_t frame_sound_select_random_status(uint64_t candidate_status) {
         - ((UINT64_C(1) << 32) % candidate_count);
 
     do {
-        random_value = rand32();
+        /* The permanent native audio node cannot be destroyed. */
+        (void)random_node_next(RANDOM_NODE_AUDIO, &random_value);
     } while (random_value >= random_limit);
 
     candidate_offset = (unsigned int)(random_value % candidate_count);
