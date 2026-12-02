@@ -10,6 +10,7 @@
 #include <assert.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,14 @@ void *__wrap_checkAlloc(void *pointer, size_t size, const char *function,
     (void)size; (void)function; (void)file; (void)line;
     assert(pointer);
     return pointer;
+}
+
+void borShutdown(int status, const char *format, ...)
+{
+    va_list arguments;
+    (void)status;
+    va_start(arguments, format); vfprintf(stderr, format, arguments); va_end(arguments);
+    abort();
 }
 
 /*
@@ -182,16 +191,21 @@ static void promotion_contract(void)
     CHECK(result.vt == VT_UINTEGER64 && result.ullVal == 1);
 
     left.vt = right.vt = VT_INTEGER;
-    left.lVal = INT32_MAX;
+    left.lVal = INT32_MAX - 1;
     right.lVal = 1;
     sum = ScriptVariant_Add(&left, &right);
-    CHECK(sum && sum->vt == VT_INTEGER64 && sum->llVal == (int64_t)INT32_MAX + 1);
+    CHECK(sum && sum->vt == VT_INTEGER && sum->lVal == INT32_MAX);
     ScriptVariant_Inc_Op(&left);
-    CHECK(left.vt == VT_INTEGER64 && left.llVal == (int64_t)INT32_MAX + 1);
+    CHECK(left.vt == VT_INTEGER && left.lVal == INT32_MAX);
     left.vt = VT_INTEGER;
-    left.lVal = INT32_MIN;
+    left.lVal = INT32_MIN + 1;
     ScriptVariant_Dec_Op(&left);
-    CHECK(left.vt == VT_INTEGER64 && left.llVal == (int64_t)INT32_MIN - 1);
+    CHECK(left.vt == VT_INTEGER && left.lVal == INT32_MIN);
+    /* The operation's operand types determine width. An explicit wide
+     * operand permits values beyond the signed 32-bit range. */
+    left.vt = VT_INTEGER64; left.llVal = INT32_MAX;
+    sum = ScriptVariant_Add(&left, &right);
+    CHECK(sum && sum->vt == VT_INTEGER64 && sum->llVal == (int64_t)INT32_MAX + 1);
 }
 
 static ScriptVariant native_animation(entity *object, s_bind *binding, unsigned source)

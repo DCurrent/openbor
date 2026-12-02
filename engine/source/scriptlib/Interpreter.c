@@ -670,6 +670,20 @@ HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
 #define UNARYOP(x) \
 	x(pInstruction->theRef);
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Value unary operators own their result, just as binary operators do. Their
+ * input can be a retained constant slot, so evaluating !1 or ~1 must never
+ * alter the operand that the next invocation will read. INC/DEC deliberately
+ * keep the existing in-place path used by the parser's assignment sequence.
+ */
+#define VALUEUNARYOP(x) \
+    do { \
+        ScriptVariant_Copy(pInstruction->theVal, pInstruction->theRef); \
+        x(pInstruction->theVal); \
+    } while(0)
+
 
 /******************************************************************************
 *  BINARYOP -- The binary ops( +, -, <, ==, etc. ) all work the same, so this
@@ -809,15 +823,26 @@ HRESULT Interpreter_CompileInstructions(Interpreter *pinterpreter)
         case INC:
             //use the UNARYOP macro to do an AutoDecrement
         case DEC:
-            //use the UNARYOP macro to do a unary plus
-        case POS:
-            //use the UNARYOP macro to do a unary minus
-        case NEG:
-            //use the UNARYOP macro to do a logical not
-        case NOT:
-            //use the UNARYOP macro to do a bitwise not
-        case BIT_NOT:
             COMPILEUNARYOP;
+            break;
+
+            //Compile an independently owned unary result.
+        case POS:
+        case NEG:
+        case NOT:
+        case BIT_NOT:
+            if(pinterpreter->theDataStack.size >= 1)
+            {
+                pSVar1 = Stack_Top(&(pinterpreter->theDataStack));
+                Stack_Pop(&(pinterpreter->theDataStack));
+                Instruction_NewData(pInstruction);
+                pInstruction->theRef = pSVar1;
+                Stack_Push(&(pinterpreter->theDataStack), pInstruction->theVal);
+            }
+            else
+            {
+                hr = E_FAIL;
+            }
             break;
 
             //Use the BINARYOP macro to do a multiply
@@ -1517,24 +1542,24 @@ static INTERPRETER_FORCE_INLINE HRESULT Interpreter_ExecuteInstruction(Interpret
             UNARYOP(ScriptVariant_Dec_Op);
             break;
 
-            //use the UNARYOP macro to do a unary plus
+            //Unary plus returns a separate value.
         case POS:
-            UNARYOP(ScriptVariant_Pos);
+            VALUEUNARYOP(ScriptVariant_Pos);
             break;
 
-            //use the UNARYOP macro to do a unary minus
+            //Unary minus returns a separate value.
         case NEG:
-            UNARYOP(ScriptVariant_Neg);
+            VALUEUNARYOP(ScriptVariant_Neg);
             break;
 
-            //use the UNARYOP macro to do a logical not
+            //Logical NOT returns a separate value.
         case NOT:
-            UNARYOP(ScriptVariant_Boolean_Not);
+            VALUEUNARYOP(ScriptVariant_Boolean_Not);
             break;
 
-            //use the UNARYOP macro to do a bitwise not
+            //Bitwise NOT returns a separate value.
         case BIT_NOT:
-            UNARYOP(ScriptVariant_Bitwise_Not);
+            VALUEUNARYOP(ScriptVariant_Bitwise_Not);
             break;
 
 

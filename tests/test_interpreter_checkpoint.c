@@ -623,7 +623,7 @@ static void mixed_comparison_continuation_contract(void)
     check_comparisons(&signed_value, &unsigned_value, 0, 1, 1, 0, 1, 0);
     check_comparisons(&unsigned_value, &signed_value, 0, 1, 0, 1, 0, 1);
     signed_value.llVal = -1; unsigned_value.ullVal = UINT64_MAX;
-    check_comparisons(&signed_value, &unsigned_value, 0, 1, 1, 0, 1, 0);
+    check_comparisons(&signed_value, &unsigned_value, 1, 0, 0, 0, 1, 1);
     signed_value.llVal = INT64_MAX; unsigned_value.ullVal = (uint64_t)INT64_MAX;
     check_comparisons(&signed_value, &unsigned_value, 1, 0, 0, 0, 1, 1);
     signed_value = integer_value(1); decimal_value.vt = VT_DECIMAL; decimal_value.dblVal = 1.5;
@@ -635,7 +635,8 @@ static void mixed_comparison_continuation_contract(void)
     check_comparisons(&first_text, &same_text, 1, 0, 0, 0, 1, 1);
     check_comparisons(&first_text, &later_text, 0, 1, 1, 0, 1, 0);
     null_pointer.vt = VT_PTR; null_pointer.ptrVal = NULL;
-    check_comparisons(&null_pointer, &null_pointer, 1, 0, 0, 0, 1, 1);
+    CHECK(ScriptVariant_Eq(&null_pointer, &null_pointer)->lVal == 1);
+    CHECK(ScriptVariant_Ne(&null_pointer, &null_pointer)->lVal == 0);
     check_comparisons(&empty, &empty, 1, 0, 0, 0, 0, 0);
     check_comparisons(&first_text, &empty, 0, 1, 0, 0, 0, 0);
     check_comparisons(&empty, &first_text, 0, 1, 0, 0, 0, 0);

@@ -441,6 +441,11 @@ error_object:
 * Mutate a sound object property while routing
 * mask-backed and playback-sensitive fields through
 * their synchronization helpers.
+*
+* Damon V. Caskey - 2026-12-02
+* Unsigned playback fields retain their nonnegative argument domain. Generic
+* C unsigned conversion wraps negative signed values and is insufficient for
+* validating offsets, periods and priorities before the sound helpers run.
 */
 HRESULT openbor_set_sound_property(
     ScriptVariant** varlist,
@@ -481,7 +486,7 @@ HRESULT openbor_set_sound_property(
 
     switch((e_sound_properties)property_index) {
         case SOUND_PROPERTY_LOOP_OFFSET:
-            if(FAILED(ScriptVariant_Unsigned64Value(varlist[argument_value], &unsigned_value)) ||
+            if(FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[argument_value], &unsigned_value)) ||
                !sound_set_channel_loop_offset(channel, unsigned_value)) {
                 goto error_value;
             }
@@ -495,14 +500,14 @@ HRESULT openbor_set_sound_property(
             return S_OK;
 
         case SOUND_PROPERTY_PERIOD:
-            if(FAILED(ScriptVariant_Unsigned64Value(varlist[argument_value], &unsigned_value)) ||
+            if(FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[argument_value], &unsigned_value)) ||
                !sound_set_channel_period(channel, unsigned_value)) {
                 goto error_value;
             }
             return S_OK;
 
         case SOUND_PROPERTY_PRIORITY:
-            if(FAILED(ScriptVariant_Unsigned64Value(varlist[argument_value], &unsigned_value)) ||
+            if(FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[argument_value], &unsigned_value)) ||
                unsigned_value > (uint64_t)UINT_MAX ||
                !sound_set_channel_priority(channel, (unsigned int)unsigned_value)) {
                 goto error_value;
@@ -510,7 +515,7 @@ HRESULT openbor_set_sound_property(
             return S_OK;
 
         case SOUND_PROPERTY_SAMPLE_POSITION:
-            if(FAILED(ScriptVariant_Unsigned64Value(varlist[argument_value], &unsigned_value)) ||
+            if(FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[argument_value], &unsigned_value)) ||
                !sound_set_channel_position(channel, unsigned_value)) {
                 goto error_value;
             }
@@ -567,6 +572,10 @@ error_object:
 *
 * Read and validate the group and owner filters shared by
 * sound-group script operations.
+*
+* Damon V. Caskey - 2026-12-02
+* Require nonnegative filters before conversion so a negative signed value
+* cannot wrap into an owner identity or the all-owners sentinel.
 */
 static bool sound_group_get_script_filter(
     ScriptVariant** varlist,
@@ -575,8 +584,8 @@ static bool sound_group_get_script_filter(
     uint64_t* const owner_id
 ) {
     if(!varlist || !group || !owner_id || paramCount < 2 ||
-       FAILED(ScriptVariant_Unsigned64Value(varlist[0], group)) ||
-       FAILED(ScriptVariant_Unsigned64Value(varlist[1], owner_id)) ||
+       FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[0], group)) ||
+       FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[1], owner_id)) ||
        (*group & ~SOUND_GROUP_ALL)) {
         return false;
     }
@@ -712,7 +721,7 @@ HRESULT openbor_sound_group_offset(
            &group,
            &owner_id
        ) ||
-       FAILED(ScriptVariant_Unsigned64Value(varlist[2], &offset))) {
+       FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[2], &offset))) {
         printf(
             "\nScript error: %s. Invalid group, owner ID, or offset.\n",
             self_name

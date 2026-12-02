@@ -8,11 +8,15 @@
  * their production script entry points, including diagnostic property dumps.
  */
 #include <assert.h>
+#include <float.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "scriptcommon.h"
 
@@ -21,6 +25,23 @@ typedef HRESULT (*storage_setter)(ScriptVariant **, ScriptVariant **const, const
 static unsigned storage_roundtrips;
 static unsigned storage_rejections;
 static unsigned storage_dumps;
+static unsigned storage_fatal_conversions;
+static const float *storage_pending_float;
+static float storage_previous_float;
+
+/* The production numeric guard must reach shutdown before its field changes.
+ * Child processes isolate the fatal path from the rest of this fixture. */
+void borShutdown(int status, const char *format, ...)
+{
+    va_list arguments;
+    (void)status;
+    va_start(arguments, format);
+    vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    if(!storage_pending_float || *storage_pending_float != storage_previous_float)
+        _exit(96);
+    _exit(95);
+}
 
 /*
  * Damon V. Caskey
@@ -120,13 +141,177 @@ static void storage_contract(void *object, size_t size, size_t field_offset,
     assert(storage_read(object, property, get) == value);
     ++storage_roundtrips;
 
-    /* Existing unsigned conversion rejects negatives without a partial write. */
+    /* Integer-to-unsigned conversion follows C modulo arithmetic. */
     memcpy(expected, object, size);
+    value = UINT64_MAX;
+    memcpy(expected + field_offset, &value, sizeof(value));
     argument.vt = VT_INTEGER;
     argument.lVal = -1;
     storage_write(object, property, set, argument);
     assert(memcmp(object, expected, size) == 0);
+    assert(storage_read(object, property, get) == value);
+    ++storage_roundtrips;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Rejected property conversion must be visible to native dispatch and
+ * leave its complete destination unchanged. Exercise actual union types and
+ * storage bounds without allowing a rejected write to look successful.
+ */
+static void storage_reject(const s_property_access_map *map,
+    ScriptVariant *value, const void *storage, size_t size)
+{
+    unsigned char before[size];
+    memcpy(before, storage, size);
+    assert(property_access_set_member(NULL, map, value) == E_FAIL);
+    assert(memcmp(before, storage, size) == 0);
     ++storage_rejections;
+}
+
+static void storage_conversion_contract(void)
+{
+    struct
+    {
+        uint64_t first_guard;
+        LONG integer;
+        void *pointer;
+        unsigned char channel;
+        bool enabled;
+        float decimal;
+        char text[MAX_NAME_LEN];
+        uint64_t last_guard;
+    } storage = {
+        .first_guard = UINT64_MAX, .integer = 123, .pointer = NULL,
+        .channel = 17, .enabled = false, .decimal = 1.25f,
+        .text = "initial", .last_guard = UINT64_C(0x0123456789ABCDEF)
+    };
+    s_property_access_map map = {
+        .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+        .id_string = "fixture field", .field = &storage.integer, .type = VT_INTEGER
+    };
+    ScriptVariant value = {.vt = VT_UINTEGER64, .ullVal = UINT64_MAX};
+    char full[MAX_NAME_LEN + 1];
+    char dynamic_text[8] = "abcdefg", *dynamic = dynamic_text;
+    void *pointer_value = &storage;
+
+    storage_reject(&map, &value, &storage, sizeof(storage));
+    value.vt = VT_PTR; value.ptrVal = pointer_value;
+    storage_reject(&map, &value, &storage, sizeof(storage));
+    storage_reject(&map, NULL, &storage, sizeof(storage));
+    map.type = VT_INTEGER | VT_DECIMAL;
+    storage_reject(&map, &value, &storage, sizeof(storage));
+
+    map.type = VT_PTR; map.field = &storage.pointer;
+    value.vt = VT_INTEGER; value.lVal = 1;
+    storage_reject(&map, &value, &storage, sizeof(storage));
+    value.vt = VT_PTR; value.ptrVal = pointer_value;
+    assert(property_access_set_member(NULL, &map, &value) == S_OK);
+    assert(storage.pointer == pointer_value);
+    value.ptrVal = NULL;
+    assert(property_access_set_member(NULL, &map, &value) == S_OK);
+    assert(storage.pointer == NULL);
+
+    map.type = VT_INTEGER; map.field = &storage.channel;
+    map.config_flags |= PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE;
+    value.vt = VT_INTEGER; value.lVal = -1;
+    assert(property_access_set_member(NULL, &map, &value) == S_OK && storage.channel == 255);
+    value.lVal = 300;
+    assert(property_access_set_member(NULL, &map, &value) == S_OK && storage.channel == 44);
+    map.field = &storage.enabled;
+    map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BOOLEAN;
+    value.lVal = -3;
+    assert(property_access_set_member(NULL, &map, &value) == S_OK && storage.enabled == (bool)-3);
+    value.lVal = 0;
+    assert(property_access_set_member(NULL, &map, &value) == S_OK && storage.enabled == (bool)0);
+
+    map.type = VT_DECIMAL; map.field = &storage.decimal;
+    map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
+    value.vt = VT_DECIMAL; value.dblVal = (double)FLT_MAX;
+    assert(property_access_set_member(NULL, &map, &value) == S_OK && storage.decimal == FLT_MAX);
+    value.vt = VT_PTR; value.ptrVal = pointer_value;
+    storage_reject(&map, &value, &storage, sizeof(storage));
+
+    map.type = VT_STR; map.field = &storage.text;
+    map.config_flags |= PROPERTY_ACCESS_CONFIG_STATIC_LENGTH;
+    value.vt = VT_INTEGER; value.lVal = 17;
+    storage_reject(&map, &value, &storage, sizeof(storage));
+    memset(full, 'x', sizeof(full)); full[MAX_NAME_LEN] = '\0';
+    ScriptVariant_Init(&value);
+    assert(ScriptVariant_ParseStringConstant(&value, full) == S_OK);
+    storage_reject(&map, &value, &storage, sizeof(storage));
+    ScriptVariant_Clear(&value);
+    full[MAX_NAME_LEN - 1] = '\0';
+    assert(ScriptVariant_ParseStringConstant(&value, full) == S_OK);
+    assert(property_access_set_member(NULL, &map, &value) == S_OK);
+    assert(strcmp(storage.text, full) == 0);
+    ScriptVariant_Clear(&value);
+    assert(ScriptVariant_ParseStringConstant(&value, "short") == S_OK);
+    assert(property_access_set_member(NULL, &map, &value) == S_OK);
+    assert(strcmp(storage.text, "short") == 0 && storage.text[MAX_NAME_LEN - 1] == 0);
+
+    map.field = &dynamic; map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
+    assert(property_access_set_member(NULL, &map, &value) == S_OK);
+    assert(dynamic == dynamic_text && strcmp(dynamic, "short") == 0);
+    ScriptVariant_Clear(&value);
+    assert(ScriptVariant_ParseStringConstant(&value, "regrowth") == S_OK);
+    storage_reject(&map, &value, dynamic_text, sizeof(dynamic_text));
+    dynamic = NULL;
+    storage_reject(&map, &value, &dynamic, sizeof(dynamic));
+    ScriptVariant_Clear(&value);
+    assert(storage.first_guard == UINT64_MAX);
+    assert(storage.last_guard == UINT64_C(0x0123456789ABCDEF));
+}
+
+static void storage_fatal_float_contract(void)
+{
+    const double values[] = {
+        nextafter((double)FLT_MAX, INFINITY), -(double)FLT_MAX * 2.0,
+        INFINITY, -INFINITY, NAN
+    };
+    unsigned index;
+
+    for(index = 0; index < sizeof(values) / sizeof(values[0]); ++index)
+    {
+        int output[2], status;
+        pid_t child;
+        char diagnostic[4096];
+        size_t used = 0;
+        ssize_t count;
+        assert(pipe(output) == 0);
+        assert(fflush(NULL) == 0);
+        child = fork();
+        assert(child >= 0);
+        if(!child)
+        {
+            float field = 17.25f;
+            s_property_access_map map = {
+                .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+                .id_string = "fixture float", .field = &field, .type = VT_DECIMAL
+            };
+            ScriptVariant argument = {.vt = VT_DECIMAL, .dblVal = values[index]};
+            close(output[0]);
+            assert(dup2(output[1], STDERR_FILENO) >= 0);
+            close(output[1]);
+            storage_pending_float = &field;
+            storage_previous_float = field;
+            property_access_set_member(NULL, &map, &argument);
+            _exit(97);
+        }
+        close(output[1]);
+        while((count = read(output[0], diagnostic + used, sizeof(diagnostic) - used - 1)) > 0)
+        {
+            used += (size_t)count;
+            assert(used < sizeof(diagnostic) - 1);
+        }
+        diagnostic[used] = '\0';
+        assert(count == 0 && close(output[0]) == 0);
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 95);
+        assert(strstr(diagnostic, "property float conversion"));
+        ++storage_fatal_conversions;
+    }
 }
 
 /*
@@ -214,10 +399,13 @@ int main(void)
         storage_dump(&config, sizeof(config), global_offsets[i], global_names[i],
                      openbor_get_global_config_property);
     }
-    assert(storage_roundtrips == 24 && storage_rejections == 3 && storage_dumps == 3);
+    storage_conversion_contract();
+    storage_fatal_float_contract();
+    assert(storage_roundtrips == 27 && storage_rejections == 10 && storage_dumps == 3 && storage_fatal_conversions == 5);
+    StrCache_Clear();
     printf("property storage script checks passed: %u full-width roundtrips, "
-           "%u negative-input preservation checks, %u production dumps; "
+           "%u rejected writes, %u production dumps, %u fatal float conversions; "
            "binding/global neighbors preserved\n",
-           storage_roundtrips, storage_rejections, storage_dumps);
+           storage_roundtrips, storage_rejections, storage_dumps, storage_fatal_conversions);
     return 0;
 }

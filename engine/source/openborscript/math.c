@@ -16,10 +16,35 @@
 #include "scriptcommon.h"
 #include "ScriptVariantInteger.h"
 
+#include <float.h>
 #include <stdint.h>
 #include <math.h>
 
 #define MATH_PI 3.14159265358979323846264338327950288
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Native math entry points have fixed arity. Reject invalid calls before
+ * indexing the argument table or dereferencing the caller's return slot;
+ * the script dispatcher turns E_FAIL into a logged fatal script exception.
+ */
+static bool math_arguments(ScriptVariant **arguments, ScriptVariant **result,
+    int count, int required, const char *operation)
+{
+    int index;
+    if(count != required || !arguments || !result || !*result) {
+        printf("Script error: %s requires exactly %d numeric argument(s).\n", operation, required);
+        return false;
+    }
+    for(index = 0; index < required; ++index) {
+        if(!arguments[index]) {
+            printf("Script error: %s received a missing numeric argument.\n", operation);
+            return false;
+        }
+    }
+    return true;
+}
 
 /*
 * Caskey, Damon V.
@@ -69,18 +94,33 @@ static HRESULT math_angle_index(ScriptVariant *var, int *pindex)
 * results when possible and promotes to 64-bit
 * integer carriers when needed.
 */
-static HRESULT math_set_truncated_integer(ScriptVariant *pretvar, DOUBLE value)
+static HRESULT math_set_truncated_integer(ScriptVariant *pretvar, DOUBLE value,
+    const char *operation)
 {
     DOUBLE truncated;
+    const ScriptVariant source = {.vt = VT_DECIMAL, .dblVal = value};
 
-    if (!pretvar || !isfinite((double)value)) {
+    if (!pretvar) {
+        return E_FAIL;
+    }
+
+    if (!isfinite((double)value)) {
+        ScriptVariant_NumericError(operation,
+            "nonfinite decimal cannot become an integer", &source, NULL);
         return E_FAIL;
     }
 
     truncated = trunc(value);
 
-    if (truncated >= (DOUBLE)LONG_MIN &&
-        truncated <= (DOUBLE)LONG_MAX) {
+    /*
+     * Damon V. Caskey
+     * 2026-12-02
+     * LONG is the script's int32_t carrier, even when the host's long is
+     * 64-bit. Test its actual range before the conversion so Linux and
+     * Windows use the same result type and never perform an invalid cast.
+     */
+    if (truncated >= (DOUBLE)INT32_MIN &&
+        truncated <= (DOUBLE)INT32_MAX) {
 
         ScriptVariant_ChangeType(pretvar, VT_INTEGER);
         pretvar->lVal = (LONG)truncated;
@@ -103,7 +143,62 @@ static HRESULT math_set_truncated_integer(ScriptVariant *pretvar, DOUBLE value)
         return S_OK;
     }
 
+    ScriptVariant_NumericError(operation,
+        "decimal result is outside the available integer range", &source, NULL);
     return E_FAIL;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Integer-to-unsigned conversion follows C modulo rules. That conversion is
+ * not a sign test: native pow() must still route negative bases/exponents to
+ * its documented signed or decimal path instead of treating them as large
+ * positive operands.
+ */
+static bool math_nonnegative_integer(const ScriptVariant *value, uint64_t *result)
+{
+    if (!value || !result) return false;
+    switch (value->vt)
+    {
+    case VT_INTEGER:
+        if (value->lVal < 0) return false;
+        *result = (uint64_t)value->lVal;
+        return true;
+    case VT_INTEGER64:
+        if (value->llVal < 0) return false;
+        *result = (uint64_t)value->llVal;
+        return true;
+    case VT_UINTEGER64:
+        *result = value->ullVal;
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Preserve the established multiply-then-divide rounding order for degree
+ * angles, but reject a finite input before its intermediate multiplication
+ * can overflow. Nonfinite library-domain behavior remains unchanged here.
+ */
+static HRESULT math_angle_to_radians(DOUBLE degrees, DOUBLE *radians,
+    const char *operation)
+{
+    const DOUBLE limit = DBL_MAX / MATH_PI;
+    const DOUBLE magnitude = fabs(degrees);
+    /* The quotient can round upward. fma computes the boundary residual
+     * without first overflowing the product that we are trying to validate. */
+    if (isfinite(degrees) && (magnitude > limit ||
+        (magnitude == limit && fma(magnitude, MATH_PI, -DBL_MAX) > 0.0)))
+    {
+        printf("\nScript error: %s degree angle overflows the radian conversion.\n", operation);
+        return E_FAIL;
+    }
+    *radians = degrees * MATH_PI / 180.0;
+    return S_OK;
 }
 
 /*
@@ -117,6 +212,8 @@ static HRESULT math_set_truncated_integer(ScriptVariant *pretvar, DOUBLE value)
 */
 HRESULT math_sin(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "sin")) return E_FAIL;
+
     int index;
 
     if (math_angle_index(varlist[0], &index) == S_OK)
@@ -141,6 +238,8 @@ HRESULT math_sin(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCoun
 */
 HRESULT math_cos(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "cos")) return E_FAIL;
+
     int index;
 
     if (math_angle_index(varlist[0], &index) == S_OK)
@@ -162,12 +261,15 @@ HRESULT math_cos(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCoun
 */
 HRESULT math_scos(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "scos")) return E_FAIL;
+
     DOUBLE dbltemp;
 
-    if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[0], &dbltemp)))
+    if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[0], &dbltemp)) &&
+        SUCCEEDED(math_angle_to_radians(dbltemp, &dbltemp, "scos")))
     {
         ScriptVariant_ChangeType(*pretvar, VT_DECIMAL);
-        (*pretvar)->dblVal = (DOUBLE)cos(dbltemp*MATH_PI/180.0);
+        (*pretvar)->dblVal = (DOUBLE)cos(dbltemp);
         return S_OK;
     }
     *pretvar = NULL;
@@ -182,6 +284,8 @@ HRESULT math_scos(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCo
 */
 HRESULT math_sqrt(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "sqrt")) return E_FAIL;
+
     DOUBLE dbltemp;
 
     if (ScriptVariant_DecimalValue(varlist[0], &dbltemp) == S_OK &&
@@ -286,7 +390,7 @@ static int math_pow_unsigned64(uint64_t base, uint64_t exponent, uint64_t *resul
 *
 * Examples:
 * pow(2, 8)   -> VT_INTEGER
-* pow(2, 32)  -> VT_INTEGER64 or VT_UINTEGER64 depending setter policy/LONG size
+* pow(2, 32)  -> VT_UINTEGER64
 * pow(2, 63)  -> VT_UINTEGER64
 * pow(-2, 63) -> VT_INTEGER64
 * pow(2, -1)  -> VT_DECIMAL
@@ -294,6 +398,8 @@ static int math_pow_unsigned64(uint64_t base, uint64_t exponent, uint64_t *resul
 */
 HRESULT math_pow(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 2, "pow")) return E_FAIL;
+
     /*
     * Decimal path preserves legacy floating-point
     * behavior when either operand is decimal.
@@ -325,8 +431,8 @@ HRESULT math_pow(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCoun
         uint64_t exponent;
         uint64_t result;
 
-        if (ScriptVariant_Unsigned64Value(varlist[0], &base) == S_OK &&
-            ScriptVariant_Unsigned64Value(varlist[1], &exponent) == S_OK &&
+        if (math_nonnegative_integer(varlist[0], &base) &&
+            math_nonnegative_integer(varlist[1], &exponent) &&
             math_pow_unsigned64(base, exponent, &result)) {
 
             ScriptVariant_SetUnsignedIntegerResult(*pretvar, result, 0);
@@ -383,6 +489,8 @@ HRESULT math_pow(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCoun
 */
 HRESULT math_asin(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "asin")) return E_FAIL;
+
     DOUBLE dbltemp;
 
     if (ScriptVariant_DecimalValue(varlist[0], &dbltemp) == S_OK)
@@ -412,12 +520,15 @@ HRESULT math_asin(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCou
 */
 HRESULT math_ssin(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "ssin")) return E_FAIL;
+
     DOUBLE dbltemp;
 
-    if (ScriptVariant_DecimalValue(varlist[0], &dbltemp) == S_OK)
+    if (ScriptVariant_DecimalValue(varlist[0], &dbltemp) == S_OK &&
+        math_angle_to_radians(dbltemp, &dbltemp, "ssin") == S_OK)
     {
         ScriptVariant_ChangeType(*pretvar, VT_DECIMAL);
-        (*pretvar)->dblVal = (DOUBLE)sin(dbltemp * MATH_PI / 180.0);
+        (*pretvar)->dblVal = (DOUBLE)sin(dbltemp);
         return S_OK;
     }
 
@@ -434,6 +545,8 @@ HRESULT math_ssin(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCou
 */
 HRESULT math_acos(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "acos")) return E_FAIL;
+
     DOUBLE dbltemp;
 
     if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[0], &dbltemp))) {
@@ -458,6 +571,8 @@ HRESULT math_acos(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCo
 */
 HRESULT math_atan(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "atan")) return E_FAIL;
+
     DOUBLE dbltemp;
 
     if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[0], &dbltemp)))
@@ -478,6 +593,8 @@ HRESULT math_atan(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCo
 */
 HRESULT math_atan2(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 2, "atan2")) return E_FAIL;
+
     DOUBLE y_temp;
     DOUBLE x_temp;
 
@@ -504,6 +621,8 @@ HRESULT math_atan2(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCo
 */
 HRESULT math_angle(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 2, "angle")) return E_FAIL;
+
     DOUBLE y;
     DOUBLE x;
     DOUBLE degrees;
@@ -536,6 +655,8 @@ HRESULT math_angle(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCo
 */
 HRESULT math_floor(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "floor")) return E_FAIL;
+
     DOUBLE dbltemp;
 
     switch (varlist[0]->vt) {
@@ -550,7 +671,7 @@ HRESULT math_floor(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCo
     }
 
     if (ScriptVariant_DecimalValue(varlist[0], &dbltemp) == S_OK &&
-        math_set_truncated_integer(*pretvar, (DOUBLE)floor((double)dbltemp)) == S_OK) {
+        math_set_truncated_integer(*pretvar, (DOUBLE)floor((double)dbltemp), "floor") == S_OK) {
         return S_OK;
     }
 
@@ -568,6 +689,8 @@ HRESULT math_floor(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCo
 */
 HRESULT math_ceil(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "ceil")) return E_FAIL;
+
     DOUBLE dbltemp;
 
     switch (varlist[0]->vt) {
@@ -582,7 +705,7 @@ HRESULT math_ceil(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCou
     }
 
     if (ScriptVariant_DecimalValue(varlist[0], &dbltemp) == S_OK &&
-        math_set_truncated_integer(*pretvar, (DOUBLE)ceil((double)dbltemp)) == S_OK) {
+        math_set_truncated_integer(*pretvar, (DOUBLE)ceil((double)dbltemp), "ceil") == S_OK) {
         return S_OK;
     }
 
@@ -600,10 +723,30 @@ HRESULT math_ceil(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCou
 */
 HRESULT math_trunc(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "trunc")) return E_FAIL;
+
     DOUBLE dbltemp;
 
+    /*
+     * Damon V. Caskey
+     * 2026-12-02
+     * Integer input is already truncated. Preserve its exact carrier and bits:
+     * converting a 64-bit value to double and back can lose low bits or turn
+     * UINT64_MAX into the unrepresentable decimal 2^64.
+     */
+    switch (varlist[0]->vt) {
+        case VT_INTEGER:
+        case VT_INTEGER64:
+        case VT_UINTEGER64:
+            ScriptVariant_Copy(*pretvar, varlist[0]);
+            return S_OK;
+
+        default:
+            break;
+    }
+
     if (ScriptVariant_DecimalValue(varlist[0], &dbltemp) == S_OK &&
-        math_set_truncated_integer(*pretvar, dbltemp) == S_OK) {
+        math_set_truncated_integer(*pretvar, dbltemp, "trunc") == S_OK) {
         return S_OK;
     }
 
@@ -619,6 +762,8 @@ HRESULT math_trunc(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCo
 */
 HRESULT math_round(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "round")) return E_FAIL;
+
     DOUBLE dbltemp;
 
     if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[0], &dbltemp)))
@@ -648,6 +793,8 @@ HRESULT math_round(ScriptVariant **varlist , ScriptVariant **pretvar, int paramC
 */
 HRESULT math_abs(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    if(!math_arguments(varlist, pretvar, paramCount, 1, "abs")) return E_FAIL;
+
     DOUBLE dbltemp;
     int64_t signed_value;
     uint64_t magnitude;

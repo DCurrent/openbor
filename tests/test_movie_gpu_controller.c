@@ -9,6 +9,7 @@
  * metadata transitions without exposing test hooks in the engine interface.
  */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,22 @@ static unsigned draw_calls, capture_calls, setup_calls, release_calls;
 static unsigned rejected_selectors;
 static int gpu_result = 1;
 static uint64_t fake_time = 1000;
+
+/*
+ * Damon V. Caskey - 2026-12-02
+ * Keep unexpected production numeric faults fatal in this standalone host.
+ * Printing the original diagnostic makes a conversion regression visible;
+ * returning would incorrectly allow an undefined operation to continue.
+ */
+void borShutdown(int status, const char *format, ...)
+{
+    va_list arguments;
+    (void)status;
+    va_start(arguments, format);
+    vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    abort();
+}
 
 /* Damon V. Caskey - 2026-11-15: fail clearly on fixture allocation failure. */
 void *__wrap_checkAlloc(void *pointer, size_t size, const char *function,

@@ -57,8 +57,13 @@ static HRESULT recording_script_failure(ScriptVariant **result,
     return E_FAIL;
 }
 
-/* Selectors and Boolean policy values must be exact integers. Reject
- * fractions, strings and pointer tokens before any numeric conversion. */
+/*
+ * Damon V. Caskey - 2026-12-02
+ * Selectors and Boolean policy values must be nonnegative exact integers.
+ * Generic C unsigned conversion wraps negative signed values, which must not
+ * turn an invalid selector into a large valid limit or session policy value.
+ * Reject fractions, strings and pointer tokens before numeric conversion.
+ */
 static int recording_script_number(ScriptVariant *argument,
     uint64_t maximum, uint64_t *value)
 {
@@ -67,7 +72,7 @@ static int recording_script_number(ScriptVariant *argument,
     {
         return 0;
     }
-    return SUCCEEDED(ScriptVariant_Unsigned64Value(argument, value)) &&
+    return SUCCEEDED(ScriptVariant_NonnegativeUnsigned64Value(argument, value)) &&
         *value <= maximum;
 }
 

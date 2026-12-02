@@ -478,6 +478,11 @@ error:
 *
 * Route writable properties through lifecycle-aware helpers so
 * clocks, decoding, scaling, and composition remain synchronized.
+*
+* Damon V. Caskey - 2026-12-02
+* Dimensions and playback positions retain their nonnegative domain before
+* unsigned conversion. C's defined modulo conversion must not reinterpret a
+* negative signed argument as an enormous dimension or seek position.
 */
 HRESULT openbor_movie_set_property(
     ScriptVariant **varlist,
@@ -509,7 +514,7 @@ HRESULT openbor_movie_set_property(
                 movie_playback_set_black_filter(playback, integer_value != 0);
             break;
         case MOVIE_PROPERTY_HEIGHT:
-            result = SUCCEEDED(ScriptVariant_Unsigned64Value(varlist[2], &unsigned_value)) &&
+            result = SUCCEEDED(ScriptVariant_NonnegativeUnsigned64Value(varlist[2], &unsigned_value)) &&
                 movie_playback_set_height(playback, unsigned_value);
             break;
         case MOVIE_PROPERTY_INTERRUPT:
@@ -529,7 +534,7 @@ HRESULT openbor_movie_set_property(
                 movie_playback_set_paused(playback, integer_value != 0);
             break;
         case MOVIE_PROPERTY_POSITION:
-            result = SUCCEEDED(ScriptVariant_Unsigned64Value(varlist[2], &unsigned_value)) &&
+            result = SUCCEEDED(ScriptVariant_NonnegativeUnsigned64Value(varlist[2], &unsigned_value)) &&
                 movie_playback_set_position(playback, unsigned_value, savedata.musicvol);
             break;
         case MOVIE_PROPERTY_REPEAT:
@@ -541,7 +546,7 @@ HRESULT openbor_movie_set_property(
                 movie_playback_set_speed(playback, decimal_value);
             break;
         case MOVIE_PROPERTY_WIDTH:
-            result = SUCCEEDED(ScriptVariant_Unsigned64Value(varlist[2], &unsigned_value)) &&
+            result = SUCCEEDED(ScriptVariant_NonnegativeUnsigned64Value(varlist[2], &unsigned_value)) &&
                 movie_playback_set_width(playback, unsigned_value);
             break;
         case MOVIE_PROPERTY_RESAMPLE:

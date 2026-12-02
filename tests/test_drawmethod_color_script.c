@@ -9,6 +9,7 @@
  * 2026-11-29: preserve byte-sized channel access across all script routes.
  */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,22 @@
 #undef malloc
 #undef calloc
 #undef realloc
+
+/*
+ * Damon V. Caskey - 2026-12-02
+ * Numeric faults terminate the engine before an unsafe operation. Preserve
+ * that boundary in this standalone host: print the production diagnostic and
+ * abort, so an unexpected fault cannot be mistaken for an ordinary API error.
+ */
+void borShutdown(int status, const char *format, ...)
+{
+    va_list arguments;
+    (void)status;
+    va_start(arguments, format);
+    vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    abort();
+}
 
 const s_drawmethod plainmethod = {
     .config = DRAWMETHOD_CONFIG_ENABLED,

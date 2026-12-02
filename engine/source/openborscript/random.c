@@ -32,8 +32,10 @@ static int random_script_arguments(ScriptVariant **arguments,
 
 /*
  * Damon V. Caskey - 2026-12-02
- * Decimal conversion can truncate or lose precision. Require exact integer
- * variants before the unsigned conversion rejects negative signed values.
+ * Node identities and seed/state arguments must be nonnegative exact integers.
+ * Keep that API domain separate from C's signed-to-unsigned modulo conversion:
+ * accepting a negative signed value here could select an unintended identity.
+ * Decimal conversion can also truncate or lose precision, so reject it first.
  */
 static int random_script_unsigned_argument(ScriptVariant *argument,
     uint64_t *value)
@@ -43,7 +45,7 @@ static int random_script_unsigned_argument(ScriptVariant *argument,
     {
         return 0;
     }
-    return SUCCEEDED(ScriptVariant_Unsigned64Value(argument, value));
+    return SUCCEEDED(ScriptVariant_NonnegativeUnsigned64Value(argument, value));
 }
 
 static HRESULT random_script_failure(ScriptVariant **result,

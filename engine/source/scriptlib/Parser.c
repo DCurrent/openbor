@@ -66,14 +66,18 @@ void Parser_ParseText(Parser *pparser, pp_context *pcontext, List *pIList, LPSTR
     pparser->errorFound = FALSE;
     Lexer_Init(&(pparser->theLexer), pcontext, path, scriptText, thePosition );
 
-    //Get the first token from the CLexer.
-    Lexer_GetNextToken(&(pparser->theLexer), &(pparser->theNextToken));
-
     //Setup the instruction list so we can add instructions.
     pparser->pIList = pIList;
 
     //Make sure we're pointing at the end of that list
     List_GotoLast(pparser->pIList);
+
+    // Failed first tokens must not reuse the previous parse's lookahead.
+    if(FAILED(Lexer_GetNextToken(&(pparser->theLexer), &(pparser->theNextToken))))
+    {
+        pparser->errorFound = TRUE;
+        return;
+    }
 
     if(!pparser->isImport && testpackfile("data/scripts/openbor.h", packfile) >= 0)
     {
@@ -82,7 +86,7 @@ void Parser_ParseText(Parser *pparser, pp_context *pcontext, List *pIList, LPSTR
 
     //Parse the script text until you reach the end of the file, or until
     //an error occurs.
-    while( pparser->theNextToken.theType != TOKEN_EOF )
+    while(!pparser->errorFound && pparser->theNextToken.theType != TOKEN_EOF)
     {
         Parser_External_decl(pparser );
     }
@@ -126,14 +130,18 @@ void Parser_ParseExpression(Parser *pparser, List *pIList, LPSTR scriptText,
     pparser->errorFound = FALSE;
     Lexer_Init(&(pparser->theLexer), pparser->theLexer.preprocessor.ctx, path, expressionText, thePosition );
 
-    //Get the first token from the CLexer.
-    Lexer_GetNextToken(&(pparser->theLexer), &(pparser->theNextToken));
-
     //Setup the instruction list so we can add instructions.
     pparser->pIList = pIList;
 
     //Make sure we're pointing at the end of that list
     List_GotoLast(pparser->pIList);
+
+    if(FAILED(Lexer_GetNextToken(&(pparser->theLexer), &(pparser->theNextToken))))
+    {
+        pparser->errorFound = TRUE;
+        free(expressionText);
+        return;
+    }
 
     //Parse the expression
     Parser_Expr(pparser);
@@ -1404,6 +1412,52 @@ void Parser_Cond_expr2(Parser *pparser )
     }
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Logical operands have a sequencing boundary: a decisive left value skips
+ * the entire right expression, including its calls and numeric faults. Use
+ * the existing conditional-expression temporary/label machinery instead of
+ * emitting an eager binary opcode. Initialize the temporary on every path
+ * before testing the left value, so retained instruction storage cannot leak
+ * the previous invocation's Boolean into a skipped right-hand branch.
+ */
+static void Parser_Logical_short_circuit(Parser *pparser, int logical_or)
+{
+    Label endLabel = Parser_CreateLabel(pparser);
+    Label varName = Parser_CreateLabel(pparser);
+    Token variable, initial;
+    TEXTPOS pos = {0, 0};
+
+    Token_Init(&variable, TOKEN_IDENTIFIER, varName, pos, 0);
+    Token_Init(&initial, TOKEN_INTCONSTANT, logical_or ? "1" : "0", pos, 0);
+    Parser_AddInstructionViaToken(pparser, DATA, &variable, NULL);
+    Parser_AddInstructionViaToken(pparser, CONSTINT, &initial, NULL);
+    Parser_AddInstructionViaToken(pparser, SAVE, &variable, NULL);
+    Parser_Match(pparser);
+    Parser_AddInstructionViaLabel(pparser,
+        logical_or ? Branch_TRUE : Branch_FALSE, endLabel, NULL);
+
+    if(logical_or)
+        Parser_Log_and_expr(pparser);
+    else
+        Parser_Bit_or_expr(pparser);
+
+    if(!pparser->errorFound)
+    {
+        /* Two typed truth operations normalize any supported RHS value to
+         * VT_INTEGER 0/1 without mutating its original instruction slot. */
+        Parser_AddInstructionViaToken(pparser, NOT, NULL, NULL);
+        Parser_AddInstructionViaToken(pparser, NOT, NULL, NULL);
+        Parser_AddInstructionViaToken(pparser, SAVE, &variable, NULL);
+        Parser_AddInstructionViaToken(pparser, NOOP, NULL, endLabel);
+        Parser_AddInstructionViaToken(pparser, LOAD, &variable, NULL);
+    }
+
+    free(endLabel);
+    free(varName);
+}
+
 void Parser_Log_or_expr(Parser *pparser )
 {
     if (ParserSet_First(&(pparser->theParserSet), log_and_expr, pparser->theNextToken.theType ))
@@ -1421,9 +1475,8 @@ void Parser_Log_or_expr2(Parser *pparser )
 {
     if (Parser_Check(pparser, TOKEN_OR_OP ))
     {
-        Parser_Match(pparser);
-        Parser_Log_and_expr(pparser );
-        Parser_AddInstructionViaToken(pparser, OR, (Token *)NULL, NULL );
+        Parser_Logical_short_circuit(pparser, 1);
+        if(pparser->errorFound) return;
         Parser_Log_or_expr2(pparser );
     }
     else if (ParserSet_Follow(&(pparser->theParserSet), log_or_expr2, pparser->theNextToken.theType )) {}
@@ -1450,9 +1503,8 @@ void Parser_Log_and_expr2(Parser *pparser )
 {
     if (Parser_Check(pparser, TOKEN_AND_OP ))
     {
-        Parser_Match(pparser);
-        Parser_Bit_or_expr(pparser );
-        Parser_AddInstructionViaToken(pparser, AND, (Token *)NULL, NULL );
+        Parser_Logical_short_circuit(pparser, 0);
+        if(pparser->errorFound) return;
         Parser_Log_and_expr2( pparser);
     }
     else if (ParserSet_Follow(&(pparser->theParserSet), log_and_expr2, pparser->theNextToken.theType )) {}
@@ -1819,7 +1871,6 @@ void Parser_Mult_expr2(Parser *pparser )
 
 void Parser_Unary_expr(Parser *pparser )
 {
-    static CHAR buf[MAX_TOKEN_LENGTH + 2];
     Instruction *pInstruction = NULL;
 
     if (ParserSet_First(&(pparser->theParserSet), postfix_expr, pparser->theNextToken.theType ))
@@ -1848,18 +1899,49 @@ void Parser_Unary_expr(Parser *pparser )
     {
         Parser_Match(pparser);
         Parser_Unary_expr( pparser);
+        if(pparser->errorFound) return;
+        /* Damon V. Caskey, 2026-12-02. Unary plus preserves the numeric
+         * carrier, but must still pass through the runtime type check. */
+        Parser_AddInstructionViaToken(pparser, POS, (Token *)NULL, NULL );
     }
     else if (Parser_Check(pparser, TOKEN_SUB ))
     {
         Parser_Match(pparser);
         Parser_Unary_expr(pparser );
+        if(pparser->errorFound) return;
         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
-        if(pInstruction->OpCode == CONSTINT ||
-                pInstruction->OpCode == CONSTDBL )
+        if(!pInstruction)
         {
-            //convert to negative constant
-            sprintf(buf, "-%s", pInstruction->theToken->theSource);
-            strcpy(pInstruction->theToken->theSource, buf);
+            Parser_Error(pparser, unary_expr );
+            return;
+        }
+        if((pInstruction->OpCode == CONSTINT || pInstruction->OpCode == CONSTDBL) &&
+           pInstruction->theToken && pInstruction->theToken->theSource[0] != '-' &&
+           pInstruction->theToken->theSource[0] != '+')
+        {
+            /*
+             * Damon V. Caskey
+             * 2026-12-02
+             * Keep direct negative literal folding so a signed minimum can
+             * be parsed without first requiring its positive magnitude to
+             * fit the signed carrier. Bound the extra byte before moving
+             * the text. Repeated unary minus must execute NEG instead of
+             * constructing malformed literal text such as "--1".
+             */
+            CHAR *source = pInstruction->theToken->theSource;
+            const size_t capacity = sizeof(pInstruction->theToken->theSource);
+            const CHAR *terminator = memchr(source, '\0', capacity);
+            size_t length;
+
+            if(!terminator || (length = (size_t)(terminator - source)) >= capacity - 1)
+            {
+                pp_error(&(pparser->theLexer.preprocessor),
+                    "Negated numeric literal exceeds the token capacity");
+                pparser->errorFound = TRUE;
+                return;
+            }
+            memmove(source + 1, source, length + 1);
+            source[0] = '-';
         }
         else if(pInstruction->OpCode == CONSTSTR)
         {
@@ -1875,53 +1957,15 @@ void Parser_Unary_expr(Parser *pparser )
     {
         Parser_Match(pparser);
         Parser_Unary_expr(pparser );
-        pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
-        if(pInstruction->OpCode == CONSTINT || pInstruction->OpCode == CONSTDBL)
-        {
-            int constvar = !(atoi(pInstruction->theToken->theSource));
-            sprintf(buf, "%d", constvar);
-            strcpy(pInstruction->theToken->theSource, buf);
-        }
-        else if(pInstruction->OpCode == CONSTSTR)
-        {
-            /*
-            * String constants are materialized when emitted so
-            * long literal source does not outlive its lexer view.
-            * Preserve the legacy leading-! string result in the
-            * dynamically sized runtime representation.
-            */
-            if(pInstruction->theVal && pInstruction->theVal->vt == VT_STR)
-            {
-                const CHAR *value = StrCache_Get(pInstruction->theVal->strVal);
-                size_t value_length = strlen(value);
-                CHAR *prefixed_value = malloc(value_length + 2);
-
-                prefixed_value[0] = '!';
-                memcpy(prefixed_value + 1, value, value_length + 1);
-                ScriptVariant_Clear(pInstruction->theVal);
-                if(FAILED(ScriptVariant_ParseStringConstant(
-                        pInstruction->theVal,
-                        prefixed_value)))
-                {
-                    pp_error(
-                        &(pparser->theLexer.preprocessor),
-                        "String result exceeds the maximum length of %u characters",
-                        MAX_SCRIPT_STRING_LENGTH
-                    );
-                    pparser->errorFound = TRUE;
-                }
-                free(prefixed_value);
-            }
-            else
-            {
-                sprintf(buf, "!%s", pInstruction->theToken->theSource);
-                strcpy(pInstruction->theToken->theSource, buf);
-            }
-        }
-        else
-        {
-            Parser_AddInstructionViaToken(pparser, NOT, (Token *)NULL, NULL );
-        }
+        if(pparser->errorFound) return;
+        /*
+         * Damon V. Caskey
+         * 2026-12-02
+         * All operands use the same typed truth operation. atoi() cannot
+         * evaluate decimal or full-width integer literals, and logical NOT
+         * of a string must yield an integer Boolean rather than new text.
+         */
+        Parser_AddInstructionViaToken(pparser, NOT, (Token *)NULL, NULL );
     }
     else if (Parser_Check(pparser, TOKEN_BITWISE_NOT ))
     {
@@ -2199,15 +2243,16 @@ const char  *_production_error_message(Parser *pparser, PRODUCTION offender)
 
 void Parser_Error2(Parser *pparser, PRODUCTION offender, const char *offenderStr )
 {
+    pparser->errorFound = TRUE;
+    if(offender == error || pparser->theLexer.errorFound)
+        return;
+
     //Report the offending token to the error handler, along with the production
     //it offended in.
-    if (offender != error)
-        pp_error(&(pparser->theLexer.preprocessor), "%s '%s' (in production '%s')",
-                 _production_error_message(pparser, offender), pparser->theNextToken.theSource, offenderStr);
+    pp_error(&(pparser->theLexer.preprocessor), "%s '%s' (in production '%s')",
+             _production_error_message(pparser, offender), pparser->theNextToken.theSource, offenderStr);
 
-    pparser->errorFound = TRUE;
-
-    if (offender == error)
+    if(pparser->theNextToken.theType == TOKEN_EOF)
         return;
 
     //The script is obviously not valid, but it's good to try and find all the
@@ -2215,7 +2260,10 @@ void Parser_Error2(Parser *pparser, PRODUCTION offender, const char *offenderStr
     //grabbing tokens until we find one we can use
     do
     {
-        while (!SUCCEEDED(Lexer_GetNextToken(&(pparser->theLexer), &(pparser->theNextToken))));
+        /* Hard failures are terminal. Retrying the same oversized numeric
+         * token used to spin forever and repeat its diagnostic indefinitely. */
+        if(FAILED(Lexer_GetNextToken(&(pparser->theLexer), &(pparser->theNextToken))))
+            return;
         if (pparser->theNextToken.theType == TOKEN_EOF)
         {
             break;

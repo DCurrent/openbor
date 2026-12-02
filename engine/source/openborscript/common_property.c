@@ -1,5 +1,7 @@
 #include "scriptcommon.h"
+#include <float.h>
 #include <inttypes.h>
+#include <math.h>
 
 /*
  * Damon V. Caskey
@@ -303,15 +305,27 @@ HRESULT property_access_get_member(const s_property_access_map* property_map, Sc
 * map from value argument and its property 
 * type.
 */
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Validate the complete conversion before writing a property. Returning
+ * success after a refused conversion hides a script error and leaves replay
+ * dependent on an earlier value. Native dispatch propagates E_FAIL as a
+ * script exception. Read the union only after establishing its actual type.
+ */
 HRESULT property_access_set_member(const void* const acting_object, const s_property_access_map* property_map, ScriptVariant* acting_value) {
 
     LONG    temp_int;
     DOUBLE  temp_float;
-    char temp_buffer[MAX_NAME_LEN];
+    char temp_buffer[MAX_NAME_LEN] = {0};
     int64_t temp_int64;
     uint64_t temp_uint64;
+    ScriptVariantStringView text;
+    char *destination;
+
+    (void)acting_object;
     
-    if (property_map == NULL || property_map->field == NULL) {
+    if (property_map == NULL || property_map->field == NULL || acting_value == NULL) {
         printf("\n\n Error: Null pointer passed to a property access set function. \n");
         return E_FAIL;
     }
@@ -326,60 +340,78 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
 
         case VT_INTEGER:
 
-            if (SUCCEEDED(ScriptVariant_IntegerValue(acting_value, &temp_int))) {
-
-                property_access_set_property_integer(property_map, temp_int);
-            }
-            break;
+            if (FAILED(ScriptVariant_IntegerValue(acting_value, &temp_int)))
+                goto invalid_value;
+            property_access_set_property_integer(property_map, temp_int);
+            return S_OK;
 
         case VT_INTEGER64:
 
-            if (SUCCEEDED(ScriptVariant_Integer64Value(acting_value, &temp_int64))) {
-
-                *(int64_t*)property_map->field = temp_int64;
-            }
-            break;
+            if (FAILED(ScriptVariant_Integer64Value(acting_value, &temp_int64)))
+                goto invalid_value;
+            *(int64_t*)property_map->field = temp_int64;
+            return S_OK;
 
         case VT_UINTEGER64:
 
-            if (SUCCEEDED(ScriptVariant_Unsigned64Value(acting_value, &temp_uint64))) {
-
-                *(uint64_t*)property_map->field = temp_uint64;
-            }
-            break;
+            if (FAILED(ScriptVariant_Unsigned64Value(acting_value, &temp_uint64)))
+                goto invalid_value;
+            *(uint64_t*)property_map->field = temp_uint64;
+            return S_OK;
 
         case VT_PTR:
 
+            if (acting_value->vt != VT_PTR)
+                goto invalid_value;
             *(void**)property_map->field = acting_value->ptrVal;
-            break;
+            return S_OK;
 
         case VT_DECIMAL:
 
-            if (SUCCEEDED(ScriptVariant_DecimalValue(acting_value, &temp_float))) {
-
-                property_access_set_property_float(property_map->field, temp_float);
-
-                // Legacy.
-                //*(float*)property_map->field = (float)temp_float;
+            if (FAILED(ScriptVariant_DecimalValue(acting_value, &temp_float)))
+                goto invalid_value;
+            if (!isfinite(temp_float) || temp_float > FLT_MAX || temp_float < -FLT_MAX)
+            {
+                ScriptVariant_NumericError("property float conversion",
+                    "decimal cannot be represented by the finite native float field",
+                    acting_value, NULL);
+                return E_FAIL;
             }
-            break;
+            property_access_set_property_float(property_map->field, temp_float);
+            return S_OK;
 
         case VT_STR:
-            
+
+            if (acting_value->vt != VT_STR ||
+                FAILED(ScriptVariant_GetStringView(acting_value, NULL, 0, &text)))
+                goto invalid_value;
+
             if (property_map->config_flags & PROPERTY_ACCESS_CONFIG_STATIC_LENGTH) {
-                
-                strcpy(temp_buffer, (char*)StrCache_Get(acting_value->strVal));
+
+                if (text.length >= sizeof(temp_buffer))
+                    goto invalid_value;
+                memcpy(temp_buffer, text.string, text.length);
                 memcpy((void*)property_map->field, temp_buffer, MAX_NAME_LEN);
             }
             else{
-                strcpy(*(char**)property_map->field, (char*)StrCache_Get(acting_value->strVal));
+                /* Pointer-backed maps carry no capacity or ownership. Some
+                 * strings alias model-cache storage, so replacing/freeing the
+                 * pointer here is unsafe. The current text length establishes
+                 * a minimum writable capacity for same-size or shorter text. */
+                destination = *(char**)property_map->field;
+                if (!destination || text.length > strlen(destination))
+                    goto invalid_value;
+                memmove(destination, text.string, text.length + 1);
             }
 
-            break;
+            return S_OK;
 
         case VT_EMPTY:
             
-            break;
+            return S_OK;
+
+        default:
+            goto invalid_value;
         }
     }
     else {
@@ -388,4 +420,10 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
     }
 
     return S_OK;
+
+invalid_value:
+    printf("\nScript error: property %s cannot accept variant type %u or its value.\n",
+        property_map->id_string ? property_map->id_string : "(unnamed)",
+        (unsigned)acting_value->vt);
+    return E_FAIL;
 }

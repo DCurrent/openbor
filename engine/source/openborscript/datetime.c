@@ -169,6 +169,11 @@ static HRESULT datetime_resolve_time(ScriptVariant **varlist, const int paramCou
     * This lets callers request current UTC with:
     *
     *   datetime_format(format, NULL(), DATETIME_STANDARD_UTC)
+    *
+    * Damon V. Caskey - 2026-12-02
+    * Milliseconds and time-standard selectors retain a nonnegative domain.
+    * Generic unsigned conversion follows C modulo rules for signed integers,
+    * which must not turn an invalid negative time into a distant future date.
     */
     if(paramCount == 0 ||
        !varlist ||
@@ -187,7 +192,7 @@ static HRESULT datetime_resolve_time(ScriptVariant **varlist, const int paramCou
             return E_FAIL;
         }
 
-    } else if(ScriptVariant_Unsigned64Value(varlist[0], &milliseconds) != S_OK) {
+    } else if(ScriptVariant_NonnegativeUnsigned64Value(varlist[0], &milliseconds) != S_OK) {
 
         printf("\ndatetime_resolve_time(): Invalid milliseconds argument.\n"
                "Expected unsigned integer milliseconds or NULL.\n"
@@ -211,7 +216,7 @@ static HRESULT datetime_resolve_time(ScriptVariant **varlist, const int paramCou
             */
             standard = DATETIME_STANDARD_LOCAL;
 
-        } else if(ScriptVariant_Unsigned64Value(varlist[1], &standard_value) != S_OK) {
+        } else if(ScriptVariant_NonnegativeUnsigned64Value(varlist[1], &standard_value) != S_OK) {
             printf("\ndatetime_resolve_time(%llu): Invalid time standard argument.\n"
                 "Expected openborconstant(\"DATETIME_STANDARD_LOCAL\"), openborconstant(\"DATETIME_STANDARD_UTC\"), or NULL.\n"
                 "Check your time function input: datetime_format(format, milliseconds, standard).\n\n",

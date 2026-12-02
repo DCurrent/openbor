@@ -66,6 +66,7 @@ typedef struct Lexer
     pp_parser preprocessor;
     CHAR *pcurChar;
     TEXTPOS theTokenPosition;
+    BOOL errorFound;                  // Hard lexical failure is terminal until Lexer_Init().
 } Lexer;
 
 #pragma pack()

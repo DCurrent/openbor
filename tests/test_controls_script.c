@@ -10,9 +10,27 @@
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "scriptcommon.h"
+
+/*
+ * Damon V. Caskey - 2026-12-02
+ * Numeric faults terminate the engine before an unsafe operation. Preserve
+ * that boundary in this standalone host: print the production diagnostic and
+ * abort, so an unexpected fault cannot be mistaken for an ordinary API error.
+ */
+void borShutdown(int status, const char *format, ...)
+{
+    va_list arguments;
+    (void)status;
+    va_start(arguments, format);
+    vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    abort();
+}
 
 s_player player[MAX_PLAYERS];
 s_modelcache *model_cache;

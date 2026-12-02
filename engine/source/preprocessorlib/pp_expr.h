@@ -21,6 +21,8 @@ typedef struct node
 pp_expr *pp_expr_parse(pp_parser *parser, bool paren);
 void pp_expr_fix_precedence(pp_expr *self);
 void pp_expr_destroy(pp_expr *node);
+/* Legacy calculator API: exact int result or a fatal range diagnostic.
+ * #if/#elif instead evaluate fixed signed/unsigned 64-bit values internally. */
 int pp_expr_eval(pp_expr *self);
 int pp_expr_eval_expression(pp_parser *parser);
 

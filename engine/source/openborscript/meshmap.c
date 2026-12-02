@@ -105,10 +105,14 @@ static void meshmap_return_string(ScriptVariant *result, const char *value)
 
 static int meshmap_script_uint(ScriptVariant *argument, uint64_t maximum, uint64_t *value)
 {
-    /* IDs, indices and masks must arrive as integers. Passing a decimal through
-     * a floating conversion could silently truncate an index or lose bit 63. */
+    /*
+     * Damon V. Caskey - 2026-12-02
+     * IDs, indices and masks require nonnegative integer arguments. C unsigned
+     * conversion wraps negative signed inputs, so keep this API domain check
+     * explicit. Decimal conversion could truncate an index or lose bit 63.
+     */
     return argument && (argument->vt & VT_INTANY)
-        && SUCCEEDED(ScriptVariant_Unsigned64Value(argument, value))
+        && SUCCEEDED(ScriptVariant_NonnegativeUnsigned64Value(argument, value))
         && *value <= maximum;
 }
 

@@ -303,6 +303,7 @@ static HRESULT Instruction_ParseIntegerConstant(ScriptVariant *pvar, const char 
 
     work[suffix_index] = '\0';
 
+    if(work[0] == '+' || work[0] == '-') { free(work); return E_FAIL; }
     errno = 0;
     magnitude = strtoull(work, &endptr, base);
 
@@ -323,69 +324,37 @@ static HRESULT Instruction_ParseIntegerConstant(ScriptVariant *pvar, const char 
     }
 
     /*
-    * Negative constants are signed. Allow -2147483648 and
-    * -9223372036854775808 by permitting one extra magnitude value.
-    */
-    if (negate) {
-        if (magnitude <= ((uint64_t)MAX_INT + 1ULL)) {
-
-            ScriptVariant_ChangeType(pvar, VT_INTEGER);
-
-            if (magnitude == ((uint64_t)MAX_INT + 1ULL)){
-                pvar->lVal = (LONG)MIN_INT;
-            
-            } else {
-                pvar->lVal = -(LONG)magnitude;
-            }
-
-            return S_OK;
-        }
-
-        if (magnitude <= ((uint64_t)INT64_MAX + 1ULL)) {
-
-            ScriptVariant_ChangeType(pvar, VT_INTEGER64);
-
-            if (magnitude == ((uint64_t)INT64_MAX + 1ULL)) {
-                pvar->llVal = INT64_MIN;
-            
-            } else {           
-                pvar->llVal = -(int64_t)magnitude;
-            }
-
-            return S_OK;
-        }
-
-        return E_FAIL;
+     * Damon V. Caskey
+     * 2026-12-02
+     * Honor an explicit width before applying unary minus. OpenBOR has one
+     * unsigned carrier, uint64_t, so every U suffix selects it; L/LL select
+     * int64_t. Unsuffixed literals retain their smallest-fitting carrier.
+     */
+    if(unsigned_suffix) {
+        ScriptVariant_ChangeType(pvar, VT_UINTEGER64);
+        pvar->ullVal = negate ? UINT64_C(0) - magnitude : magnitude;
+        return S_OK;
     }
 
-    /*
-    * Positive unsigned path.
-    *
-    * Keep small U-suffixed values as 
-    * VT_INTEGER for legacy friendliness.
-    * Promote if the suffix asks for long 
-    * long or if the value needs it.
-    */
-
-    if (unsigned_suffix) {
-        
-        if (long_count < 2 && magnitude <= (uint64_t)MAX_INT) {
-
+    if(negate) {
+        if(!long_count && magnitude <= ((uint64_t)INT32_MAX + 1)) {
             ScriptVariant_ChangeType(pvar, VT_INTEGER);
-            pvar->lVal = (LONG)magnitude;
+            pvar->lVal = magnitude == ((uint64_t)INT32_MAX + 1) ? INT32_MIN : -(LONG)magnitude;
             return S_OK;
         }
-
-        ScriptVariant_ChangeType(pvar, VT_UINTEGER64);
-        pvar->ullVal = magnitude;
-        return S_OK;
+        if(magnitude <= ((uint64_t)INT64_MAX + 1)) {
+            ScriptVariant_ChangeType(pvar, VT_INTEGER64);
+            pvar->llVal = magnitude == ((uint64_t)INT64_MAX + 1) ? INT64_MIN : -(int64_t)magnitude;
+            return S_OK;
+        }
+        return E_FAIL;
     }
 
     /*
     * Positive signed path.
     */
 
-    if (long_count < 2 && magnitude <= (uint64_t)MAX_INT) {
+    if (!long_count && magnitude <= (uint64_t)INT32_MAX) {
         ScriptVariant_ChangeType(pvar, VT_INTEGER);
         pvar->lVal = (LONG)magnitude;
         return S_OK;
@@ -405,6 +374,7 @@ static HRESULT Instruction_ParseIntegerConstant(ScriptVariant *pvar, const char 
     * as pow(2, 63).
     */
 
+    if(long_count) return E_FAIL;
     ScriptVariant_ChangeType(pvar, VT_UINTEGER64);
     pvar->ullVal = magnitude;
     return S_OK;
@@ -566,10 +536,27 @@ HRESULT Instruction_ConvertConstant(Instruction *pins) {
         {
             sc++;
         }
-        pvar->dblVal = (DOUBLE)atof(sc);
+        /* Floating suffixes belong to literal syntax, not creator text.
+         * OpenBOR stores f/F/l/L literals in its one binary64 carrier. */
+        char decimal_text[MAX_TOKEN_LENGTH];
+        size_t decimal_length = strlen(sc);
+        if(decimal_length >= sizeof(decimal_text)) {
+            ScriptVariant_NumericError("decimal literal", "literal exceeds token capacity", NULL, NULL);
+        }
+        memcpy(decimal_text, sc, decimal_length + 1);
+        if(decimal_length && (decimal_text[decimal_length - 1] == 'f' || decimal_text[decimal_length - 1] == 'F' ||
+                              decimal_text[decimal_length - 1] == 'l' || decimal_text[decimal_length - 1] == 'L')) {
+            decimal_text[--decimal_length] = '\0';
+        }
+        if(FAILED(ScriptVariant_ParseDecimalText(pvar, decimal_text)))
+        {
+            char reason[192];
+            snprintf(reason, sizeof(reason), "invalid or out-of-range decimal literal '%.128s'", sc);
+            ScriptVariant_NumericError("decimal literal", reason, NULL, NULL);
+        }
         if(pins->theToken->theSource[0] == '!')
         {
-            pvar->dblVal = (DOUBLE)(!pvar->dblVal);
+            ScriptVariant_Boolean_Not(pvar);
         }
         else if(pins->theToken->theSource[0] == '-')
         {
@@ -594,10 +581,9 @@ HRESULT Instruction_ConvertConstant(Instruction *pins) {
                     sc,
                     pins->theToken->theType == TOKEN_HEXCONSTANT) != S_OK) {
 
-                printf("Invalid integer constant '%s'.\n", sc);
-
-                ScriptVariant_ChangeType(pvar, VT_INTEGER);
-                pvar->lVal = 0;
+                char reason[192];
+                snprintf(reason, sizeof(reason), "invalid or out-of-range integer literal '%.128s'", sc);
+                ScriptVariant_NumericError("integer literal", reason, NULL, NULL);
             }
         
         } else {
@@ -612,8 +598,9 @@ HRESULT Instruction_ConvertConstant(Instruction *pins) {
                     pins->Label,
                     Instruction_IsHexIntegerSource(pins->Label)) != S_OK) {
 
-                ScriptVariant_ChangeType(pvar, VT_INTEGER);
-                pvar->lVal = 0;
+                char reason[192];
+                snprintf(reason, sizeof(reason), "invalid or out-of-range integer literal '%.128s'", pins->Label);
+                ScriptVariant_NumericError("integer literal", reason, NULL, NULL);
             }
         }
     

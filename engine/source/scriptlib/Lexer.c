@@ -353,6 +353,7 @@ void Lexer_Init(Lexer *plexer, pp_context *pcontext, LPCSTR thePath, LPSTR theSo
     plexer->thePath = thePath;
     plexer->ptheSource = theSource;
     plexer->theTokenPosition = theStartingPosition;
+    plexer->errorFound = FALSE;
     pp_parser_init(&plexer->preprocessor, pcontext, thePath, theSource, theStartingPosition);
 }
 
@@ -370,9 +371,34 @@ void Lexer_Clear(Lexer *plexer)
 *  Returns: S_OK
 *           E_FAIL
 ******************************************************************************/
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Hard lexical errors can leave the preprocessor at the same source byte.
+ * Publish a deterministic terminal token and remember the failure instead of
+ * asking recovery code to retry an input that cannot make forward progress.
+ */
+static HRESULT Lexer_StopAfterError(Lexer *plexer, Token *theNextToken)
+{
+    if(!plexer->errorFound)
+    {
+        printf("\nScript lexer error in %s, line %d: tokenization failed.\n",
+            plexer->thePath ? plexer->thePath : "(expression)",
+            (int)plexer->preprocessor.lexer.theTokenPosition.row);
+    }
+    plexer->errorFound = TRUE;
+    memset(theNextToken, 0, sizeof(*theNextToken));
+    theNextToken->theType = TOKEN_EOF;
+    theNextToken->theTextPosition = plexer->preprocessor.lexer.theTokenPosition;
+    return E_FAIL;
+}
+
 HRESULT Lexer_GetNextToken(Lexer *plexer, Token *theNextToken)
 {
     pp_token *ppToken;
+
+    if(plexer->errorFound)
+        return Lexer_StopAfterError(plexer, theNextToken);
 
     // get the next non-whitespace, non-newline token from the preprocessor
     do
@@ -380,7 +406,7 @@ HRESULT Lexer_GetNextToken(Lexer *plexer, Token *theNextToken)
         ppToken = pp_parser_emit_token(&plexer->preprocessor);
         if (ppToken == NULL)
         {
-            return E_FAIL;
+            return Lexer_StopAfterError(plexer, theNextToken);
         }
     }
     while (ppToken->theType == PP_TOKEN_WHITESPACE || ppToken->theType == PP_TOKEN_NEWLINE);
@@ -388,5 +414,7 @@ HRESULT Lexer_GetNextToken(Lexer *plexer, Token *theNextToken)
     plexer->theTokenPosition = plexer->preprocessor.lexer.theTokenPosition;
     plexer->pcurChar = plexer->preprocessor.lexer.pcurChar;
 
-    return Token_InitFromPreprocessor(theNextToken, ppToken);
+    if(FAILED(Token_InitFromPreprocessor(theNextToken, ppToken)))
+        return Lexer_StopAfterError(plexer, theNextToken);
+    return S_OK;
 }

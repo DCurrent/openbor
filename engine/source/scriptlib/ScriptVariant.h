@@ -111,6 +111,22 @@ HRESULT ScriptVariant_IntegerValue(ScriptVariant *var, LONG *pVal);
 HRESULT ScriptVariant_DecimalValue(ScriptVariant *var, DOUBLE *pVal);
 HRESULT ScriptVariant_Integer64Value(ScriptVariant *var, int64_t *pVal);
 HRESULT ScriptVariant_Unsigned64Value(ScriptVariant *var, uint64_t *pVal);
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ *
+ * Numeric faults stop the engine before an undefined operation can execute.
+ * The nonnegative adapter is for API domains such as handles and offsets;
+ * ordinary signed-to-unsigned conversion follows C's modulo rule.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
+void ScriptVariant_NumericError(const char *operation, const char *reason,
+                               const ScriptVariant *left, const ScriptVariant *right);
+HRESULT ScriptVariant_NonnegativeUnsigned64Value(ScriptVariant *var, uint64_t *pVal);
+HRESULT ScriptVariant_ParseIntegerText(ScriptVariant *var, const char *text, VARTYPE target);
+HRESULT ScriptVariant_ParseDecimalText(ScriptVariant *var, const char *text);
 BOOL ScriptVariant_IsTrue(ScriptVariant *svar);
 HRESULT ScriptVariant_GetStringView(const ScriptVariant *svar, CHAR *conversion_buffer, size_t conversion_buffer_size, ScriptVariantStringView *view);
 HRESULT ScriptVariant_ToString(const ScriptVariant *svar, LPSTR buffer, size_t buffer_size, size_t *output_length);

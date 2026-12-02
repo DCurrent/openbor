@@ -84,6 +84,10 @@ const char *Script_GetFunctionName(void *functionRef)
     {
         return "typeof";
     }
+    else if (functionRef == ((void *)system_convert))
+    {
+        return "convert";
+    }
     else if (functionRef == ((void*)system_string_to_float))
     {
         return "string_to_float";
@@ -1429,6 +1433,8 @@ void Script_LoadSystemFunctions()
                      (void *)system_free, "free");
     List_InsertAfter(&theFunctionList,
                      (void *)system_typeof, "typeof");
+    List_InsertAfter(&theFunctionList,
+                     (void *)system_convert, "convert");
     List_InsertAfter(&theFunctionList,
                     (void*)system_string_to_float, "string_to_float");
     List_InsertAfter(&theFunctionList,

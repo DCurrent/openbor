@@ -1123,60 +1123,96 @@ HRESULT system_typeof(ScriptVariant **varlist , ScriptVariant **pretvar, int par
 }
 
 /*
-* Caskey, Damon V.
-* 2022-02-06
-* 
-* Accept string input and pass through C atof()
-* function to return a float value.
-*/
-HRESULT system_string_to_float(ScriptVariant** varlist, ScriptVariant** pretvar, int paramCount)
+ * Damon V. Caskey
+ * 2026-12-02
+ *
+ * Explicit numeric conversion for creators. Destination tags are the named
+ * VT_* constants already exposed by openborconstant(). Convert into locals
+ * before changing the return slot, including when it aliases an argument.
+ * Rejected narrowing is fatal at this script boundary; native validation
+ * helpers can still return E_FAIL without writing their destination.
+ */
+HRESULT system_convert(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
-    float temp_float = 0.0;
-    char *temp_string = NULL;
+    ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant *input;
+    LONG target, integer;
+    int64_t integer64;
+    uint64_t unsigned64;
+    DOUBLE decimal;
+    HRESULT status = E_FAIL;
 
-    if (paramCount < 1 || varlist[0]->vt != VT_STR)
-    {
-        *pretvar = NULL;
-        
-        printf("\n Error, string_to_float({string}): Valid {string} required. \n");
-        
+    if(paramCount != 2 || !varlist || !varlist[0] || !varlist[1] || !pretvar || !*pretvar) {
+        printf("convert(value, type) requires a value and a numeric VT_* type.\n");
         return E_FAIL;
     }
+    input = varlist[0];
+    if((varlist[1]->vt != VT_INTEGER && varlist[1]->vt != VT_INTEGER64 && varlist[1]->vt != VT_UINTEGER64) ||
+       FAILED(ScriptVariant_IntegerValue(varlist[1], &target)) ||
+       (target != VT_INTEGER && target != VT_INTEGER64 && target != VT_UINTEGER64 && target != VT_DECIMAL)) {
+        ScriptVariant_NumericError("convert", "target must be a numeric VT_* type constant", input, varlist[1]);
+    }
 
-    temp_string = (char*)StrCache_Get(varlist[0]->strVal);
-    temp_float = atof(temp_string);
-
-    ScriptVariant_ChangeType(*pretvar, VT_DECIMAL);
-    (*pretvar)->dblVal = temp_float;
+    if(input->vt == VT_STR) {
+        const char *text = StrCache_Get(input->strVal);
+        status = target == VT_DECIMAL ? ScriptVariant_ParseDecimalText(&result, text)
+                                     : ScriptVariant_ParseIntegerText(&result, text, (VARTYPE)target);
+    } else {
+        switch(target) {
+        case VT_INTEGER:
+            status = ScriptVariant_IntegerValue(input, &integer);
+            if(SUCCEEDED(status)) { result.vt = VT_INTEGER; result.lVal = integer; }
+            break;
+        case VT_INTEGER64:
+            status = ScriptVariant_Integer64Value(input, &integer64);
+            if(SUCCEEDED(status)) { result.vt = VT_INTEGER64; result.llVal = integer64; }
+            break;
+        case VT_UINTEGER64:
+            status = ScriptVariant_Unsigned64Value(input, &unsigned64);
+            if(SUCCEEDED(status)) { result.vt = VT_UINTEGER64; result.ullVal = unsigned64; }
+            break;
+        case VT_DECIMAL:
+            status = ScriptVariant_DecimalValue(input, &decimal);
+            if(SUCCEEDED(status) && !isfinite(decimal)) status = E_FAIL;
+            if(SUCCEEDED(status)) { result.vt = VT_DECIMAL; result.dblVal = decimal; }
+            break;
+        }
+    }
+    if(FAILED(status)) {
+        ScriptVariant_NumericError("convert", "value cannot convert to the requested numeric type", input, varlist[1]);
+    }
+    ScriptVariant_Copy(*pretvar, &result);
     return S_OK;
 }
 
 /*
-* Caskey, Damon V.
-* 2022-02-06
-*
-* Accept string input and pass through C atoi()
-* function to return an integer value.
-*/
-HRESULT system_string_to_int(ScriptVariant** varlist, ScriptVariant** pretvar, int paramCount)
+ * Damon V. Caskey
+ * 2026-12-02
+ * Consume the complete finite numeric text directly into binary64. The old
+ * atof() -> float -> double route both discarded precision and could overflow
+ * its unnecessary float intermediate. Invalid/range input is never zero.
+ */
+HRESULT system_string_to_float(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
-    int temp_int = 0;
-    char* temp_string = NULL;
-
-    if (paramCount < 1 || varlist[0]->vt != VT_STR)
-    {
-        *pretvar = NULL;
-
-        printf("\n Error, string_to_int({string}): Valid {string} required. \n");
-
+    if(paramCount != 1 || !varlist || !varlist[0] || varlist[0]->vt != VT_STR || !pretvar || !*pretvar) {
+        printf("string_to_float(string) requires one string.\n");
         return E_FAIL;
     }
+    if(FAILED(ScriptVariant_ParseDecimalText(*pretvar, StrCache_Get(varlist[0]->strVal)))) {
+        ScriptVariant_NumericError("string_to_float", "text must contain one complete finite decimal in range", varlist[0], NULL);
+    }
+    return S_OK;
+}
 
-    temp_string = (char*)StrCache_Get(varlist[0]->strVal);
-    temp_int = atoi(temp_string);
-
-    ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
-    (*pretvar)->lVal = temp_int;
+HRESULT system_string_to_int(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+{
+    if(paramCount != 1 || !varlist || !varlist[0] || varlist[0]->vt != VT_STR || !pretvar || !*pretvar) {
+        printf("string_to_int(string) requires one string.\n");
+        return E_FAIL;
+    }
+    if(FAILED(ScriptVariant_ParseIntegerText(*pretvar, StrCache_Get(varlist[0]->strVal), VT_INTEGER))) {
+        ScriptVariant_NumericError("string_to_int", "text must contain one complete signed 32-bit decimal integer", varlist[0], NULL);
+    }
     return S_OK;
 }
 
@@ -6044,7 +6080,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     }
     case _ep_animpos:
     {
-        if(SUCCEEDED(ScriptVariant_Unsigned64Value(varlist[2], &ulltemp)))
+        if(SUCCEEDED(ScriptVariant_NonnegativeUnsigned64Value(varlist[2], &ulltemp)))
         {
             ent->animpos = ulltemp;
         }
@@ -11032,16 +11068,15 @@ HRESULT openbor_getfilestreamargument(ScriptVariant **varlist , ScriptVariant **
         converted_text[0] = '\0';
     }
 
+    /* Use the same complete, range-checked text rules as creator conversions. */
     if(stricmp(argtype, "int") == 0) {
-        const LONG converted_integer = (LONG)atoi(converted_text);
-
-        ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
-        (*pretvar)->lVal = converted_integer;
+        if(FAILED(ScriptVariant_ParseIntegerText(*pretvar, converted_text, VT_INTEGER))) {
+            ScriptVariant_NumericError("getfilestreamargument", "text is not a signed 32-bit decimal integer", *pretvar, NULL);
+        }
     } else if(stricmp(argtype, "float") == 0) {
-        const DOUBLE converted_decimal = (DOUBLE)atof(converted_text);
-
-        ScriptVariant_ChangeType(*pretvar, VT_DECIMAL);
-        (*pretvar)->dblVal = converted_decimal;
+        if(FAILED(ScriptVariant_ParseDecimalText(*pretvar, converted_text))) {
+            ScriptVariant_NumericError("getfilestreamargument", "text is not a finite decimal in range", *pretvar, NULL);
+        }
     }
 
     return S_OK;
@@ -13069,12 +13104,12 @@ HRESULT openbor_playsample(ScriptVariant **varlist, ScriptVariant **pretvar, int
 
     sample_params.start_offset_supplied = paramCount > 6;
     if(sample_params.start_offset_supplied &&
-       FAILED(ScriptVariant_Unsigned64Value(varlist[6], &sample_params.start_offset))) {
+       FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[6], &sample_params.start_offset))) {
         goto playsample_error;
     }
 
     if(paramCount > 7 &&
-       FAILED(ScriptVariant_Unsigned64Value(varlist[7], &sample_params.loop_offset))) {
+       FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[7], &sample_params.loop_offset))) {
         goto playsample_error;
     }
 
@@ -16214,7 +16249,7 @@ HRESULT openbor_executeanimation(ScriptVariant **varlist , ScriptVariant **pretv
         return S_OK;
     }
 
-    if(paramCount > 1 && FAILED(ScriptVariant_Unsigned64Value(varlist[1], &anim)))
+    if(paramCount > 1 && FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[1], &anim)))
     {
         goto executeanimation_error;
     }
@@ -16278,7 +16313,7 @@ HRESULT openbor_performattack(ScriptVariant **varlist , ScriptVariant **pretvar,
         return S_OK;
     }
 
-    if(paramCount > 1 && FAILED(ScriptVariant_Unsigned64Value(varlist[1], &anim)))
+    if(paramCount > 1 && FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[1], &anim)))
     {
         goto performattack_error;
     }
@@ -16347,7 +16382,7 @@ HRESULT openbor_setidle(ScriptVariant **varlist , ScriptVariant **pretvar, int p
         return S_OK;
     }
 
-    if(paramCount > 1 && FAILED(ScriptVariant_Unsigned64Value(varlist[1], &anim)))
+    if(paramCount > 1 && FAILED(ScriptVariant_NonnegativeUnsigned64Value(varlist[1], &anim)))
     {
         goto setidle_error;
     }
@@ -16563,7 +16598,7 @@ HRESULT openbor_playwebm(ScriptVariant **varlist , ScriptVariant **pretvar, int 
         ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
         (*pretvar)->lVal = (LONG)playwebm(StrCache_Get(varlist[0]->strVal), (int)temp);
     #else
-        printf("Skipping video %s; WebM playback not supported on this platform\n");
+        printf("Skipping video %s; WebM playback not supported on this platform\n", StrCache_Get(varlist[0]->strVal));
         *pretvar = NULL;
     #endif
 

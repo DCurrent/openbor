@@ -208,7 +208,8 @@ HRESULT pp_lexer_GetNextToken (pp_lexer *plexer, pp_token *theNextToken)
         }
 
         //a Number starts with a numerical character
-        else if ((*plexer->pcurChar >= '0' && *plexer->pcurChar <= '9') )
+        else if ((*plexer->pcurChar >= '0' && *plexer->pcurChar <= '9') ||
+                 (*plexer->pcurChar == '.' && plexer->pcurChar[1] >= '0' && plexer->pcurChar[1] <= '9'))
         {
             return pp_lexer_GetTokenNumber(plexer, theNextToken );
         }
@@ -599,6 +600,25 @@ static void pp_lexer_ConsumeIntegerSuffix(pp_lexer *plexer)
 ******************************************************************************/
 HRESULT pp_lexer_GetTokenNumber(pp_lexer *plexer, pp_token *theNextToken)
 {
+    /*
+     * Damon V. Caskey
+     * 2026-12-02
+     * Bound the numeric token before CONSUMECHARACTER writes its fixed buffer.
+     * Include suffixes and exponent signs in this scan. Literal conversion
+     * validates the resulting spelling and range after lexing.
+     */
+    const char *scan = plexer->pcurChar;
+    while((*scan >= '0' && *scan <= '9') || (*scan >= 'a' && *scan <= 'z') ||
+          (*scan >= 'A' && *scan <= 'Z') || *scan == '.' || *scan == '_' ||
+          ((*scan == '+' || *scan == '-') && scan > plexer->pcurChar &&
+           (scan[-1] == 'e' || scan[-1] == 'E'))) {
+        if((size_t)(scan - plexer->pcurChar) >= sizeof(plexer->theTokenSource) - 1) {
+            printf("Numeric literal exceeds the token capacity.\n");
+            MAKETOKEN(PP_TOKEN_ERROR);
+            return E_FAIL;
+        }
+        ++scan;
+    }
     //copy the source that makes up this token
     //a constant is one of these:
 
@@ -620,53 +640,36 @@ HRESULT pp_lexer_GetTokenNumber(pp_lexer *plexer, pp_token *theNextToken)
         MAKETOKEN( PP_TOKEN_HEXCONSTANT );
     
     } else {
-
+        int floating = 0;
         while (*plexer->pcurChar >= '0' && *plexer->pcurChar <= '9') {
             CONSUMECHARACTER;
         }
-
-        if (( !strncmp( plexer->pcurChar, "E", 1)) || ( !strncmp( plexer->pcurChar, "e", 1))) {
-            
+        if(*plexer->pcurChar == '.') {
+            floating = 1;
             CONSUMECHARACTER;
-            
-            while (*plexer->pcurChar >= '0' && *plexer->pcurChar <= '9') {
+            while(*plexer->pcurChar >= '0' && *plexer->pcurChar <= '9') {
                 CONSUMECHARACTER;
             }
-
-            if (( !strncmp( plexer->pcurChar, "f", 1)) || ( !strncmp( plexer->pcurChar, "F", 1)) ||
-                    ( !strncmp( plexer->pcurChar, "l", 1)) || ( !strncmp( plexer->pcurChar, "L", 1))) {
-                CONSUMECHARACTER;
-            }
-
-            MAKETOKEN( PP_TOKEN_FLOATCONSTANT );
         }
-        else if ( !strncmp( plexer->pcurChar, ".", 1))
-        {
+        if(*plexer->pcurChar == 'e' || *plexer->pcurChar == 'E') {
+            floating = 1;
             CONSUMECHARACTER;
-
-            while (*plexer->pcurChar >= '0' && *plexer->pcurChar <= '9') {
+            if(*plexer->pcurChar == '+' || *plexer->pcurChar == '-') {
                 CONSUMECHARACTER;
             }
-
-            if (( !strncmp( plexer->pcurChar, "E", 1)) || ( !strncmp( plexer->pcurChar, "e", 1))) {
+            while(*plexer->pcurChar >= '0' && *plexer->pcurChar <= '9') {
                 CONSUMECHARACTER;
-
-                while (*plexer->pcurChar >= '0' && *plexer->pcurChar <= '9') {
-                    CONSUMECHARACTER;
-                }
-
-                if (( !strncmp( plexer->pcurChar, "f", 1)) ||
-                        ( !strncmp( plexer->pcurChar, "F", 1)) ||
-                        ( !strncmp( plexer->pcurChar, "l", 1)) ||
-                        ( !strncmp( plexer->pcurChar, "L", 1))) {
-                        CONSUMECHARACTER;
-                }
             }
-            MAKETOKEN( PP_TOKEN_FLOATCONSTANT );
-
+        }
+        if(floating) {
+            if(*plexer->pcurChar == 'f' || *plexer->pcurChar == 'F' ||
+               *plexer->pcurChar == 'l' || *plexer->pcurChar == 'L') {
+                CONSUMECHARACTER;
+            }
+            MAKETOKEN(PP_TOKEN_FLOATCONSTANT);
         } else {
             pp_lexer_ConsumeIntegerSuffix(plexer);
-            MAKETOKEN( PP_TOKEN_INTCONSTANT );
+            MAKETOKEN(PP_TOKEN_INTCONSTANT);
         }
     }
     return S_OK;

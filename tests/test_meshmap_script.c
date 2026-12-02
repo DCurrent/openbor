@@ -5,6 +5,7 @@
  */
 #include <assert.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,22 @@ static double submitted_layer;
 static const s_screen *depth_target;
 static ScriptVariant arguments[20], returned;
 static ScriptVariant *argument_pointers[20], *result = &returned;
+
+/*
+ * Damon V. Caskey - 2026-12-02
+ * Production numeric checks call the engine's fatal exit. This fixture never
+ * expects such a fault: report its actual diagnostic and fail the test process
+ * rather than returning into an operation the engine would have stopped.
+ */
+void borShutdown(int status, const char *format, ...)
+{
+    va_list arguments;
+    (void)status;
+    va_start(arguments, format);
+    vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    abort();
+}
 
 void *__wrap_checkAlloc(void *pointer, size_t size, const char *function, const char *file, int line)
 {

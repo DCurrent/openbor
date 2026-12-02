@@ -12,9 +12,24 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <inttypes.h>
+#include <errno.h>
+#include <float.h>
+#include <locale.h>
+#include <math.h>
 #include "globals.h"
 #include "ScriptVariant.h"
 #include "ScriptVariantInteger.h"
+
+/* Engine-owned fatal exit, also supplied by standalone interpreter hosts. */
+extern void borShutdown(int status, const char *msg, ...);
+
+/* Finite/range guards are part of the script contract, not optimizations. */
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ > 0)
+#error "ScriptVariant requires strict floating-point semantics; disable fast/finite-only math"
+#endif
+#if FLT_RADIX != 2 || DBL_MANT_DIG != 53 || DBL_MAX_EXP != 1024
+#error "ScriptVariant decimals require IEEE binary64 storage"
+#endif
 
 #define STRCACHE_INC      64
 
@@ -33,7 +48,7 @@ const s_script_variant_meta script_variant_meta_list[] = {
 
     [VT_INTEGER] = {
         .id_string = "VT_INTEGER",
-        .print_format = "%ld",
+        .print_format = "%" PRId32,
     },
 
     [VT_DECIMAL] = {
@@ -634,178 +649,279 @@ HRESULT ScriptVariant_ParseStringLiteral(
 * Get a 32-bit integer value from a variant. 
 * Will attempt to convert if possible. 
 */
-HRESULT ScriptVariant_IntegerValue(ScriptVariant *var, LONG *pVal) {
-
-    int64_t temp;
-
-    if (!var || !pVal) {
-        return E_FAIL;
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ *
+ * Keep failure reporting allocation-free and independent of the string cache.
+ * Arithmetic can fail during shutdown callbacks too; borShutdown's reentry
+ * guard must never let a failed operation resume, hence the abort fallback.
+ */
+static void ScriptVariant_DescribeNumber(const ScriptVariant *var, char *buffer, size_t size)
+{
+    if(!var) {
+        snprintf(buffer, size, "(none)");
+        return;
     }
+    switch(var->vt) {
+    case VT_INTEGER: snprintf(buffer, size, "VT_INTEGER(%" PRId32 ")", var->lVal); break;
+    case VT_INTEGER64: snprintf(buffer, size, "VT_INTEGER64(%" PRId64 ")", var->llVal); break;
+    case VT_UINTEGER64: snprintf(buffer, size, "VT_UINTEGER64(%" PRIu64 ")", var->ullVal); break;
+    case VT_DECIMAL: snprintf(buffer, size, "VT_DECIMAL(%.17g)", var->dblVal); break;
+    case VT_EMPTY: snprintf(buffer, size, "VT_EMPTY"); break;
+    case VT_PTR: snprintf(buffer, size, "VT_PTR"); break;
+    case VT_STR: snprintf(buffer, size, "VT_STR"); break;
+    default: snprintf(buffer, size, "invalid type (%u)", (unsigned)var->vt); break;
+    }
+}
 
-    switch (var->vt) {
+void ScriptVariant_NumericError(const char *operation, const char *reason,
+                               const ScriptVariant *left, const ScriptVariant *right)
+{
+    char left_text[96], right_text[96];
+    ScriptVariant_DescribeNumber(left, left_text, sizeof(left_text));
+    ScriptVariant_DescribeNumber(right, right_text, sizeof(right_text));
+    fprintf(stderr, "Script numeric error in '%s': %s. Left: %s; right: %s.\n",
+            operation, reason, left_text, right_text);
+    borShutdown(1, "Script numeric error in '%s': %s.\nLeft: %s; right: %s.\n",
+                operation, reason, left_text, right_text);
+    abort();
+}
 
-        case VT_INTEGER:
-            *pVal = var->lVal;
-            return S_OK;
+/*
+ * Float-to-integer conversion follows C truncation toward zero. Check the
+ * truncated value, not the input fraction, and use exact exclusive power-of-
+ * two upper bounds: casting INT64_MAX to double rounds it up to 2^63.
+ */
+static DOUBLE ScriptVariant_CheckedTruncation(ScriptVariant *var, DOUBLE minimum,
+                                             DOUBLE upper, const char *operation)
+{
+    DOUBLE value;
+    if(!isfinite(var->dblVal)) {
+        ScriptVariant_NumericError(operation, "non-finite decimal cannot convert to an integer", var, NULL);
+    }
+    value = trunc(var->dblVal);
+    if(value < minimum || value >= upper) {
+        ScriptVariant_NumericError(operation, "decimal is outside the destination integer range", var, NULL);
+    }
+    return value;
+}
 
-        case VT_DECIMAL:
-            *pVal = (LONG)var->dblVal;
-            return S_OK;
-
-        case VT_INTEGER64:
-            temp = var->llVal;
-
-            if (temp < INT32_MIN || temp > INT32_MAX) {
-                return E_FAIL;
-            }
-
-            *pVal = (LONG)temp;
-            return S_OK;
-
-        case VT_UINTEGER64:
-            if (var->ullVal > (uint64_t)INT32_MAX) {
-                return E_FAIL;
-            }
-
-            *pVal = (LONG)var->ullVal;
-            return S_OK;
-
-    default:
-        return E_FAIL;
+HRESULT ScriptVariant_IntegerValue(ScriptVariant *var, LONG *pVal)
+{
+    if(!var || !pVal) return E_FAIL;
+    switch(var->vt) {
+    case VT_INTEGER: *pVal = var->lVal; return S_OK;
+    case VT_DECIMAL:
+        *pVal = (LONG)ScriptVariant_CheckedTruncation(var, -0x1p31, 0x1p31, "integer");
+        return S_OK;
+    case VT_INTEGER64:
+        if(var->llVal < INT32_MIN || var->llVal > INT32_MAX) return E_FAIL;
+        *pVal = (LONG)var->llVal;
+        return S_OK;
+    case VT_UINTEGER64:
+        if(var->ullVal > (uint64_t)INT32_MAX) return E_FAIL;
+        *pVal = (LONG)var->ullVal;
+        return S_OK;
+    default: return E_FAIL;
     }
 }
 
 /*
-* Caskey, Damon V.
-* Orginal author (Utunels?) and date unknown.
-* 
-* Reworked 2026-06-02 to safely handle 64-bit 
-* integers.
-*
-* Get a decimal value from a variant. 
-* Will attempt to convert if possible. 
-*/
+ * Damon V. Caskey
+ * 2026-12-02
+ * Choose nearest, ties-to-even for C's implementation-defined inexact integer
+ * conversion. The retained significand and its power-of-two scaling are exact,
+ * so the caller's floating-point rounding mode cannot change this conversion.
+ */
+static DOUBLE ScriptVariant_UnsignedDecimal(uint64_t value)
+{
+    uint64_t significant = value, discarded, halfway;
+    unsigned shift = 0;
+    while(significant > UINT64_C(0x1fffffffffffff)) {
+        significant >>= 1;
+        ++shift;
+    }
+    if(shift) {
+        discarded = value & ((UINT64_C(1) << shift) - 1);
+        halfway = UINT64_C(1) << (shift - 1);
+        if(discarded > halfway || (discarded == halfway && (significant & 1))) ++significant;
+    }
+    return ldexp((DOUBLE)significant, (int)shift);
+}
+
 HRESULT ScriptVariant_DecimalValue(ScriptVariant *var, DOUBLE *pVal)
 {
-    if (!var || !pVal) {
-        return E_FAIL;
-    }
-
-    switch (var->vt) {
-    case VT_INTEGER:
-        *pVal = (DOUBLE)var->lVal;
-        return S_OK;
-
+    if(!var || !pVal) return E_FAIL;
+    switch(var->vt) {
+    case VT_INTEGER: *pVal = (DOUBLE)var->lVal; return S_OK;
     case VT_INTEGER64:
-        *pVal = (DOUBLE)var->llVal;
+        *pVal = var->llVal < 0 ? -ScriptVariant_UnsignedDecimal(UINT64_C(0) - (uint64_t)var->llVal)
+                              : ScriptVariant_UnsignedDecimal((uint64_t)var->llVal);
         return S_OK;
+    case VT_UINTEGER64: *pVal = ScriptVariant_UnsignedDecimal(var->ullVal); return S_OK;
+    case VT_DECIMAL: *pVal = var->dblVal; return S_OK;
+    default: return E_FAIL;
+    }
+}
 
+HRESULT ScriptVariant_Integer64Value(ScriptVariant *var, int64_t *pVal)
+{
+    if(!var || !pVal) return E_FAIL;
+    switch(var->vt) {
+    case VT_INTEGER: *pVal = (int64_t)var->lVal; return S_OK;
+    case VT_INTEGER64: *pVal = var->llVal; return S_OK;
     case VT_UINTEGER64:
-        *pVal = (DOUBLE)var->ullVal;
+        if(var->ullVal > (uint64_t)INT64_MAX) return E_FAIL;
+        *pVal = (int64_t)var->ullVal;
         return S_OK;
-
     case VT_DECIMAL:
-        *pVal = var->dblVal;
+        *pVal = (int64_t)ScriptVariant_CheckedTruncation(var, -0x1p63, 0x1p63, "integer64");
         return S_OK;
-
-    default:
-        return E_FAIL;
+    default: return E_FAIL;
     }
 }
 
-/*
-* Caskey, Damon V.
-* 2026-06-02
-*
-* Get a 64-bit integer value from a variant. 
-* Will attempt to convert if possible. 
-*/
-HRESULT ScriptVariant_Integer64Value(ScriptVariant *var, int64_t *pVal) {
-    if (!var || !pVal) {
-        return E_FAIL;
-    }
-
-    switch (var->vt) {
-        case VT_INTEGER:
-            *pVal = (int64_t)var->lVal;
-            return S_OK;
-
-        case VT_INTEGER64:
-            *pVal = var->llVal;
-            return S_OK;
-
-        case VT_UINTEGER64:
-            if (var->ullVal > (uint64_t)INT64_MAX) {
-                return E_FAIL;
-            }
-
-            *pVal = (int64_t)var->ullVal;
-            return S_OK;
-
-        case VT_DECIMAL:
-            *pVal = (int64_t)var->dblVal;
-            return S_OK;
-
-        default:
-        return E_FAIL;
-    }
-}
-
-/*
-* Caskey, Damon V.
-* 2026-06-02
-*
-* Get an unsigned 64-bit integer value from a variant. 
-* Will attempt to convert if possible. 
-*/
-HRESULT ScriptVariant_Unsigned64Value(ScriptVariant *var, uint64_t *pVal) {
-    if (!var || !pVal) {
-        return E_FAIL;
-    }
-
-    switch (var->vt) {
-    case VT_INTEGER:
-        if (var->lVal < 0) {
-            return E_FAIL;
-        }
-
-        *pVal = (uint64_t)var->lVal;
-        return S_OK;
-
-    case VT_INTEGER64:
-        if (var->llVal < 0) {
-            return E_FAIL;
-        }
-
-        *pVal = (uint64_t)var->llVal;
-        return S_OK;
-
-    case VT_UINTEGER64:
-        *pVal = var->ullVal;
-        return S_OK;
-
+HRESULT ScriptVariant_Unsigned64Value(ScriptVariant *var, uint64_t *pVal)
+{
+    if(!var || !pVal) return E_FAIL;
+    switch(var->vt) {
+    /* C defines conversion of a negative integer to unsigned modulo 2^64. */
+    case VT_INTEGER: *pVal = (uint64_t)var->lVal; return S_OK;
+    case VT_INTEGER64: *pVal = (uint64_t)var->llVal; return S_OK;
+    case VT_UINTEGER64: *pVal = var->ullVal; return S_OK;
     case VT_DECIMAL:
-        if (var->dblVal < 0.0) {
-            return E_FAIL;
-        }
-
-        *pVal = (uint64_t)var->dblVal;
+        *pVal = (uint64_t)ScriptVariant_CheckedTruncation(var, 0.0, 0x1p64, "unsigned64");
         return S_OK;
-
-    default:
-        return E_FAIL;
+    default: return E_FAIL;
     }
 }
 
+HRESULT ScriptVariant_NonnegativeUnsigned64Value(ScriptVariant *var, uint64_t *pVal)
+{
+    if(!var || !pVal) return E_FAIL;
+    if(var->vt == VT_DECIMAL && !isfinite(var->dblVal)) {
+        ScriptVariant_NumericError("unsigned64", "non-finite decimal cannot convert to an integer", var, NULL);
+    }
+    if((var->vt == VT_INTEGER && var->lVal < 0) ||
+       (var->vt == VT_INTEGER64 && var->llVal < 0) ||
+       (var->vt == VT_DECIMAL && var->dblVal < 0.0)) {
+        return E_FAIL;
+    }
+    return ScriptVariant_Unsigned64Value(var, pVal);
+}
+
+/* ASCII whitespace is fixed regardless of the host's character locale. */
+static int ScriptVariant_TextSpace(char value)
+{
+    return value == ' ' || value == '\t' || value == '\n' ||
+           value == '\r' || value == '\f' || value == '\v';
+}
+
 /*
-* Caskey, Damon V.
-* Orginal author (Utunels?) and date unknown.
-* 
-* Reworked 2026-06-02 to handle 64-bit 
-* integers.
-*/
+ * Checked base-ten conversion for creator text. Consume the complete input;
+ * parse a magnitude before applying its sign, so INT64_MIN never requires
+ * negating an unrepresentable signed positive value. Commit only on success.
+ */
+HRESULT ScriptVariant_ParseIntegerText(ScriptVariant *var, const char *text, VARTYPE target)
+{
+    const char *cursor;
+    uint64_t magnitude = 0, limit;
+    int negative = 0, digits = 0;
+    int64_t signed_value;
+    if(!var || !text || (target != VT_INTEGER && target != VT_INTEGER64 && target != VT_UINTEGER64)) {
+        return E_FAIL;
+    }
+    cursor = text;
+    while(ScriptVariant_TextSpace(*cursor)) ++cursor;
+    if(*cursor == '+' || *cursor == '-') negative = (*cursor++ == '-');
+    while(*cursor >= '0' && *cursor <= '9') {
+        unsigned digit = (unsigned)(*cursor++ - '0');
+        if(magnitude > (UINT64_MAX - digit) / 10) return E_FAIL;
+        magnitude = magnitude * 10 + digit;
+        digits = 1;
+    }
+    while(ScriptVariant_TextSpace(*cursor)) ++cursor;
+    if(!digits || *cursor) return E_FAIL;
+    if(target == VT_UINTEGER64) {
+        ScriptVariant_ChangeType(var, target);
+        var->ullVal = negative ? UINT64_C(0) - magnitude : magnitude;
+        return S_OK;
+    }
+    limit = target == VT_INTEGER ? (uint64_t)INT32_MAX : (uint64_t)INT64_MAX;
+    if(negative) ++limit;
+    if(magnitude > limit) return E_FAIL;
+    signed_value = negative ? (magnitude == (UINT64_C(1) << 63) ? INT64_MIN : -(int64_t)magnitude)
+                            : (int64_t)magnitude;
+    ScriptVariant_ChangeType(var, target);
+    if(target == VT_INTEGER) var->lVal = (LONG)signed_value;
+    else var->llVal = signed_value;
+    return S_OK;
+}
+
+/* Validate the ASCII finite-number grammar before calling the host library.
+ * strtod() may otherwise accept additional locale-specific input forms. */
+static int ScriptVariant_DecimalTextSyntax(const char *text)
+{
+    const char *cursor = text;
+    int hexadecimal = 0, digits = 0;
+    if(*cursor == '+' || *cursor == '-') ++cursor;
+    if(cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+        hexadecimal = 1;
+        cursor += 2;
+    }
+    for(;;) {
+        if((*cursor >= '0' && *cursor <= '9') ||
+           (hexadecimal && ((*cursor >= 'a' && *cursor <= 'f') || (*cursor >= 'A' && *cursor <= 'F')))) {
+            digits = 1;
+            ++cursor;
+        } else break;
+    }
+    if(*cursor == '.') {
+        ++cursor;
+        for(;;) {
+            if((*cursor >= '0' && *cursor <= '9') ||
+               (hexadecimal && ((*cursor >= 'a' && *cursor <= 'f') || (*cursor >= 'A' && *cursor <= 'F')))) {
+                digits = 1;
+                ++cursor;
+            } else break;
+        }
+    }
+    if(!digits) return 0;
+    if(hexadecimal ? (*cursor == 'p' || *cursor == 'P') : (*cursor == 'e' || *cursor == 'E')) {
+        ++cursor;
+        if(*cursor == '+' || *cursor == '-') ++cursor;
+        if(*cursor < '0' || *cursor > '9') return 0;
+        do { ++cursor; } while(*cursor >= '0' && *cursor <= '9');
+    }
+    while(ScriptVariant_TextSpace(*cursor)) ++cursor;
+    return *cursor == '\0';
+}
+
+HRESULT ScriptVariant_ParseDecimalText(ScriptVariant *var, const char *text)
+{
+    const char *start;
+    char *end;
+    DOUBLE value;
+    if(!var || !text) return E_FAIL;
+    start = text;
+    while(ScriptVariant_TextSpace(*start)) ++start;
+    if(!ScriptVariant_DecimalTextSyntax(start)) return E_FAIL;
+    /* OpenBOR starts in the C locale. Refuse an incompatible host locale
+     * instead of silently interpreting the same script text differently. */
+    if(strcmp(localeconv()->decimal_point, ".") != 0) return E_FAIL;
+    errno = 0;
+    value = strtod(start, &end);
+    if(end == start || errno == ERANGE || !isfinite(value)) return E_FAIL;
+    while(ScriptVariant_TextSpace(*end)) ++end;
+    if(*end) return E_FAIL;
+    ScriptVariant_ChangeType(var, VT_DECIMAL);
+    var->dblVal = value;
+    return S_OK;
+}
+
 BOOL ScriptVariant_IsTrue(ScriptVariant *svar) {
-    
+
     switch(svar->vt) {
 
         case VT_STR:
@@ -995,7 +1111,7 @@ HRESULT ScriptVariant_ToString(
 /*
 * Caskey, Damon V.
 * Orginal author (Utunels?) and date unknown.
-* 
+*
 * Reworked 2026-06-02 to handle 64-bit integers.
 *
 * Copy a variant. Handles reference counting for
@@ -1046,11 +1162,11 @@ void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild )
 * Caskey, Damon V.
 * 2026-06-04
 *
-* The following functions determine the 
+* The following functions determine the
 * appropriate type for a math operation
 * based on the types of the operands, and
 * set the result of a math operation, safely
-* handling overflow and type promotion to 
+* handling overflow and type promotion to
 * 64-bit integers when necessary.
 */
 
@@ -1070,6 +1186,24 @@ static int ScriptVariant_Is64BitMath(ScriptVariant *left, ScriptVariant *right)
            right->vt == VT_INTEGER64 ||
            left->vt == VT_UINTEGER64 ||
            right->vt == VT_UINTEGER64;
+}
+
+/* The runtime tag is the numeric operand type; declarations remain dynamic. */
+static int ScriptVariant_IsIntegerType(const ScriptVariant *var)
+{
+    return var && (var->vt == VT_INTEGER || var->vt == VT_INTEGER64 || var->vt == VT_UINTEGER64);
+}
+
+static int ScriptVariant_IsNumericType(const ScriptVariant *var)
+{
+    return var && (ScriptVariant_IsIntegerType(var) || var->vt == VT_DECIMAL);
+}
+
+static void ScriptVariant_RequireInteger(const char *operation, ScriptVariant *left, ScriptVariant *right)
+{
+    if(!ScriptVariant_IsIntegerType(left) || (right && !ScriptVariant_IsIntegerType(right))) {
+        ScriptVariant_NumericError(operation, "integer operands required", left, right);
+    }
 }
 
 // light version, for compiled call, faster than above, but not safe in some situations
@@ -1118,7 +1252,7 @@ ScriptVariant *ScriptVariant_ModAssign(ScriptVariant *svar, ScriptVariant *right
 
 /*
 * Logical OR.
-* 
+*
 * i || x
 */
 ScriptVariant *ScriptVariant_Or( ScriptVariant *svar, ScriptVariant *rightChild )
@@ -1131,7 +1265,7 @@ ScriptVariant *ScriptVariant_Or( ScriptVariant *svar, ScriptVariant *rightChild 
 
 /*
 * Logical AND.
-* 
+*
 * i && x
 */
 ScriptVariant *ScriptVariant_And( ScriptVariant *svar, ScriptVariant *rightChild )
@@ -1142,316 +1276,62 @@ ScriptVariant *ScriptVariant_And( ScriptVariant *svar, ScriptVariant *rightChild
 }
 
 /*
-* Caskey, Damon V.
-* 2026-06-05
-*
-* Get a 64-bit bit pattern from an integer
-* script variant. Decimal operands follow
-* legacy integer conversion semantics through
-* ScriptVariant_Integer64Value().
-*/
-static HRESULT ScriptVariant_Bitwise64Value(ScriptVariant *var, uint64_t *pVal) {
-
-    int64_t signed_value;
-
-    if (!var || !pVal) {
-        return E_FAIL;
-    }
-
-    if (var->vt == VT_UINTEGER64) {
-        *pVal = var->ullVal;
-        return S_OK;
-    }
-
-    if (ScriptVariant_Integer64Value(var, &signed_value) != S_OK) {
-        return E_FAIL;
-    }
-
-    *pVal = (uint64_t)signed_value;
-
-    return S_OK;
-}
-
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to support 64-bit
-* integer carriers without narrowing through
-* legacy LONG.
-*
-* Bitwise OR.
-*
-* i | x
-*/
-ScriptVariant *ScriptVariant_Bit_Or(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    /*
-    * Use 64-bit bitwise behavior when either operand
-    * is a 64-bit carrier.
-    */
-    if (ScriptVariant_Is64BitMath(svar, rightChild)) {
-
-        uint64_t left;
-        uint64_t right;
-        uint64_t result_bits;
-
-        if (ScriptVariant_Bitwise64Value(svar, &left) == S_OK &&
-            ScriptVariant_Bitwise64Value(rightChild, &right) == S_OK) {
-
-            result_bits = left | right;
-
-            if (ScriptVariant_IsUnsignedMath(svar, rightChild)) {
-                ScriptVariant_SetUnsignedIntegerResult(&retvar, result_bits, 1);
-
-            } else {
-                int64_t signed_result;
-
-                memcpy(&signed_result, &result_bits, sizeof(signed_result));
-                ScriptVariant_SetSignedIntegerResult(&retvar, signed_result, 1);
-            }
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Legacy-width bitwise OR. This preserves the old
-    * behavior for VT_INTEGER and decimal operands that
-    * convert to legacy integer width.
-    */
-    {
-        LONG left;
-        LONG right;
-        ULONG result_bits;
-
-        if (ScriptVariant_IntegerValue(svar, &left) == S_OK &&
-            ScriptVariant_IntegerValue(rightChild, &right) == S_OK) {
-
-            result_bits = ((ULONG)left) | ((ULONG)right);
-
-            ScriptVariant_ChangeType(&retvar, VT_INTEGER);
-            retvar.lVal = (LONG)result_bits;
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-    }
-
-    return &retvar;
-}
-
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to support 64-bit
-* integer carriers without narrowing through
-* legacy LONG.
-*
-* Bitwise XOR.
-*
-* i ^ x
-*/
-ScriptVariant *ScriptVariant_Xor(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    /*
-    * Use 64-bit bitwise behavior when either operand
-    * is a 64-bit carrier.
-    */
-    if (ScriptVariant_Is64BitMath(svar, rightChild)) {
-
-        uint64_t left;
-        uint64_t right;
-        uint64_t result_bits;
-
-        if (ScriptVariant_Bitwise64Value(svar, &left) == S_OK &&
-            ScriptVariant_Bitwise64Value(rightChild, &right) == S_OK) {
-
-            result_bits = left ^ right;
-
-            if (ScriptVariant_IsUnsignedMath(svar, rightChild)) {
-                ScriptVariant_SetUnsignedIntegerResult(&retvar, result_bits, 1);
-
-            } else {
-                int64_t signed_result;
-
-                memcpy(&signed_result, &result_bits, sizeof(signed_result));
-                ScriptVariant_SetSignedIntegerResult(&retvar, signed_result, 1);
-            }
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Legacy-width bitwise XOR. This preserves the old
-    * behavior for VT_INTEGER and decimal operands that
-    * convert to legacy integer width.
-    */
-    {
-        LONG left;
-        LONG right;
-        ULONG result_bits;
-
-        if (ScriptVariant_IntegerValue(svar, &left) == S_OK &&
-            ScriptVariant_IntegerValue(rightChild, &right) == S_OK) {
-
-            result_bits = ((ULONG)left) ^ ((ULONG)right);
-
-            ScriptVariant_ChangeType(&retvar, VT_INTEGER);
-            retvar.lVal = (LONG)result_bits;
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-    }
-
-    return &retvar;
-}
-
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to support 64-bit
-* integer carriers without narrowing through
-* legacy LONG.
-*
-* Bitwise AND.
-*
-* i & x
-*/
-ScriptVariant *ScriptVariant_Bit_And(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    /*
-    * Use 64-bit bitwise behavior when either operand
-    * is a 64-bit carrier.
-    */
-    if (ScriptVariant_Is64BitMath(svar, rightChild)) {
-
-        uint64_t left;
-        uint64_t right;
-        uint64_t result_bits;
-
-        if (ScriptVariant_Bitwise64Value(svar, &left) == S_OK &&
-            ScriptVariant_Bitwise64Value(rightChild, &right) == S_OK) {
-
-            result_bits = left & right;
-
-            if (ScriptVariant_IsUnsignedMath(svar, rightChild)) {
-                ScriptVariant_SetUnsignedIntegerResult(&retvar, result_bits, 1);
-
-            } else {
-                int64_t signed_result;
-
-                memcpy(&signed_result, &result_bits, sizeof(signed_result));
-                ScriptVariant_SetSignedIntegerResult(&retvar, signed_result, 1);
-            }
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Legacy-width bitwise AND. This preserves the old
-    * behavior for VT_INTEGER and decimal operands that
-    * convert to legacy integer width.
-    */
-    {
-        LONG left;
-        LONG right;
-        ULONG result_bits;
-
-        if (ScriptVariant_IntegerValue(svar, &left) == S_OK &&
-            ScriptVariant_IntegerValue(rightChild, &right) == S_OK) {
-
-            result_bits = ((ULONG)left) & ((ULONG)right);
-
-            ScriptVariant_ChangeType(&retvar, VT_INTEGER);
-            retvar.lVal = (LONG)result_bits;
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-    }
-
-    return &retvar;
-}
-
-/*
-* Caskey, Damon V.
-* Original author White Dragon, then fixed by Plombo. Dates unknown.
-*
-* Reworked 2026-06-05 to apply bitwise NOT
-* through unsigned bit patterns for integer
-* carriers.
-*
-* Bitwise NOT.
-*
-* ~i
-*/
-void ScriptVariant_Bitwise_Not(ScriptVariant *svar) {
-
-    switch (svar->vt) {
-        case VT_INTEGER: {
-            ULONG result_bits;
-
-            /*
-            * Preserve legacy-width bitwise behavior.
-            */
-            result_bits = ~((ULONG)svar->lVal);
-            svar->lVal = (LONG)result_bits;
-            break;
-        }
-
-        case VT_INTEGER64: {
-            uint64_t result_bits;
-            int64_t signed_result;
-
-            result_bits = ~((uint64_t)svar->llVal);
-            memcpy(&signed_result, &result_bits, sizeof(signed_result));
-
-            svar->llVal = signed_result;
-            break;
-        }
-
-        case VT_UINTEGER64:
-            svar->ullVal = ~(svar->ullVal);
-            break;
-
-        default:
-            break;
+ * Damon V. Caskey
+ * 2026-12-02
+ * Bitwise operations use C's usual integer conversions. Decimal operands must
+ * be converted explicitly instead of silently truncating in an integer-only
+ * operator. Exact-width signed integer types have two's-complement storage.
+ */
+static void ScriptVariant_Bitwise(ScriptVariant *out, ScriptVariant *left,
+                                  ScriptVariant *right, char operation)
+{
+    const char *name = operation == '|' ? "|" : operation == '&' ? "&" : "^";
+    ScriptVariant_RequireInteger(name, left, right);
+    if(ScriptVariant_IsUnsignedMath(left, right)) {
+        uint64_t a, b, value;
+        ScriptVariant_Unsigned64Value(left, &a);
+        ScriptVariant_Unsigned64Value(right, &b);
+        value = operation == '|' ? a | b : operation == '&' ? a & b : a ^ b;
+        ScriptVariant_SetUnsignedIntegerResult(out, value, 1);
+    } else {
+        int64_t a, b, value;
+        ScriptVariant_Integer64Value(left, &a);
+        ScriptVariant_Integer64Value(right, &b);
+        value = operation == '|' ? a | b : operation == '&' ? a & b : a ^ b;
+        ScriptVariant_SetSignedIntegerResult(out, value, ScriptVariant_Is64BitMath(left, right));
     }
 }
 
-/*
-* Caskey, Damon V.
-* 2026-06-05
-*
-* Check if a variant is one of the integer
-* carrier types.
-*/
-static int ScriptVariant_IsIntegerType(ScriptVariant *var) {
+ScriptVariant *ScriptVariant_Bit_Or(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Bitwise(&result, left, right, '|');
+    return &result;
+}
 
-    return var->vt == VT_INTEGER ||
-           var->vt == VT_INTEGER64 ||
-           var->vt == VT_UINTEGER64;
+ScriptVariant *ScriptVariant_Xor(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Bitwise(&result, left, right, '^');
+    return &result;
+}
+
+ScriptVariant *ScriptVariant_Bit_And(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Bitwise(&result, left, right, '&');
+    return &result;
+}
+
+void ScriptVariant_Bitwise_Not(ScriptVariant *var)
+{
+    ScriptVariant_RequireInteger("~", var, NULL);
+    switch(var->vt) {
+    case VT_INTEGER: var->lVal = ~var->lVal; break;
+    case VT_INTEGER64: var->llVal = ~var->llVal; break;
+    case VT_UINTEGER64: var->ullVal = ~var->ullVal; break;
+    default: break;
+    }
 }
 
 /*
@@ -1466,156 +1346,27 @@ static int ScriptVariant_IsIntegerType(ScriptVariant *var) {
 *    0 if left equals right
 *    1 if left is greater than right
 *
-* Handles signed and unsigned 64-bit carriers
-* without wrapping negative signed values into
-* unsigned space.
+* Damon V. Caskey, 2026-12-02: Apply C's usual integer conversions.
+* An unsigned 64-bit operand converts the other integer modulo 2^64.
 */
-static HRESULT ScriptVariant_CompareIntegerValues(ScriptVariant *left, ScriptVariant *right, int *result) {
-
-    int64_t signed_left;
-    int64_t signed_right;
-    uint64_t unsigned_left;
-    uint64_t unsigned_right;
-
-    if (!left || !right || !result) {
-        return E_FAIL;
-    }
-
-    if (!ScriptVariant_IsIntegerType(left) || !ScriptVariant_IsIntegerType(right)) {
-        return E_FAIL;
-    }
-
-    /*
-    * Unsigned against unsigned can compare directly.
-    */
-    if (left->vt == VT_UINTEGER64 && right->vt == VT_UINTEGER64) {
-
-        if (left->ullVal < right->ullVal) {
-            *result = -1;
-        
-        } else if (left->ullVal > right->ullVal) {
-            *result = 1;
-        
-        } else {
-            *result = 0;
-        }
-
-        return S_OK;
-    }
-
-    /*
-    * Unsigned left against signed right.
-    */
-    if (left->vt == VT_UINTEGER64) {
-
-        if (ScriptVariant_Integer64Value(right, &signed_right) != S_OK) {
-            return E_FAIL;
-        }
-
-        /*
-        * Any unsigned value is greater than a negative
-        * signed value.
-        */
-        if (signed_right < 0) {
-            *result = 1;
-            return S_OK;
-        }
-
-        unsigned_left = left->ullVal;
-        unsigned_right = (uint64_t)signed_right;
-
-        if (unsigned_left < unsigned_right) {
-            *result = -1;
-        
-        } else if (unsigned_left > unsigned_right) {
-            *result = 1;
-        
-        } else {
-            *result = 0;
-        }
-
-        return S_OK;
-    }
-
-    /*
-    * Signed left against unsigned right.
-    */
-    if (right->vt == VT_UINTEGER64) {
-
-        if (ScriptVariant_Integer64Value(left, &signed_left) != S_OK) {
-            return E_FAIL;
-        }
-
-        /*
-        * Any negative signed value is less than any
-        * unsigned value.
-        */
-        if (signed_left < 0) {
-            *result = -1;
-            return S_OK;
-        }
-
-        unsigned_left = (uint64_t)signed_left;
-        unsigned_right = right->ullVal;
-
-        if (unsigned_left < unsigned_right) {
-            *result = -1;
-        
-        } else if (unsigned_left > unsigned_right) {
-            *result = 1;
-        
-        } else {
-            *result = 0;
-        }
-
-        return S_OK;
-    }
-
-    /*
-    * Signed against signed can compare directly.
-    */
-    if (ScriptVariant_Integer64Value(left, &signed_left) != S_OK ||
-        ScriptVariant_Integer64Value(right, &signed_right) != S_OK) {
-        return E_FAIL;
-    }
-
-    if (signed_left < signed_right) {
-        *result = -1;
-    
-    } else if (signed_left > signed_right) {
-        *result = 1;
-    
+static HRESULT ScriptVariant_CompareIntegerValues(ScriptVariant *left, ScriptVariant *right, int *result)
+{
+    if(!ScriptVariant_IsIntegerType(left) || !ScriptVariant_IsIntegerType(right) || !result) return E_FAIL;
+    if(ScriptVariant_IsUnsignedMath(left, right)) {
+        uint64_t a, b;
+        ScriptVariant_Unsigned64Value(left, &a);
+        ScriptVariant_Unsigned64Value(right, &b);
+        *result = (a > b) - (a < b);
     } else {
-        *result = 0;
+        int64_t a, b;
+        ScriptVariant_Integer64Value(left, &a);
+        ScriptVariant_Integer64Value(right, &b);
+        *result = (a > b) - (a < b);
     }
-
     return S_OK;
 }
 
-/*
-* Damon V. Caskey
-* 2026-12-02
-*
-* The comparison functions retain their numeric, string, pointer, and empty
-* pair rules. Otherwise, incompatible valid types compare unequal and their
-* ordering follows the stable VARTYPE tags. Never compare raw variant bytes:
-* string payloads contain cache indices, and restoring owned text can assign
-* a different index to the same string. Payload comparisons would therefore
-* make script decisions depend on allocator history and host representation.
-*/
-
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to compare 64-bit
-* integer carriers without converting through
-* DOUBLE.
-*
-* Equal.
-*
-* i == x
-*/
+/* Equality retains OpenBOR's explicit string, empty, and opaque-reference rules. */
 ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) {
 
     DOUBLE dbl1;
@@ -1634,7 +1385,7 @@ ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) 
 
         if (ScriptVariant_CompareIntegerValues(svar, rightChild, &compare_result) == S_OK) {
             retvar.lVal = (compare_result == 0);
-        
+
         } else {
             retvar.lVal = 0;
         }
@@ -1649,16 +1400,16 @@ ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) 
     if (ScriptVariant_DecimalValue(svar, &dbl1) == S_OK &&
         ScriptVariant_DecimalValue(rightChild, &dbl2) == S_OK) {
         retvar.lVal = (dbl1 == dbl2);
-    
+
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
         retvar.lVal = !(strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)));
-    
+
     } else if (svar->vt == VT_PTR && rightChild->vt == VT_PTR) {
         retvar.lVal = (svar->ptrVal == rightChild->ptrVal);
-    
+
     } else if (svar->vt == VT_EMPTY && rightChild->vt == VT_EMPTY) {
         retvar.lVal = 1;
-    
+
     } else {
         retvar.lVal = 0;
     }
@@ -1713,7 +1464,7 @@ ScriptVariant *ScriptVariant_Ne(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = (dbl1 != dbl2);
 
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
-        retvar.lVal = strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal));
+        retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) != 0);
 
     } else if (svar->vt == VT_PTR && rightChild->vt == VT_PTR) {
         retvar.lVal = (svar->ptrVal != rightChild->ptrVal);
@@ -1779,7 +1530,7 @@ ScriptVariant *ScriptVariant_Lt(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) < 0);
 
     } else if (svar->vt == VT_PTR && rightChild->vt == VT_PTR) {
-        retvar.lVal = (svar->ptrVal < rightChild->ptrVal);
+        ScriptVariant_NumericError("<", "opaque references do not support ordering", svar, rightChild);
 
     } else if (svar->vt == VT_EMPTY || rightChild->vt == VT_EMPTY) {
         retvar.lVal = 0;
@@ -1837,14 +1588,14 @@ ScriptVariant *ScriptVariant_Gt(ScriptVariant *svar, ScriptVariant *rightChild) 
     */
     if (ScriptVariant_DecimalValue(svar, &dbl1) == S_OK &&
         ScriptVariant_DecimalValue(rightChild, &dbl2) == S_OK) {
-        
+
         retvar.lVal = (dbl1 > dbl2);
 
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) > 0);
 
     } else if (svar->vt == VT_PTR && rightChild->vt == VT_PTR) {
-        retvar.lVal = (svar->ptrVal > rightChild->ptrVal);
+        ScriptVariant_NumericError(">", "opaque references do not support ordering", svar, rightChild);
 
     } else if (svar->vt == VT_EMPTY || rightChild->vt == VT_EMPTY) {
         retvar.lVal = 0;
@@ -1907,7 +1658,7 @@ ScriptVariant *ScriptVariant_Ge(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) >= 0);
 
     } else if (svar->vt == VT_PTR && rightChild->vt == VT_PTR) {
-        retvar.lVal = (svar->ptrVal >= rightChild->ptrVal);
+        ScriptVariant_NumericError(">=", "opaque references do not support ordering", svar, rightChild);
 
     } else if (svar->vt == VT_EMPTY || rightChild->vt == VT_EMPTY) {
         retvar.lVal = 0;
@@ -1970,7 +1721,7 @@ ScriptVariant *ScriptVariant_Le(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) <= 0);
 
     } else if (svar->vt == VT_PTR && rightChild->vt == VT_PTR) {
-        retvar.lVal = (svar->ptrVal <= rightChild->ptrVal);
+        ScriptVariant_NumericError("<=", "opaque references do not support ordering", svar, rightChild);
 
     } else if (svar->vt == VT_EMPTY || rightChild->vt == VT_EMPTY) {
         retvar.lVal = 0;
@@ -1984,238 +1735,197 @@ ScriptVariant *ScriptVariant_Le(ScriptVariant *svar, ScriptVariant *rightChild) 
 
 
 /*
-* Caskey, Damon V.
-* 2026-06-05
-*
-* Get a non-negative shift count from a variant.
-* Decimal operands follow legacy integer conversion
-* semantics through ScriptVariant_Integer64Value().
-*/
-static HRESULT ScriptVariant_ShiftCountValue(ScriptVariant *var, uint64_t *pVal) {
-
-    int64_t signed_value;
-
-    if (!var || !pVal) {
-        return E_FAIL;
+ * Damon V. Caskey
+ * 2026-12-02
+ *
+ * Shift counts and result widths come from the operands' stored types. Signed
+ * left shift must be nonnegative and representable. Negative signed right
+ * shift is explicitly arithmetic, implemented without a host signed shift.
+ */
+static void ScriptVariant_Shift(ScriptVariant *out, ScriptVariant *left,
+                                ScriptVariant *right, int shift_left)
+{
+    const char *operation = shift_left ? "<<" : ">>";
+    uint64_t count;
+    unsigned width;
+    ScriptVariant_RequireInteger(operation, left, right);
+    width = left->vt == VT_INTEGER ? 32 : 64;
+    if((right->vt == VT_INTEGER && right->lVal < 0) ||
+       (right->vt == VT_INTEGER64 && right->llVal < 0)) {
+        ScriptVariant_NumericError(operation, "negative shift count", left, right);
     }
-
-    if (var->vt == VT_UINTEGER64) {
-        *pVal = var->ullVal;
-        return S_OK;
+    ScriptVariant_Unsigned64Value(right, &count);
+    if(count >= width) {
+        ScriptVariant_NumericError(operation, "shift count is not less than the left operand width", left, right);
     }
-
-    if (ScriptVariant_Integer64Value(var, &signed_value) != S_OK ||
-        signed_value < 0) {
-        return E_FAIL;
+    if(left->vt == VT_UINTEGER64) {
+        uint64_t value = shift_left ? left->ullVal << count : left->ullVal >> count;
+        ScriptVariant_SetUnsignedIntegerResult(out, value, 1);
+    } else {
+        int64_t value, result;
+        int64_t maximum = width == 32 ? INT32_MAX : INT64_MAX;
+        ScriptVariant_Integer64Value(left, &value);
+        if(shift_left) {
+            if(value < 0 || (uint64_t)value > ((uint64_t)maximum >> count)) {
+                ScriptVariant_NumericError(operation, "signed left shift is negative or exceeds its type", left, right);
+            }
+            result = (int64_t)((uint64_t)value << count);
+        } else if(value < 0) {
+            /* -(value + 1) is representable even when value is INT64_MIN. */
+            result = -1 - (int64_t)((uint64_t)(-(value + 1)) >> count);
+        } else {
+            result = value >> count;
+        }
+        ScriptVariant_SetSignedIntegerResult(out, result, width == 64);
     }
+}
 
-    *pVal = (uint64_t)signed_value;
+ScriptVariant *ScriptVariant_Shl(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Shift(&result, left, right, 1);
+    return &result;
+}
 
-    return S_OK;
+ScriptVariant *ScriptVariant_Shr(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Shift(&result, left, right, 0);
+    return &result;
 }
 
 /*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to support 64-bit
-* integer carriers and to avoid undefined
-* shift counts.
-*
-* Left bitwise shift.
-*
-* i << x
-*/
-ScriptVariant *ScriptVariant_Shl(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-    uint64_t shift_count;
-
-    if (ScriptVariant_ShiftCountValue(rightChild, &shift_count) != S_OK) {
-        ScriptVariant_Clear(&retvar);
-        return &retvar;
-    }
-
-    /*
-    * Unsigned 64-bit left shift.
-    */
-    if (svar->vt == VT_UINTEGER64) {
-
-        uint64_t result;
-
-        if (shift_count >= 64) {
-            ScriptVariant_Clear(&retvar);
-            return &retvar;
+ * Guard finite binary64 arithmetic before performing it. Exponent reduction
+ * keeps multiplication/division probes in [0.25, 1], far from overflow. fma()
+ * supplies the exact rounding residual when a probe lands on the range limit.
+ * This also avoids falsely rejecting representable boundary products such as
+ * (DBL_MAX / 2) * 2, which a conservatively rounded quotient check would reject.
+ */
+static int ScriptVariant_DecimalOverflow(DOUBLE left, DOUBLE right, char operation)
+{
+    DOUBLE a, b, probe, limit;
+    int exponent_a, exponent_b, exponent;
+    if(operation == '+' || operation == '-') {
+        if(operation == '-') right = -right;
+        if((left > 0.0 && right > 0.0) || (left < 0.0 && right < 0.0)) {
+            a = fabs(left);
+            b = fabs(right);
+            if(a < b) { DOUBLE swap = a; a = b; b = swap; }
+            /* For a > DBL_MAX/2 the subtraction is exact (Sterbenz's lemma). */
+            return a > DBL_MAX / 2 && b > DBL_MAX - a;
         }
-
-        result = svar->ullVal << shift_count;
-
-        ScriptVariant_SetUnsignedIntegerResult(&retvar, result, 1);
-
-        return &retvar;
+        return 0;
     }
-
-    /*
-    * Signed 64-bit left shift.
-    *
-    * Shift as bits to avoid signed left-shift
-    * overflow, then preserve the resulting bit
-    * pattern in a signed 64-bit carrier.
-    */
-    if (svar->vt == VT_INTEGER64) {
-
-        int64_t left;
-        int64_t signed_result;
-        uint64_t result_bits;
-
-        if (shift_count >= 64 ||
-            ScriptVariant_Integer64Value(svar, &left) != S_OK) {
-            ScriptVariant_Clear(&retvar);
-            return &retvar;
-        }
-
-        result_bits = ((uint64_t)left) << shift_count;
-        memcpy(&signed_result, &result_bits, sizeof(signed_result));
-
-        ScriptVariant_SetSignedIntegerResult(&retvar, signed_result, 1);
-
-        return &retvar;
+    if(left == 0.0 || (operation == '*' && right == 0.0)) return 0;
+    a = frexp(fabs(left), &exponent_a);
+    b = frexp(fabs(right), &exponent_b);
+    if(operation == '*') {
+        exponent = exponent_a + exponent_b;
+        if(exponent <= DBL_MAX_EXP) return 0;
+        if(exponent > DBL_MAX_EXP + 1) return 1;
+        limit = 0x1.fffffffffffffp-2;
+        probe = a * b;
+        return probe > limit || (probe == limit && fma(a, b, -probe) > 0.0);
     }
-
-    /*
-    * Legacy-width left shift. This preserves the old
-    * ULONG shift behavior for VT_INTEGER and decimal
-    * operands that can convert to legacy integer width.
-    */
-    {
-        LONG left;
-        ULONG result;
-
-        if (shift_count >= (uint64_t)(sizeof(ULONG) * CHAR_BIT) ||
-            ScriptVariant_IntegerValue(svar, &left) != S_OK) {
-            ScriptVariant_Clear(&retvar);
-            return &retvar;
-        }
-
-        result = ((ULONG)left) << shift_count;
-
-        ScriptVariant_ChangeType(&retvar, VT_INTEGER);
-        retvar.lVal = (LONG)result;
-    }
-
-    return &retvar;
+    exponent = exponent_a - exponent_b;
+    if(exponent < DBL_MAX_EXP) return 0;
+    if(exponent > DBL_MAX_EXP) return 1;
+    limit = 0x1.fffffffffffffp-1;
+    probe = b * limit;
+    return a > probe || (a == probe && fma(b, limit, -probe) < 0.0);
 }
 
-
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to support 64-bit
-* integer carriers and to avoid undefined
-* shift counts.
-*
-* Right bitwise shift.
-*
-* i >> x
-*/
-ScriptVariant *ScriptVariant_Shr(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-    uint64_t shift_count;
-
-    if (ScriptVariant_ShiftCountValue(rightChild, &shift_count) != S_OK) {
-        ScriptVariant_Clear(&retvar);
-        return &retvar;
+static DOUBLE ScriptVariant_DecimalArithmetic(ScriptVariant *left, ScriptVariant *right,
+                                             char operation, const char *name)
+{
+    DOUBLE a, b, result = 0.0;
+    ScriptVariant_DecimalValue(left, &a);
+    ScriptVariant_DecimalValue(right, &b);
+    if(!isfinite(a) || !isfinite(b)) {
+        ScriptVariant_NumericError(name, "finite decimal operands required", left, right);
     }
-
-    /*
-    * Unsigned 64-bit right shift.
-    */
-    if (svar->vt == VT_UINTEGER64) {
-
-        uint64_t result;
-
-        if (shift_count >= 64) {
-            ScriptVariant_Clear(&retvar);
-            return &retvar;
-        }
-
-        result = svar->ullVal >> (unsigned int)shift_count;
-
-        ScriptVariant_SetUnsignedIntegerResult(&retvar, result, 1);
-
-        return &retvar;
+    if(operation == '/' && b == 0.0) {
+        ScriptVariant_NumericError(name, "division by zero", left, right);
     }
-
-    /*
-    * Signed 64-bit right shift.
-    *
-    * Shift as bits to preserve the legacy logical
-    * right-shift behavior from the old ULONG cast.
-    */
-    if (svar->vt == VT_INTEGER64) {
-
-        int64_t left;
-        int64_t signed_result;
-        uint64_t result_bits;
-
-        if (shift_count >= 64 ||
-            ScriptVariant_Integer64Value(svar, &left) != S_OK) {
-            ScriptVariant_Clear(&retvar);
-            return &retvar;
-        }
-
-        result_bits = ((uint64_t)left) >> (unsigned int)shift_count;
-        memcpy(&signed_result, &result_bits, sizeof(signed_result));
-
-        ScriptVariant_SetSignedIntegerResult(&retvar, signed_result, 1);
-
-        return &retvar;
+    if(ScriptVariant_DecimalOverflow(a, b, operation)) {
+        ScriptVariant_NumericError(name, "decimal result exceeds the finite binary64 range", left, right);
     }
-
-    /*
-    * Legacy-width right shift. This preserves the old
-    * ULONG shift behavior for VT_INTEGER and decimal
-    * operands that can convert to legacy integer width.
-    */
-    {
-        LONG left;
-        ULONG result;
-
-        if (shift_count >= (uint64_t)(sizeof(ULONG) * CHAR_BIT) ||
-            ScriptVariant_IntegerValue(svar, &left) != S_OK) {
-            ScriptVariant_Clear(&retvar);
-            return &retvar;
-        }
-
-        result = ((ULONG)left) >> (unsigned int)shift_count;
-
-        ScriptVariant_ChangeType(&retvar, VT_INTEGER);
-        retvar.lVal = (LONG)result;
+    switch(operation) {
+    case '+': result = a + b; break;
+    case '-': result = a - b; break;
+    case '*': result = a * b; break;
+    case '/': result = a / b; break;
     }
-
-    return &retvar;
+    if(!isfinite(result)) {
+        ScriptVariant_NumericError(name, "non-finite decimal result", left, right);
+    }
+    return result;
 }
 
 /*
-* Caskey, Damon V.
-* 2026-06-04
-*
-* Adds two script variants.
-*
-* i + x
-*
-* String operands concatenate as before. Decimal operands
-* use floating-point arithmetic. Integer operands stay in
-* integer space so 64-bit carriers do not lose precision
-* through DOUBLE conversion.
-*/
+ * Apply C's usual arithmetic conversions to the runtime carriers. Overflow
+ * never changes a signed result's type. Checked 64-bit helpers may still be
+ * used as probes by native math APIs; an operator turns their failure into a
+ * fatal diagnostic. Unsigned arithmetic is deliberately modulo 2^64.
+ */
+static void ScriptVariant_Arithmetic(ScriptVariant *out, ScriptVariant *left,
+                                     ScriptVariant *right, char operation, const char *name)
+{
+    if(!ScriptVariant_IsNumericType(left) || !ScriptVariant_IsNumericType(right)) {
+        ScriptVariant_NumericError(name, "numeric operands required", left, right);
+    }
+    if(operation == '%') ScriptVariant_RequireInteger(name, left, right);
+    if(ScriptVariant_IsDecimalMath(left, right)) {
+        DOUBLE result = ScriptVariant_DecimalArithmetic(left, right, operation, name);
+        ScriptVariant_ChangeType(out, VT_DECIMAL);
+        out->dblVal = result;
+    } else if(ScriptVariant_IsUnsignedMath(left, right)) {
+        uint64_t a, b, result = 0;
+        ScriptVariant_Unsigned64Value(left, &a);
+        ScriptVariant_Unsigned64Value(right, &b);
+        if((operation == '/' || operation == '%') && b == 0) {
+            ScriptVariant_NumericError(name, "division or remainder by zero", left, right);
+        }
+        switch(operation) {
+        case '+': result = a + b; break;
+        case '-': result = a - b; break;
+        case '*': result = a * b; break;
+        case '/': result = a / b; break;
+        case '%': result = a % b; break;
+        }
+        ScriptVariant_SetUnsignedIntegerResult(out, result, 1);
+    } else {
+        int64_t a, b, result = 0;
+        int wide = ScriptVariant_Is64BitMath(left, right);
+        int64_t minimum = wide ? INT64_MIN : INT32_MIN;
+        int64_t maximum = wide ? INT64_MAX : INT32_MAX;
+        int valid = 0;
+        ScriptVariant_Integer64Value(left, &a);
+        ScriptVariant_Integer64Value(right, &b);
+        if(operation == '/' || operation == '%') {
+            if(b == 0) ScriptVariant_NumericError(name, "division or remainder by zero", left, right);
+            /* Remainder is also undefined when the quotient cannot fit. */
+            if(a == minimum && b == -1) {
+                ScriptVariant_NumericError(name, "signed division quotient overflows its type", left, right);
+            }
+        }
+        switch(operation) {
+        case '+': valid = ScriptVariant_AddSigned64(a, b, &result); break;
+        case '-': valid = ScriptVariant_SubSigned64(a, b, &result); break;
+        case '*': valid = ScriptVariant_MulSigned64(a, b, &result); break;
+        case '/': valid = ScriptVariant_DivSigned64(a, b, &result); break;
+        case '%': valid = ScriptVariant_ModSigned64(a, b, &result); break;
+        }
+        if(!valid || result < minimum || result > maximum) {
+            ScriptVariant_NumericError(name, "signed integer overflow", left, right);
+        }
+        ScriptVariant_SetSignedIntegerResult(out, result, wide);
+    }
+}
 
-ScriptVariant *ScriptVariant_Add(ScriptVariant *svar, ScriptVariant *rightChild) {
-    
+ScriptVariant *ScriptVariant_Add(ScriptVariant *svar, ScriptVariant *rightChild)
+{
     static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
     /*
     * String concatenation behavior.
     *
@@ -2265,7 +1975,7 @@ ScriptVariant *ScriptVariant_Add(ScriptVariant *svar, ScriptVariant *rightChild)
 
         /*
         * Finalize the cache-owned buffer as a C string.
-        * The cache releases it later through reference 
+        * The cache releases it later through reference
         * counting.
         */
         destination_string[view_a.length + view_b.length] = '\0';
@@ -2273,768 +1983,99 @@ ScriptVariant *ScriptVariant_Add(ScriptVariant *svar, ScriptVariant *rightChild)
         return &retvar;
     }
 
-    /*
-    * If either operand is a decimal, use decimal arithmetic.
-    */
-    if (ScriptVariant_IsDecimalMath(svar, rightChild)) {
-        DOUBLE left;
-        DOUBLE right;
 
-        if (ScriptVariant_DecimalValue(svar, &left) == S_OK &&
-            ScriptVariant_DecimalValue(rightChild, &right) == S_OK) {
-
-            ScriptVariant_ChangeType(&retvar, VT_DECIMAL);
-            retvar.dblVal = left + right;
-        
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Unsigned 64-bit arithmetic is used when either
-    * operand is an unsigned 64-bit carrier. Legacy
-    * integer operands remain in the signed path unless
-    * a true unsigned 64-bit value participates.
-    */
-    if (ScriptVariant_IsUnsignedMath(svar, rightChild)) {
-
-        uint64_t left;
-        uint64_t right;
-        uint64_t result;
-
-        if (ScriptVariant_Unsigned64Value(svar, &left) == S_OK &&
-            ScriptVariant_Unsigned64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_AddUnsigned64(left, right, &result)) {
-
-            ScriptVariant_SetUnsignedIntegerResult(&retvar, result, 1);
-        
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Signed integer arithmetic covers legacy integers
-    * and signed 64-bit carriers.
-    */
-    {
-        int64_t left;
-        int64_t right;
-        int64_t result;
-        int force64 = ScriptVariant_Is64BitMath(svar, rightChild);
-
-        if (ScriptVariant_Integer64Value(svar, &left) == S_OK &&
-            ScriptVariant_Integer64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_AddSigned64(left, right, &result)) {
-
-            ScriptVariant_SetSignedIntegerResult(&retvar, result, force64);
-        
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-    }    
-
+    ScriptVariant_Arithmetic(&retvar, svar, rightChild, '+', "+");
     return &retvar;
 }
 
-/*
-* Caskey, Damon V.
-* 2026-06-05
-*
-* Subtracts two script variants.
-*
-* i - x
-*
-* Decimal operands use floating-point arithmetic.
-* Integer operands stay in integer space so 64-bit
-* carriers do not lose precision through DOUBLE
-* conversion.
-*/
-ScriptVariant *ScriptVariant_Sub(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    /*
-    * If either operand is a decimal, use decimal arithmetic.
-    */
-    if (ScriptVariant_IsDecimalMath(svar, rightChild)) {
-        DOUBLE left;
-        DOUBLE right;
-
-        if (ScriptVariant_DecimalValue(svar, &left) == S_OK &&
-            ScriptVariant_DecimalValue(rightChild, &right) == S_OK) {
-
-            ScriptVariant_ChangeType(&retvar, VT_DECIMAL);
-            retvar.dblVal = left - right;
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Unsigned 64-bit arithmetic is used when either
-    * operand is an unsigned 64-bit carrier. Subtraction
-    * fails if the result would underflow below zero.
-    */
-    if (ScriptVariant_IsUnsignedMath(svar, rightChild)) {
-
-        uint64_t left;
-        uint64_t right;
-        uint64_t result;
-
-        if (ScriptVariant_Unsigned64Value(svar, &left) == S_OK &&
-            ScriptVariant_Unsigned64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_SubUnsigned64(left, right, &result)) {
-
-            ScriptVariant_SetUnsignedIntegerResult(&retvar, result, 1);
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Signed integer arithmetic covers legacy integers
-    * and signed 64-bit carriers. 
-    */
-    {
-        int64_t left;
-        int64_t right;
-        int64_t result;
-        int force64 = ScriptVariant_Is64BitMath(svar, rightChild);
-
-        if (ScriptVariant_Integer64Value(svar, &left) == S_OK &&
-            ScriptVariant_Integer64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_SubSigned64(left, right, &result)) {
-
-            ScriptVariant_SetSignedIntegerResult(&retvar, result, force64);
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-    }
-
-    return &retvar;
+ScriptVariant *ScriptVariant_Sub(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Arithmetic(&result, left, right, '-', "-");
+    return &result;
 }
 
-/*
-* Caskey, Damon V.
-* 2026-06-05
-*
-* Multiplies two script variants.
-*
-* Decimal operands use floating-point arithmetic.
-* Integer operands stay in integer space so 64-bit
-* carriers do not lose precision through DOUBLE
-* conversion.
-*/
-ScriptVariant *ScriptVariant_Mul(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    /*
-    * If either operand is a decimal, use decimal arithmetic.
-    */
-    if (ScriptVariant_IsDecimalMath(svar, rightChild)) {
-        DOUBLE left;
-        DOUBLE right;
-
-        if (ScriptVariant_DecimalValue(svar, &left) == S_OK &&
-            ScriptVariant_DecimalValue(rightChild, &right) == S_OK) {
-
-            ScriptVariant_ChangeType(&retvar, VT_DECIMAL);
-            retvar.dblVal = left * right;
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Unsigned 64-bit arithmetic is used when either
-    * operand is an unsigned 64-bit carrier. Multiplication
-    * fails if the result would overflow uint64_t.
-    */
-    if (ScriptVariant_IsUnsignedMath(svar, rightChild)) {
-
-        uint64_t left;
-        uint64_t right;
-        uint64_t result;
-
-        if (ScriptVariant_Unsigned64Value(svar, &left) == S_OK &&
-            ScriptVariant_Unsigned64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_MulUnsigned64(left, right, &result)) {
-
-            ScriptVariant_SetUnsignedIntegerResult(&retvar, result, 1);
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Signed integer arithmetic covers legacy integers
-    * and signed 64-bit carriers.
-    */
-    {
-        int64_t left;
-        int64_t right;
-        int64_t result;
-        int force64 = ScriptVariant_Is64BitMath(svar, rightChild);
-
-        if (ScriptVariant_Integer64Value(svar, &left) == S_OK &&
-            ScriptVariant_Integer64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_MulSigned64(left, right, &result)) {
-
-            ScriptVariant_SetSignedIntegerResult(&retvar, result, force64);
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-    }
-
-    return &retvar;
+ScriptVariant *ScriptVariant_Mul(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Arithmetic(&result, left, right, '*', "*");
+    return &result;
 }
 
-/*
-* Caskey, Damon V.
-* 2026-06-05
-*
-* Divides two script variants.
-*
-* i / x
-*
-* Decimal operands use floating-point arithmetic.
-* Integer operands stay in integer space so 64-bit
-* carriers do not lose precision through DOUBLE
-* conversion.
-*/
-ScriptVariant *ScriptVariant_Div(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    /*
-    * If either operand is a decimal, use decimal arithmetic.
-    */
-    if (ScriptVariant_IsDecimalMath(svar, rightChild)) {
-        DOUBLE left;
-        DOUBLE right;
-
-        if (ScriptVariant_DecimalValue(svar, &left) == S_OK &&
-            ScriptVariant_DecimalValue(rightChild, &right) == S_OK &&
-            right != 0.0) {
-
-            ScriptVariant_ChangeType(&retvar, VT_DECIMAL);
-            retvar.dblVal = left / right;
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Unsigned 64-bit arithmetic is used when either
-    * operand is an unsigned 64-bit carrier. Division
-    * fails if the divisor is zero.
-    */
-    if (ScriptVariant_IsUnsignedMath(svar, rightChild)) {
-
-        uint64_t left;
-        uint64_t right;
-        uint64_t result;
-
-        if (ScriptVariant_Unsigned64Value(svar, &left) == S_OK &&
-            ScriptVariant_Unsigned64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_DivUnsigned64(left, right, &result)) {
-
-            ScriptVariant_SetUnsignedIntegerResult(&retvar, result, 1);
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Signed integer arithmetic covers legacy integers
-    * and signed 64-bit carriers.
-    */
-    {
-        int64_t left;
-        int64_t right;
-        int64_t result;
-        int force64 = ScriptVariant_Is64BitMath(svar, rightChild);
-
-        if (ScriptVariant_Integer64Value(svar, &left) == S_OK &&
-            ScriptVariant_Integer64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_DivSigned64(left, right, &result)) {
-
-            ScriptVariant_SetSignedIntegerResult(&retvar, result, force64);
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-    }
-
-    return &retvar;
+ScriptVariant *ScriptVariant_Div(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Arithmetic(&result, left, right, '/', "/");
+    return &result;
 }
 
-/*
-* Caskey, Damon V.
-* 2026-06-05
-*
-* Performs modulo on two script variants.
-*
-* i % x
-*
-* Integer operands stay in integer space so 64-bit
-* carriers do not lose precision through DOUBLE
-* conversion. Decimal operands follow legacy integer
-* conversion semantics.
-*/
-ScriptVariant *ScriptVariant_Mod(ScriptVariant *svar, ScriptVariant *rightChild) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    /*
-    * Unsigned 64-bit modulo is used when either
-    * operand is an unsigned 64-bit carrier. Modulo
-    * fails if the divisor is zero.
-    */
-    if (ScriptVariant_IsUnsignedMath(svar, rightChild)) {
-
-        uint64_t left;
-        uint64_t right;
-        uint64_t result;
-
-        if (ScriptVariant_Unsigned64Value(svar, &left) == S_OK &&
-            ScriptVariant_Unsigned64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_ModUnsigned64(left, right, &result)) {
-
-            ScriptVariant_SetUnsignedIntegerResult(&retvar, result, 1);
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-
-        return &retvar;
-    }
-
-    /*
-    * Signed integer modulo covers legacy integers
-    * and signed 64-bit carriers.
-    */
-    {
-        int64_t left;
-        int64_t right;
-        int64_t result;
-        int force64 = ScriptVariant_Is64BitMath(svar, rightChild);
-
-        if (ScriptVariant_Integer64Value(svar, &left) == S_OK &&
-            ScriptVariant_Integer64Value(rightChild, &right) == S_OK &&
-            ScriptVariant_ModSigned64(left, right, &result)) {
-
-            ScriptVariant_SetSignedIntegerResult(&retvar, result, force64);
-
-        } else {
-            ScriptVariant_Clear(&retvar);
-        }
-    }
-
-    return &retvar;
+ScriptVariant *ScriptVariant_Mod(ScriptVariant *left, ScriptVariant *right)
+{
+    static ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Arithmetic(&result, left, right, '%', "%");
+    return &result;
 }
 
-// Unary Operations
+void ScriptVariant_Inc_Op(ScriptVariant *var)
+{
+    ScriptVariant one = {{.lVal = 1}, VT_INTEGER};
+    ScriptVariant_Arithmetic(var, var, &one, '+', "++");
+}
 
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to avoid signed
-* overflow when incrementing integer carriers.
-*
-* Pre-increments a script variant in place.
-*
-* ++i
-*/
-void ScriptVariant_Inc_Op(ScriptVariant *svar) {
+ScriptVariant *ScriptVariant_Inc_Op2(ScriptVariant *var)
+{
+    static ScriptVariant previous = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Copy(&previous, var);
+    ScriptVariant_Inc_Op(var);
+    return &previous;
+}
 
-    switch(svar->vt) {
-        case VT_DECIMAL:
-            ++(svar->dblVal);
-            break;
+void ScriptVariant_Dec_Op(ScriptVariant *var)
+{
+    ScriptVariant one = {{.lVal = 1}, VT_INTEGER};
+    ScriptVariant_Arithmetic(var, var, &one, '-', "--");
+}
 
-        case VT_INTEGER: {
-            int64_t value;
+ScriptVariant *ScriptVariant_Dec_Op2(ScriptVariant *var)
+{
+    static ScriptVariant previous = {{.ptrVal = NULL}, VT_EMPTY};
+    ScriptVariant_Copy(&previous, var);
+    ScriptVariant_Dec_Op(var);
+    return &previous;
+}
 
-            value = (int64_t)svar->lVal;
-
-            /*
-            * Cannot represent INT64_MAX + 1.
-            */
-            if (value == INT64_MAX) {
-                break;
-            }
-
-            value++;
-
-            /*
-            * This may promote LONG_MAX to VT_INTEGER64
-            * on platforms where LONG is narrower than
-            * int64_t.
-            */
-            ScriptVariant_SetSignedIntegerResult(svar, value, 0);
-            break;
-        }
-
-        case VT_INTEGER64:
-            /*
-            * Cannot represent INT64_MAX + 1.
-            */
-            if (svar->llVal == INT64_MAX) {
-                break;
-            }
-
-            ScriptVariant_SetSignedIntegerResult(svar, svar->llVal + 1, 1);
-            break;
-
-        case VT_UINTEGER64:
-            /*
-            * Do not wrap UINT64_MAX back to zero.
-            */
-            if (svar->ullVal == UINT64_MAX) {
-                break;
-            }
-
-            ScriptVariant_SetUnsignedIntegerResult(svar, svar->ullVal + 1, 1);
-            break;
-
-        default:
-            break;
+void ScriptVariant_Pos(ScriptVariant *var)
+{
+    if(!ScriptVariant_IsNumericType(var)) {
+        ScriptVariant_NumericError("unary +", "numeric operand required", var, NULL);
+    }
+    if(var->vt == VT_DECIMAL && !isfinite(var->dblVal)) {
+        ScriptVariant_NumericError("unary +", "finite decimal operand required", var, NULL);
     }
 }
 
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to avoid signed
-* overflow when post-incrementing integer
-* carriers.
-*
-* Post-increments a script variant in place,
-* returning the previous value.
-*
-* i++
-*/
-ScriptVariant *ScriptVariant_Inc_Op2(ScriptVariant *svar) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    ScriptVariant_Copy(&retvar, svar);
-
-    switch(svar->vt) {
-        case VT_DECIMAL:
-            svar->dblVal++;
-            break;
-
-        case VT_INTEGER: {
-            int64_t value;
-
-            value = (int64_t)svar->lVal;
-
-            /*
-            * Cannot represent INT64_MAX + 1.
-            */
-            if (value == INT64_MAX) {
-                break;
-            }
-
-            value++;
-
-            /*
-            * This may promote LONG_MAX to VT_INTEGER64
-            * on platforms where LONG is narrower than
-            * int64_t.
-            */
-            ScriptVariant_SetSignedIntegerResult(svar, value, 0);
-            break;
-        }
-
-        case VT_INTEGER64:
-            /*
-            * Cannot represent INT64_MAX + 1.
-            */
-            if (svar->llVal == INT64_MAX) {
-                break;
-            }
-
-            ScriptVariant_SetSignedIntegerResult(svar, svar->llVal + 1, 1);
-            break;
-
-        case VT_UINTEGER64:
-            /*
-            * Do not wrap UINT64_MAX back to zero.
-            */
-            if (svar->ullVal == UINT64_MAX) {
-                break;
-            }
-
-            ScriptVariant_SetUnsignedIntegerResult(svar, svar->ullVal + 1, 1);
-            break;
-
-        default:
-            ScriptVariant_Clear(&retvar);
-            break;
+void ScriptVariant_Neg(ScriptVariant *var)
+{
+    if(!ScriptVariant_IsNumericType(var)) {
+        ScriptVariant_NumericError("unary -", "numeric operand required", var, NULL);
     }
-
-    return &retvar;
-}
-
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to avoid signed
-* underflow when decrementing integer carriers.
-*
-* Pre-decrements a script variant in place.
-*
-* --i
-*/
-void ScriptVariant_Dec_Op(ScriptVariant *svar) {
-
-    switch(svar->vt) {
-        case VT_DECIMAL:
-            --(svar->dblVal);
-            break;
-
-        case VT_INTEGER: {
-            int64_t value;
-
-            value = (int64_t)svar->lVal;
-
-            /*
-            * Cannot represent INT64_MIN - 1.
-            */
-            if (value == INT64_MIN) {
-                break;
-            }
-
-            value--;
-
-            /*
-            * This keeps the result as VT_INTEGER when
-            * it fits legacy width, otherwise promotes.
-            */
-            ScriptVariant_SetSignedIntegerResult(svar, value, 0);
-            break;
-        }
-
-        case VT_INTEGER64:
-            /*
-            * Cannot represent INT64_MIN - 1.
-            */
-            if (svar->llVal == INT64_MIN) {
-                break;
-            }
-
-            ScriptVariant_SetSignedIntegerResult(svar, svar->llVal - 1, 1);
-            break;
-
-        case VT_UINTEGER64:
-            /*
-            * Do not wrap 0 down to UINT64_MAX.
-            */
-            if (svar->ullVal == 0) {
-                break;
-            }
-
-            ScriptVariant_SetUnsignedIntegerResult(svar, svar->ullVal - 1, 1);
-            break;
-
-        default:
-            break;
-    }
-}
-
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to avoid signed
-* underflow when post-decrementing integer
-* carriers.
-*
-* Post-decrements a script variant in place,
-* returning the previous value.
-*
-* i--
-*/
-ScriptVariant *ScriptVariant_Dec_Op2(ScriptVariant *svar) {
-
-    static ScriptVariant retvar = {{.ptrVal = NULL}, VT_EMPTY};
-
-    ScriptVariant_Copy(&retvar, svar);
-
-    switch(svar->vt) {
-        case VT_DECIMAL:
-            svar->dblVal--;
-            break;
-
-        case VT_INTEGER: {
-            int64_t value;
-
-            value = (int64_t)svar->lVal;
-
-            /*
-            * Cannot represent INT64_MIN - 1.
-            */
-            if (value == INT64_MIN) {
-                break;
-            }
-
-            value--;
-
-            /*
-            * This keeps the result as VT_INTEGER when
-            * it fits legacy width, otherwise promotes.
-            */
-            ScriptVariant_SetSignedIntegerResult(svar, value, 0);
-            break;
-        }
-
-        case VT_INTEGER64:
-            /*
-            * Cannot represent INT64_MIN - 1.
-            */
-            if (svar->llVal == INT64_MIN) {
-                break;
-            }
-
-            ScriptVariant_SetSignedIntegerResult(svar, svar->llVal - 1, 1);
-            break;
-
-        case VT_UINTEGER64:
-            /*
-            * Do not wrap 0 down to UINT64_MAX.
-            */
-            if (svar->ullVal == 0) {
-                break;
-            }
-
-            ScriptVariant_SetUnsignedIntegerResult(svar, svar->ullVal - 1, 1);
-            break;
-
-        default:
-            ScriptVariant_Clear(&retvar);
-            break;
-    }
-
-    return &retvar;
-}
-
-//+i
-void ScriptVariant_Pos( ScriptVariant *svar) {
-    /*
-    static ScriptVariant retvar = {{.ptrVal=NULL}, VT_EMPTY};
-    switch(svar->vt)
-    {
-    case VT_DECIMAL:retvar.vt=VT_DECIMAL;retvar.dblVal = +(svar->dblVal);
-    case VT_INTEGER:retvar.vt=VT_INTEGER;retvar.lVal = +(svar->lVal);
-    default:break;
-    }
-    ScriptVariant_Copy(svar, &retvar);
-    return svar;*/
-}
-
-/*
-* Caskey, Damon V.
-* Original author (Utunnels?) and date unknown.
-*
-* Reworked 2026-06-05 to avoid signed
-* overflow when negating integer carriers.
-*
-* Negates a script variant in place.
-*
-* -i
-*/
-void ScriptVariant_Neg(ScriptVariant *svar) {
-
-    switch(svar->vt) {
-        case VT_DECIMAL:
-            svar->dblVal = -(svar->dblVal);
-            break;
-
-        case VT_INTEGER: {
-            int64_t value;
-            int64_t result;
-
-            value = (int64_t)svar->lVal;
-
-            /*
-            * Cannot represent -INT64_MIN.
-            */
-            if (value == INT64_MIN) {
-                break;
-            }
-
-            result = -value;
-
-            /*
-            * This may promote LONG_MIN to VT_INTEGER64
-            * on platforms where LONG is narrower than
-            * int64_t.
-            */
-            ScriptVariant_SetSignedIntegerResult(svar, result, 0);
-            break;
-        }
-
-        case VT_INTEGER64:
-            /*
-            * Cannot represent -INT64_MIN.
-            */
-            if (svar->llVal == INT64_MIN) {
-                break;
-            }
-
-            ScriptVariant_SetSignedIntegerResult(svar, -(svar->llVal), 1);
-            break;
-
-        case VT_UINTEGER64:
-
-            /*
-            * Unsigned values cannot be meaningfully negated.
-            * Convert to signed only if the positive magnitude
-            * fits in int64_t.
-            */
-            if (svar->ullVal <= (uint64_t)INT64_MAX) {
-                uint64_t temp = svar->ullVal;
-
-                ScriptVariant_ChangeType(svar, VT_INTEGER64);
-                svar->llVal = -(int64_t)temp;
-            }
-            break;
-
-        default:
-            break;
+    switch(var->vt) {
+    case VT_INTEGER:
+        if(var->lVal == INT32_MIN) ScriptVariant_NumericError("unary -", "signed integer overflow", var, NULL);
+        var->lVal = -var->lVal;
+        break;
+    case VT_INTEGER64:
+        if(var->llVal == INT64_MIN) ScriptVariant_NumericError("unary -", "signed integer overflow", var, NULL);
+        var->llVal = -var->llVal;
+        break;
+    case VT_UINTEGER64:
+        var->ullVal = UINT64_C(0) - var->ullVal;
+        break;
+    case VT_DECIMAL:
+        if(!isfinite(var->dblVal)) ScriptVariant_NumericError("unary -", "finite decimal operand required", var, NULL);
+        var->dblVal = -var->dblVal;
+        break;
+    default: break;
     }
 }
 

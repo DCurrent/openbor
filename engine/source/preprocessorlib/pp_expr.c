@@ -22,6 +22,8 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <assert.h>
+#include <stdint.h>
+#include <limits.h>
 #include "pp_parser.h"
 #include "pp_expr.h"
 
@@ -427,50 +429,145 @@ error:
     return NULL;
 }
 
-int pp_expr_eval(pp_expr *self)
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ *
+ * C preprocessing evaluates signed and unsigned integer types as intmax_t and
+ * uintmax_t. Fix both representations at 64 bits for every supported engine
+ * target. Keep this evaluator independent of ScriptVariant so PP_TEST hosts
+ * do not acquire the VM or its allocation/lifecycle dependencies.
+ *
+ * Unsigned bits also store negative signed values through C's defined modulo
+ * conversion. Decode them arithmetically rather than relying on an out-of-
+ * range unsigned-to-signed cast. Usual conversions apply to binary arithmetic
+ * and comparisons, while shifts retain the left operand's type.
+ */
+typedef struct
 {
-    int left, right;
+    uint64_t bits;
+    bool is_unsigned;
+} pp_expr_value;
+
+#if !PP_TEST
+extern void borShutdown(int status, const char *message, ...);
+#endif
+
+static void pp_expr_numeric_error(pp_parser *parser, const pp_expr *node,
+                                  const char *reason)
+{
+    const pp_token *token = node && node->info ? &node->info->theToken : NULL;
+    const char *operation = token ? token->theSource : "expression";
+    const char *filename = parser && parser->filename ? parser->filename : "conditional expression";
+    int row = token ? token->theTextPosition.row : 0;
+    int column = token ? token->theTextPosition.col : 0;
+
+    fprintf(stderr, "Script preprocessor numeric error in '%.128s' (%s:%d:%d): %s.\n",
+            operation, filename, row, column, reason);
+#if !PP_TEST
+    borShutdown(1, "Script preprocessor numeric error in '%.128s' (%s:%d:%d): %s.\n",
+                operation, filename, row, column, reason);
+#endif
+    /* Engine shutdown callbacks may reenter the fatal path and return. */
+    abort();
+}
+
+static pp_expr_value pp_expr_signed_value(int64_t value)
+{
+    pp_expr_value result;
+    result.bits = (uint64_t)value;
+    result.is_unsigned = false;
+    return result;
+}
+
+static int64_t pp_expr_signed_bits(uint64_t bits)
+{
+    return bits <= (uint64_t)INT64_MAX ? (int64_t)bits
+         : -INT64_C(1) - (int64_t)(UINT64_MAX - bits);
+}
+
+static int pp_expr_digit(char character)
+{
+    if(character >= '0' && character <= '9') return character - '0';
+    if(character >= 'a' && character <= 'f') return character - 'a' + 10;
+    if(character >= 'A' && character <= 'F') return character - 'A' + 10;
+    return -1;
+}
+
+static pp_expr_value pp_expr_integer_literal(pp_parser *parser, const pp_expr *node)
+{
+    const pp_token *token = &node->info->theToken;
+    const char *cursor = token->theSource;
+    pp_expr_value result = {0, false};
+    unsigned base = *cursor == '0' ? 8 : 10;
+    unsigned digits = 0, long_suffix = 0;
+    int digit;
+    bool unsigned_suffix = false;
+
+    if(token->theType == PP_TOKEN_HEXCONSTANT)
+    {
+        if(cursor[0] != '0' || (cursor[1] != 'x' && cursor[1] != 'X'))
+            pp_expr_numeric_error(parser, node, "invalid hexadecimal integer literal");
+        cursor += 2;
+        base = 16;
+    }
+    while((digit = pp_expr_digit(*cursor)) >= 0)
+    {
+        if((unsigned)digit >= base)
+            pp_expr_numeric_error(parser, node, "digit is invalid for the integer literal base");
+        if(result.bits > (UINT64_MAX - (unsigned)digit) / base)
+            pp_expr_numeric_error(parser, node, "integer literal exceeds the unsigned 64-bit range");
+        result.bits = result.bits * base + (unsigned)digit;
+        ++cursor;
+        ++digits;
+    }
+    if(*cursor == 'u' || *cursor == 'U') { unsigned_suffix = true; ++cursor; }
+    while(long_suffix < 2 && (*cursor == 'l' || *cursor == 'L')) { ++long_suffix; ++cursor; }
+    if(!unsigned_suffix && (*cursor == 'u' || *cursor == 'U')) { unsigned_suffix = true; ++cursor; }
+    if(!digits || *cursor)
+        pp_expr_numeric_error(parser, node, "invalid integer literal or suffix");
+
+    /* Decimal constants without U have only signed candidates in C. Octal
+     * and hexadecimal constants may select uintmax_t when intmax_t is full.
+     * L and LL do not change the preprocessor's fixed 64-bit representation. */
+    if(!unsigned_suffix && base == 10 && result.bits > (uint64_t)INT64_MAX)
+        pp_expr_numeric_error(parser, node, "decimal integer literal exceeds the signed 64-bit range; use U for unsigned");
+    result.is_unsigned = unsigned_suffix || result.bits > (uint64_t)INT64_MAX;
+    return result;
+}
+
+/* Validate literal syntax and representation even inside an unevaluated
+ * logical operand. Only the subsequent evaluation pass performs arithmetic. */
+static void pp_expr_validate_literals(pp_parser *parser, const pp_expr *node)
+{
+    if(!node || !node->info)
+        pp_expr_numeric_error(parser, node, "invalid conditional expression tree");
+    if(node->info->type == LEAF &&
+       (node->info->theToken.theType == PP_TOKEN_INTCONSTANT ||
+        node->info->theToken.theType == PP_TOKEN_HEXCONSTANT))
+        (void)pp_expr_integer_literal(parser, node);
+    if(node->left) pp_expr_validate_literals(parser, node->left);
+    if(node->right) pp_expr_validate_literals(parser, node->right);
+}
+
+static pp_expr_value pp_expr_eval_value(pp_parser *parser, pp_expr *self)
+{
+    pp_expr_value left, right, result;
+    PP_TOKEN_TYPE operation = self->info->theToken.theType;
+    int64_t signed_left, signed_right;
+    int comparison;
 
     switch(self->info->type)
     {
     case LEAF:
-        switch(self->info->theToken.theType)
-        {
-        case PP_TOKEN_INTCONSTANT:
-            if(self->info->theToken.theSource[0] == '0') // octal
-            {
-                return strtol(self->info->theToken.theSource, NULL, 8);
-            }
-            else
-            {
-                return strtol(self->info->theToken.theSource, NULL, 10);
-            }
-        case PP_TOKEN_HEXCONSTANT:
-            assert(!strncmp(self->info->theToken.theSource, "0x", 2) ||
-                   !strncmp(self->info->theToken.theSource, "0X", 2));
-            return strtol(self->info->theToken.theSource + 2, NULL, 16);
-        case PP_TOKEN_IDENTIFIER:
-        case PP_TOKEN_INCLUDE:
-        case PP_TOKEN_IMPORT:
-        case PP_TOKEN_DEFINE:
-        case PP_TOKEN_UNDEF:
-        case PP_TOKEN_PRAGMA:
-        case PP_TOKEN_ELIF:
-        case PP_TOKEN_IFDEF:
-        case PP_TOKEN_IFNDEF:
-        case PP_TOKEN_ENDIF:
-        case PP_TOKEN_WARNING:
-        case PP_TOKEN_ERROR_TEXT:
-            // identifiers here indicate undefined macros and evaluate to 0
-            return 0;
-        default:
-            assert(!"invalid token type for leaf node");
-        }
-        break;
+        if(operation == PP_TOKEN_INTCONSTANT || operation == PP_TOKEN_HEXCONSTANT)
+            return pp_expr_integer_literal(parser, self);
+        /* Every other accepted leaf is an undefined identifier, including
+         * directive keywords used as identifiers, and therefore equals zero. */
+        return pp_expr_signed_value(0);
     case UNARY:
-        assert(self->left);
-        left = pp_expr_eval(self->left);
-        switch(self->info->theToken.theType)
+        left = pp_expr_eval_value(parser, self->left);
+        switch(operation)
         {
         case PP_TOKEN_EOF:
         case PP_TOKEN_LPAREN:
@@ -478,68 +575,127 @@ int pp_expr_eval(pp_expr *self)
         case PP_TOKEN_ADD:
             return left;
         case PP_TOKEN_SUB:
-            return -left;
+            if(!left.is_unsigned && left.bits == (UINT64_C(1) << 63))
+                pp_expr_numeric_error(parser, self, "signed unary negation overflows");
+            left.bits = UINT64_C(0) - left.bits;
+            return left;
         case PP_TOKEN_BOOLEAN_NOT:
-            return !left;
+            return pp_expr_signed_value(left.bits == 0);
         case PP_TOKEN_BITWISE_NOT:
-            return ~left;
+            left.bits = ~left.bits;
+            return left;
         default:
-            assert(!"invalid token type for unary operator");
+            pp_expr_numeric_error(parser, self, "invalid unary operator");
         }
         break;
     case BINARY:
-        assert(self->left && self->right);
-        left = pp_expr_eval(self->left);
-        right = pp_expr_eval(self->right);
-        switch(self->info->theToken.theType)
+        left = pp_expr_eval_value(parser, self->left);
+        /* C's logical operators suppress every arithmetic operation in the
+         * unused subtree. Evaluating both children first would lose that rule. */
+        if(operation == PP_TOKEN_AND_OP && !left.bits) return pp_expr_signed_value(0);
+        if(operation == PP_TOKEN_OR_OP && left.bits) return pp_expr_signed_value(1);
+        right = pp_expr_eval_value(parser, self->right);
+        if(operation == PP_TOKEN_AND_OP || operation == PP_TOKEN_OR_OP)
+            return pp_expr_signed_value(right.bits != 0);
+
+        if(operation == PP_TOKEN_LEFT_OP || operation == PP_TOKEN_RIGHT_OP)
         {
-        case PP_TOKEN_MUL:
-            return left * right;
+            if(!right.is_unsigned && pp_expr_signed_bits(right.bits) < 0)
+                pp_expr_numeric_error(parser, self, "negative shift count");
+            if(right.bits >= 64)
+                pp_expr_numeric_error(parser, self, "shift count must be less than 64");
+            if(operation == PP_TOKEN_LEFT_OP)
+            {
+                if(!left.is_unsigned && left.bits > ((uint64_t)INT64_MAX >> right.bits))
+                    pp_expr_numeric_error(parser, self, "signed left shift is negative or overflows");
+                left.bits <<= right.bits;
+            }
+            else if(!left.is_unsigned && pp_expr_signed_bits(left.bits) < 0)
+            {
+                /* Negative signed right shift is implementation-defined in
+                 * C. Choose arithmetic shift explicitly, without a host cast. */
+                left.bits = ~(~left.bits >> right.bits);
+            }
+            else left.bits >>= right.bits;
+            return left;
+        }
+
+        result.is_unsigned = left.is_unsigned || right.is_unsigned;
+        result.bits = 0;
+        signed_left = pp_expr_signed_bits(left.bits);
+        signed_right = pp_expr_signed_bits(right.bits);
+        comparison = result.is_unsigned ? (left.bits > right.bits) - (left.bits < right.bits)
+                                        : (signed_left > signed_right) - (signed_left < signed_right);
+        switch(operation)
+        {
+        case PP_TOKEN_EQ_OP: return pp_expr_signed_value(comparison == 0);
+        case PP_TOKEN_NE_OP: return pp_expr_signed_value(comparison != 0);
+        case PP_TOKEN_LT: return pp_expr_signed_value(comparison < 0);
+        case PP_TOKEN_GT: return pp_expr_signed_value(comparison > 0);
+        case PP_TOKEN_LE_OP: return pp_expr_signed_value(comparison <= 0);
+        case PP_TOKEN_GE_OP: return pp_expr_signed_value(comparison >= 0);
+        case PP_TOKEN_BITWISE_AND: result.bits = left.bits & right.bits; return result;
+        case PP_TOKEN_XOR: result.bits = left.bits ^ right.bits; return result;
+        case PP_TOKEN_BITWISE_OR: result.bits = left.bits | right.bits; return result;
         case PP_TOKEN_DIV:
-            return left / right;
         case PP_TOKEN_MOD:
-            return left % right;
+            if(!right.bits) pp_expr_numeric_error(parser, self, "division or remainder by zero");
+            if(!result.is_unsigned && signed_left == INT64_MIN && signed_right == -1)
+                pp_expr_numeric_error(parser, self, "signed division quotient overflows");
+            if(result.is_unsigned)
+                result.bits = operation == PP_TOKEN_DIV ? left.bits / right.bits : left.bits % right.bits;
+            else
+                result = pp_expr_signed_value(operation == PP_TOKEN_DIV ? signed_left / signed_right
+                                                                       : signed_left % signed_right);
+            return result;
         case PP_TOKEN_ADD:
-            return left + right;
+            if(result.is_unsigned) { result.bits = left.bits + right.bits; return result; }
+            if((signed_right > 0 && signed_left > INT64_MAX - signed_right) ||
+               (signed_right < 0 && signed_left < INT64_MIN - signed_right))
+                pp_expr_numeric_error(parser, self, "signed addition overflows");
+            return pp_expr_signed_value(signed_left + signed_right);
         case PP_TOKEN_SUB:
-            return left - right;
-        case PP_TOKEN_LEFT_OP:
-            return left << right;
-        case PP_TOKEN_RIGHT_OP:
-            return left >> right;
-        case PP_TOKEN_LT:
-            return left < right;
-        case PP_TOKEN_GT:
-            return left > right;
-        case PP_TOKEN_LE_OP:
-            return left <= right;
-        case PP_TOKEN_GE_OP:
-            return left >= right;
-        case PP_TOKEN_EQ_OP:
-            return left == right;
-        case PP_TOKEN_NE_OP:
-            return left != right;
-        case PP_TOKEN_BITWISE_AND:
-            return left & right;
-        case PP_TOKEN_XOR:
-            return left ^ right;
-        case PP_TOKEN_BITWISE_OR:
-            return left | right;
-        case PP_TOKEN_AND_OP:
-            return left && right;
-        case PP_TOKEN_OR_OP:
-            return left || right;
+            if(result.is_unsigned) { result.bits = left.bits - right.bits; return result; }
+            if((signed_right < 0 && signed_left > INT64_MAX + signed_right) ||
+               (signed_right > 0 && signed_left < INT64_MIN + signed_right))
+                pp_expr_numeric_error(parser, self, "signed subtraction overflows");
+            return pp_expr_signed_value(signed_left - signed_right);
+        case PP_TOKEN_MUL:
+            if(result.is_unsigned) { result.bits = left.bits * right.bits; return result; }
+            if((signed_left > 0 &&
+                ((signed_right > 0 && signed_left > INT64_MAX / signed_right) ||
+                 (signed_right < 0 && signed_right < INT64_MIN / signed_left))) ||
+               (signed_left < 0 &&
+                ((signed_right > 0 && signed_left < INT64_MIN / signed_right) ||
+                 (signed_right < 0 && signed_left < INT64_MAX / signed_right))))
+                pp_expr_numeric_error(parser, self, "signed multiplication overflows");
+            return pp_expr_signed_value(signed_left * signed_right);
         default:
-            assert(!"invalid token type for binary operator");
+            pp_expr_numeric_error(parser, self, "invalid binary operator");
         }
         break;
     case MULTI:
     default:
-        assert(!"invalid node type");
+        pp_expr_numeric_error(parser, self, "invalid conditional expression node");
     }
+    pp_expr_numeric_error(parser, self, "conditional expression produced no value");
+    return pp_expr_signed_value(0);
+}
 
-    assert(!"should not reach end of function");
-    return 0;
+/* The legacy calculator examples require an int-valued API. Directives use
+ * the full-width evaluator below. Reject out-of-range narrowing explicitly;
+ * C would otherwise leave the signed conversion implementation-defined. */
+int pp_expr_eval(pp_expr *self)
+{
+    pp_expr_value result;
+    int64_t signed_result;
+    pp_expr_validate_literals(NULL, self);
+    result = pp_expr_eval_value(NULL, self);
+    signed_result = pp_expr_signed_bits(result.bits);
+    if((result.is_unsigned && result.bits > (uint64_t)INT_MAX) ||
+       (!result.is_unsigned && (signed_result < INT_MIN || signed_result > INT_MAX)))
+        pp_expr_numeric_error(NULL, self, "legacy int evaluator result is outside the destination range");
+    return result.is_unsigned ? (int)result.bits : (int)signed_result;
 }
 
 /**
@@ -556,7 +712,8 @@ int pp_expr_eval_expression(pp_parser *parser)
         return -1;
     }
     pp_expr_fix_precedence(expression);
-    result = pp_expr_eval(expression) ? 1 : 0;
+    pp_expr_validate_literals(parser, expression);
+    result = pp_expr_eval_value(parser, expression).bits != 0;
     pp_expr_destroy(expression);
     return result;
 }
