@@ -1,0 +1,170 @@
+# Native script variable checkpoints
+
+`Varlist` is the owned variable storage used by global variables, script local
+variables, entity variables, and script arrays. Its native checkpoint captures
+the indexed values and named entries of one existing container. Restoring that
+checkpoint rewinds its contents, including changes to membership and length.
+
+This component gives later script and world restoration an owned value-copying
+boundary. It is C-only and does not run automatically during recording,
+playback, input repetition, or a simulation tick.
+
+## Captured state
+
+| State | Behavior |
+| --- | --- |
+| Indexed values | Preserve the exact length, empty slots, variant types, and values. Restore removes later slots and recreates deleted slots. |
+| Named variables | Own independent keys and values. Restore recreates deleted names, removes later names, and preserves the captured traversal order. |
+| Named iteration | Preserve the current node position and the list's stored index. Capture and validation do not move the live cursor. |
+| Strings | Own independent text bytes rather than string-cache handles. Restore creates fresh cache-backed strings with the captured text. |
+| Numeric types | Preserve legacy integer, signed 64-bit integer, unsigned 64-bit integer, and decimal types without converting between them. |
+| Empty and null values | Preserve `VT_EMPTY` and a typed null `VT_PTR` as distinct values. |
+
+Named lookup caches are rebuilt for the replacement storage. Internal node,
+value, string-cache slot, and backing-array addresses are not stable across
+restore. Native callers must release borrowed pointers into the container
+before restoring and obtain fresh views afterward. The `Varlist` object itself
+keeps its address and lifetime.
+
+## Native interface
+
+Declarations are in `engine/source/openborscript/config.h`:
+
+```c
+typedef struct s_varlist_checkpoint s_varlist_checkpoint;
+
+bool Varlist_Checkpoint_Capture(
+    s_varlist_checkpoint **owner, const Varlist *source);
+bool Varlist_Checkpoint_Restore(
+    const s_varlist_checkpoint *checkpoint, Varlist *destination);
+void Varlist_Checkpoint_Free(s_varlist_checkpoint **owner);
+```
+
+Initialize the checkpoint owner to `NULL`. Capture makes a complete independent
+copy before replacing an existing checkpoint in that owner slot. Failure leaves
+the previous checkpoint and the live container unchanged.
+
+```c
+s_varlist_checkpoint *checkpoint = NULL;
+
+/* Engine-thread boundary: no executing script or borrowed value pointers. */
+if(Varlist_Checkpoint_Capture(&checkpoint, &global_var_list))
+{
+    /* Run work whose lasting variable state belongs to this container. */
+
+    if(!Varlist_Checkpoint_Restore(checkpoint, &global_var_list))
+    {
+        /* Report incompatibility or allocation failure; values are unchanged. */
+    }
+}
+
+Varlist_Checkpoint_Free(&checkpoint);
+```
+
+Restore first validates the destination and builds a complete replacement off
+to the side. Only a successful construction replaces the live storage. Failed
+validation or allocation leaves all destination values, membership, and cursor
+unchanged. The checkpoint remains reusable after either success or failure.
+Restoration can allocate; callers must handle a false result.
+
+Free clears the caller's checkpoint pointer and accepts a null owner or an
+already empty owner slot. Since checkpoint text is independently owned, freeing
+the checkpoint remains safe after its source container or the script string
+cache has been destroyed.
+
+## Lifetime and compatibility
+
+Restore requires the same live `Varlist` object and the same monotonic lifetime
+assigned by `Varlist_Init()`. `Varlist_Clear()` retires that lifetime. Reusing the
+same memory address for a new container does not make an old checkpoint valid.
+The destination argument must point to a currently live object; this API is not
+an allocator registry and cannot validate an arbitrary freed pointer.
+
+Container lifetime is distinct from the identity of its owning entity or
+script context. Reusing an entity while merely cleaning up its variables does
+not initialize a new `Varlist`. Its higher-level owner must still verify the
+matching entity incarnation and script context before restoring that storage.
+
+Ordinary assignments, insertion, deletion, indexed resizing, and
+`Varlist_Cleanup()` preserve the container lifetime and can be rewound.
+`Varlist_Cleanup()` clears its contents without destroying the container.
+
+Explicit `StrCache_Clear()` retires the string-cache lifetime and invalidates
+existing checkpoints, including checkpoints containing only numeric values.
+Reusing old string-cache indices does not revive them. Lazy allocation of the
+first string, normal string replacement, and cache capacity growth keep that
+lifetime. Lifetime exhaustion disables checkpoint operations without disabling
+ordinary variable or string operations.
+
+Both capture and restore require an engine-thread boundary supplied by the
+caller, with no executing script, callback, concurrent variable access, or
+borrowed container storage. These functions do not invoke scripts, poll input,
+change world time, or enforce the engine's broader idle eligibility checks.
+
+## Object references
+
+Non-null `VT_PTR` values are rejected, both in a captured source and in the live
+destination at restore time. Their targets can be entities, arrays, scripts,
+screens, files, or other objects with separate ownership. Copying their pointer
+bits would neither restore those objects nor establish that they still exist.
+Invalid variant types and invalid string representations are also rejected.
+
+This restriction applies to the checkpoint operation. Existing modules can
+continue storing and using pointers normally. Capturing an entity's variables
+containing `self`, or a global variable containing a script-array pointer, needs
+a later owner-aware reference policy. Capturing a scalar/string-only array's
+`Varlist` does not also capture variables elsewhere that reference that array.
+
+Numeric handles retain their exact bits without acquiring ownership of the
+resource they identify. For example, restoring a saved RNG node ID still
+requires the separate RNG registry and lifetime checks; it does not recreate
+that generator or restore its state.
+
+## Relationship to script continuation
+
+Persistent script state is broader than these containers. Compiled interpreter
+instruction values can survive between calls, and multiple script contexts can
+share an interpreter. Imports introduce additional shared interpreter storage.
+`Interpreter_Reset()` resets execution position and flags; it does not erase
+every retained instruction value.
+
+Consequently, restoring global, local, and entity Varlists does not by itself
+restore an arbitrary script. The continuation test must identify every state
+owner it uses. The regression fixture initializes its ordinary VM locals each
+invocation and retains its lasting state in captured containers. It restores
+those containers and the existing RNG checkpoint, then executes the same
+compiled script again to compare the resulting sequence. The separate retained
+VM-value case demonstrates the state that this component does not restore.
+
+Future script restoration must cover each unique interpreter's mutable slots,
+shared imports, and owned heap objects together with the variable containers.
+Entity and level state, object creation/destruction, and repeated external
+effects need corresponding world ownership rules.
+
+## Recording and other checkpoint components
+
+[Input checkpoints and scoped input execution](player-input.md) and
+[RNG checkpoints](random-nodes.md) remain separate owners. Calling several
+component restores in succession does not provide an atomic world restore: a
+later component can reject after an earlier one succeeds. Their caller needs
+coordinated preparation, validation, and commit before exposing general
+rollback.
+
+Controlled `OBORTICK` recordings still contain input rather than world or
+script snapshots. This change adds no recording format, module-facing
+checkpoint command, network protocol, or full world replay API.
+
+## Regression coverage
+
+Run `bash tests/run_varlist_checkpoint_tests.sh` for the production-backed
+container and compiled-script tests. The fixture checks owned text, exact
+types, membership and iteration restoration, stale lifetimes, unsupported
+references, repeated restoration, and failures during capture and replacement
+construction. It uses the real parser, interpreter, variable functions, list,
+string cache, and random generator; host-only services are fixture-provided.
+
+The runner accepts the standard `OPENBOR_TEST_CFLAGS`,
+`OPENBOR_TEST_LDFLAGS`, and `OPENBOR_TEST_SDL_CFLAGS` overrides. Sanitizer runs
+can use `OPENBOR_TEST_LEGACY_PACKED_ALIGNMENT=1` to exclude only the existing
+packed-parser alignment accesses in `ParserSet.c` and `pp_parser.c`, while
+keeping the checkpoint, list, and string ownership paths instrumented.

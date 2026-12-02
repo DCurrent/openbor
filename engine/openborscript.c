@@ -229,6 +229,7 @@ void Varlist_Init(Varlist *varlist, int size)
 {
     int i;
 
+    Varlist_Checkpoint_BeginLifetime(varlist);
     varlist->magic = varlist_magic;
     varlist->list = calloc(1, sizeof(*varlist->list));
     List_Init(varlist->list);
@@ -244,6 +245,9 @@ void Varlist_Init(Varlist *varlist, int size)
 void Varlist_Clear(Varlist *varlist)
 {
     int i;
+    /* Damon V. Caskey - 2026-12-02
+     * Retire checkpoint identity before releasing any owned variable data. */
+    varlist->checkpoint_lifetime = 0;
     clear_named_var_list(varlist->list, 1);
     free(varlist->list);
     varlist->list = NULL;

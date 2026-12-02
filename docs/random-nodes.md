@@ -192,6 +192,12 @@ separate component restores do not form an atomic world restore. Node creation
 and destruction retain their existing script behavior; the guarded checkpoint
 cannot undo their structural effects. There is no script checkpoint command.
 
+[Native script variable checkpoints](script-variable-checkpoints.md) provide
+the separate owned-container restore used alongside this RNG owner in the
+compiled-script continuation regression. They do not capture interpreter slots
+or referenced objects, and composing these owners does not provide an atomic
+world restore.
+
 ## Recording boundary
 
 Controlled `OBORTICK` input recordings continue to omit RNG and world state.

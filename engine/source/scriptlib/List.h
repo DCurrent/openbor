@@ -129,6 +129,9 @@ void List_Copy(List *listdest, const List *listsrc);
 void List_Clear(List *list);
 void List_InsertBefore(List *list, void *e, const char *theName);
 void List_InsertAfter(List *list, void *e, const char *theName);
+/* Checked linked-list insertion. Failure preserves the list and leaves value
+ * ownership with the caller. Success invalidates optional value indexes. */
+bool List_TryInsertAfter(List *list, void *value, const char *name);
 void List_Remove(List *list);
 int List_GotoNext(List *list);
 int List_GotoPrevious(List *list);

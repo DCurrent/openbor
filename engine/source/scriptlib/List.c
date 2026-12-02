@@ -11,6 +11,7 @@
 
 #include "List.h"
 #include <assert.h>
+#include <limits.h>
 
 #ifdef DEBUG
 void chklist(List *list)
@@ -119,6 +120,100 @@ void List_AddHash(List *list, Node *node) {
 
     bucket->nodes[bucket->used] = node;
     bucket->used++;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Prepare every fallible hash allocation before publishing a new node.
+ * The ordinary insertion API retains its existing allocation policy; native
+ * checkpoint reconstruction needs a recoverable path that preserves its
+ * staging list on failure. Parenthesized allocation calls intentionally
+ * bypass the engine's terminating safealloc macros in this checked path.
+ */
+static bool List_TryAddHash(List *list, Node *node)
+{
+    Bucket **directory = list->buckets;
+    Bucket *bucket;
+    Bucket *created_bucket = NULL;
+    Bucket **created_directory = NULL;
+    Node **expanded_nodes;
+    size_t hash_bucket;
+    size_t capacity;
+
+    if(!node->name)
+    {
+        return true;
+    }
+    node->name_hash = strhash(node->name);
+    hash_bucket = node->name_hash & LIST_STRING_HASH_BUCKET_MASK;
+    if(!directory)
+    {
+        created_directory = (calloc)(LIST_STRING_HASH_BUCKET_COUNT, sizeof(*directory));
+        if(!created_directory)
+        {
+            return false;
+        }
+        directory = created_directory;
+    }
+    bucket = directory[hash_bucket];
+    if(!bucket)
+    {
+        created_bucket = (calloc)(1, sizeof(*created_bucket));
+        if(!created_bucket)
+        {
+            free(created_directory);
+            return false;
+        }
+        bucket = created_bucket;
+    }
+    if(bucket->used > bucket->size || (bucket->size && !bucket->nodes))
+    {
+        free(created_bucket);
+        free(created_directory);
+        return false;
+    }
+    if(bucket->used == bucket->size)
+    {
+        capacity = bucket->size ? bucket->size : LIST_STRING_HASH_BUCKET_INITIAL_SIZE;
+        if(bucket->size)
+        {
+            if(capacity > SIZE_MAX / 2)
+            {
+                free(created_bucket);
+                free(created_directory);
+                return false;
+            }
+            capacity *= 2;
+        }
+        if(capacity > SIZE_MAX / sizeof(*expanded_nodes))
+        {
+            free(created_bucket);
+            free(created_directory);
+            return false;
+        }
+        expanded_nodes = (realloc)(bucket->nodes, capacity * sizeof(*expanded_nodes));
+        if(!expanded_nodes)
+        {
+            free(created_bucket);
+            free(created_directory);
+            return false;
+        }
+        bucket->nodes = expanded_nodes;
+        bucket->size = capacity;
+    }
+
+    /* No operation after successful capacity growth can fail. */
+    if(created_directory)
+    {
+        list->buckets = created_directory;
+    }
+    if(created_bucket)
+    {
+        directory[hash_bucket] = created_bucket;
+    }
+    bucket->nodes[bucket->used++] = node;
+    return true;
 }
 
 /*
@@ -812,6 +907,84 @@ void List_InsertBefore(List *list, void *e, const char *theName)
         list->current = nptr;
     }
     list->size++;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Checkpoint builders must recover from allocation failure without deleting
+ * live variables or leaving incomplete named lookup state. Copy the node and
+ * name, prepare its hash entry, then perform only infallible list operations.
+ * Value ownership never transfers on failure. Solidified lists have no named
+ * nodes and are outside this linked-list insertion contract.
+ */
+bool List_TryInsertAfter(List *list, void *value, const char *name)
+{
+    Node *node;
+    size_t name_length;
+
+    if(!list || list->size < 0 || list->size == INT_MAX || list->solidlist ||
+       (list->size && (!list->first || !list->last || !list->current)) ||
+       (!list->size && (list->first || list->last || list->current)))
+    {
+        return false;
+    }
+#ifdef DEBUG
+    if(list->initdone != 1)
+    {
+        return false;
+    }
+#endif
+    node = (calloc)(1, sizeof(*node));
+    if(!node)
+    {
+        return false;
+    }
+    node->value = value;
+    if(name)
+    {
+        name_length = strlen(name);
+        if(name_length == SIZE_MAX || !(node->name = (malloc)(name_length + 1)))
+        {
+            free(node);
+            return false;
+        }
+        memcpy(node->name, name, name_length + 1);
+    }
+#ifdef USE_STRING_HASHES
+    if(!List_TryAddHash(list, node))
+    {
+        free(node->name);
+        free(node);
+        return false;
+    }
+#endif
+#ifdef USE_INDEX
+    /* Index rebuilding is optional. Discard it after successful insertion
+     * rather than invoke the unchecked allocating index-update path. */
+    List_FreeIndices(list);
+#endif
+    if(!list->size)
+    {
+        list->first = list->last = node;
+    }
+    else
+    {
+        node->prev = list->current;
+        node->next = list->current->next;
+        if(node->next)
+        {
+            node->next->prev = node;
+        }
+        else
+        {
+            list->last = node;
+        }
+        list->current->next = node;
+    }
+    list->current = node;
+    ++list->size;
+    return true;
 }
 
 void List_InsertAfter(List *list, void *e, const char *theName)

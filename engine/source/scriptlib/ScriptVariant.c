@@ -75,10 +75,35 @@ int   strcache_size = 0;
 int   strcache_top = -1;
 int  *strcache_index = NULL;
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ *
+ * Cache indices can be reused after a clear. Checkpoint owners bind to this
+ * lifetime instead of treating a retained index as a persistent identity.
+ * Zero remains retired after exhaustion; ordinary string operations continue.
+ */
+static uint64_t strcache_lifetime = UINT64_C(1);
+
+uint64_t StrCache_GetLifetime(void)
+{
+    return strcache_lifetime;
+}
+
 //clear the string cache
 void StrCache_Clear()
 {
     int i;
+
+    if(strcache_lifetime == UINT64_MAX)
+    {
+        strcache_lifetime = 0;
+    }
+    else if(strcache_lifetime)
+    {
+        strcache_lifetime++;
+    }
+
     if(strcache)
     {
         for(i = 0; i < strcache_size; i++)
@@ -101,11 +126,10 @@ void StrCache_Clear()
     strcache_top = -1;
 }
 
-// init the string cache
-void StrCache_Init()
+/* Lazy allocation preserves the lifetime, including numeric-only captures. */
+static void StrCache_Allocate(void)
 {
     int i;
-    StrCache_Clear(); // just in case
     strcache = calloc(STRCACHE_INC, sizeof(*strcache));
     strcache_index = malloc(sizeof(*strcache_index) * STRCACHE_INC);
     for(i = 0; i < STRCACHE_INC; i++)
@@ -115,6 +139,13 @@ void StrCache_Init()
     }
     strcache_size = STRCACHE_INC;
     strcache_top = strcache_size - 1;
+}
+
+// explicit reinitialization retires the old string cache
+void StrCache_Init()
+{
+    StrCache_Clear();
+    StrCache_Allocate();
 }
 
 // unrefs a string
@@ -141,7 +172,7 @@ int StrCache_Pop(int length)
 
     if(strcache_size == 0)
     {
-        StrCache_Init();
+        StrCache_Allocate();
     }
     if(strcache_top < 0) // realloc
     {
@@ -200,6 +231,157 @@ void StrCache_Grab(int index)
     assert(index >= 0);
     assert(strcache[index].ref > 0);
     ++strcache[index].ref;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ *
+ * Stage text and both cache arrays before publishing a new reference. Raw
+ * allocators intentionally bypass the engine's fatal allocation wrappers.
+ * Failure preserves every existing entry, reference and free-slot index.
+ */
+static bool StrCache_TryCreate(const CHAR *text, size_t length, int *index)
+{
+    Varstr *replacement_cache = NULL;
+    int *replacement_index = NULL;
+    CHAR *replacement_text;
+    int replacement_size = strcache_size;
+    int slot;
+    int i;
+    bool grow = strcache_top < 0;
+
+    if(strcache_size < 0 || strcache_top < -1 ||
+       strcache_top >= strcache_size ||
+       (strcache_size == 0 && (strcache || strcache_index)) ||
+       (strcache_size > 0 && (!strcache || !strcache_index)))
+    {
+        return false;
+    }
+
+    if(grow)
+    {
+        if(strcache_size > INT_MAX - STRCACHE_INC)
+        {
+            return false;
+        }
+        replacement_size += STRCACHE_INC;
+        if((size_t)replacement_size > SIZE_MAX / sizeof(*replacement_cache) ||
+           (size_t)replacement_size > SIZE_MAX / sizeof(*replacement_index))
+        {
+            return false;
+        }
+        slot = replacement_size - 1;
+    }
+    else
+    {
+        slot = strcache_index[strcache_top];
+        if(slot < 0 || slot >= strcache_size ||
+           strcache[slot].ref || strcache[slot].str)
+        {
+            return false;
+        }
+    }
+
+    replacement_text = (malloc)(length + 1);
+    if(!replacement_text)
+    {
+        return false;
+    }
+    if(length)
+    {
+        memcpy(replacement_text, text, length);
+    }
+    replacement_text[length] = '\0';
+
+    if(grow)
+    {
+        replacement_cache = (calloc)(
+            (size_t)replacement_size, sizeof(*replacement_cache));
+        if(!replacement_cache)
+        {
+            free(replacement_text);
+            return false;
+        }
+        replacement_index = (calloc)(
+            (size_t)replacement_size, sizeof(*replacement_index));
+        if(!replacement_index)
+        {
+            free(replacement_cache);
+            free(replacement_text);
+            return false;
+        }
+        if(strcache_size)
+        {
+            memcpy(replacement_cache, strcache,
+                   (size_t)strcache_size * sizeof(*strcache));
+        }
+        for(i = 0; i < STRCACHE_INC; i++)
+        {
+            replacement_index[i] = strcache_size + i;
+        }
+
+        free(strcache);
+        free(strcache_index);
+        strcache = replacement_cache;
+        strcache_index = replacement_index;
+        strcache_size = replacement_size;
+        strcache_top = STRCACHE_INC - 1;
+    }
+
+    strcache[slot].str = replacement_text;
+    strcache[slot].len = (int)length;
+    strcache[slot].ref = 1;
+    strcache_top--;
+    *index = slot;
+    return true;
+}
+
+bool ScriptVariant_TrySetString(
+    ScriptVariant *var,
+    const CHAR *text,
+    size_t length
+)
+{
+    ScriptVariantStringView old_string;
+    int index;
+
+    if(!var || length > MAX_SCRIPT_STRING_LENGTH ||
+       (!text && length) || (length && memchr(text, '\0', length)))
+    {
+        return false;
+    }
+
+    switch(var->vt)
+    {
+    case VT_EMPTY:
+    case VT_INTEGER:
+    case VT_DECIMAL:
+    case VT_INTEGER64:
+    case VT_UINTEGER64:
+    case VT_PTR:
+        break;
+    case VT_STR:
+        if(!strcache || var->strVal < 0 || var->strVal >= strcache_size ||
+           strcache[var->strVal].ref <= 0 ||
+           FAILED(ScriptVariant_GetStringView(var, NULL, 0, &old_string)))
+        {
+            return false;
+        }
+        break;
+    default:
+        return false;
+    }
+
+    if(!StrCache_TryCreate(text, length, &index))
+    {
+        return false;
+    }
+
+    /* Text already owns its bytes, so releasing an aliased source is safe. */
+    ScriptVariant_ChangeType(var, VT_STR);
+    var->strVal = index;
+    return true;
 }
 
 
@@ -678,7 +860,10 @@ HRESULT ScriptVariant_GetStringView(
 
     if(svar->vt == VT_STR)
     {
-        if(svar->strVal < 0 || svar->strVal >= strcache_size ||
+        /* Damon V. Caskey, 2026-12-02. Staged restore must reject retired
+         * references before its final commit can release any live values. */
+        if(!strcache || svar->strVal < 0 || svar->strVal >= strcache_size ||
+           strcache[svar->strVal].ref <= 0 ||
            !strcache[svar->strVal].str ||
            strcache[svar->strVal].len < 0 ||
            (size_t)strcache[svar->strVal].len > MAX_SCRIPT_STRING_LENGTH)

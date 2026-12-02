@@ -65,6 +65,10 @@ jobs:
         bash tests/run_property_storage_script_tests.sh
         bash tests/run_spawn_hud_script_tests.sh
         bash tests/run_script_integer_consumer_tests.sh
+    - name: Native script variable checkpoint regression tests
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash tests/run_varlist_checkpoint_tests.sh
     - name: Native random node regression tests
       if: runner.os == 'Linux'
       shell: bash

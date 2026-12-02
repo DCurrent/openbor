@@ -10,6 +10,7 @@
 #define SCRIPTVARIANT_H
 
 #include "depends.h"
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -79,6 +80,8 @@ extern const s_script_variant_meta script_variant_meta_list[];
 
 //clear the string cache
 void StrCache_Clear();
+/* Damon V. Caskey, 2026-12-02. Zero permanently disables cache checkpoints. */
+uint64_t StrCache_GetLifetime(void);
 // int the string cache
 //void StrCache_Init();
 void StrCache_Collect(int index);
@@ -90,6 +93,17 @@ void ScriptVariant_Clear(ScriptVariant *var);
 void ScriptVariant_Init(ScriptVariant *var);
 void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild ); // faster in some situations
 void ScriptVariant_ChangeType(ScriptVariant *var, VARTYPE cvt);
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ *
+ * Replace an initialized variant with owned text without changing it on
+ * failure. Length counts text bytes before the appended terminator; those
+ * bytes may not contain NUL. NULL text is accepted only for an empty string.
+ * Source text may alias the destination's current string. Existing cache
+ * references remain valid.
+ */
+bool ScriptVariant_TrySetString(ScriptVariant *var, const CHAR *text, size_t length);
 size_t ScriptString_DecodeLiteral(CHAR *destination, size_t destination_size, const CHAR *source, size_t source_length);
 HRESULT ScriptVariant_ParseStringConstant(ScriptVariant *var, const CHAR *str);
 HRESULT ScriptVariant_ParseStringLiteral(ScriptVariant *var, const CHAR *source, size_t source_length);

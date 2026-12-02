@@ -65,7 +65,39 @@ typedef struct
     int magic;
     List *list;
     ScriptVariant *vars;
+    /* Damon V. Caskey - 2026-12-02
+     * Allocation addresses can recur after teardown. Checkpoints bind this
+     * initialization lifetime as well as the address of their variable owner. */
+    uint64_t checkpoint_lifetime;
 } Varlist;
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Native, engine-thread-owned value checkpoint. Initialize the opaque owner
+ * to NULL; capture replaces it only after the new owned copy is complete.
+ * Restore targets the original initialized Varlist in the same string-cache
+ * lifetime. It stages all replacement storage before changing live values.
+ *
+ * Indexed length, exact variant types, named order/cursor/index and string
+ * contents are restored. Non-NULL pointer variants and invalid variant types
+ * are rejected in both the captured source and the current restore target.
+ * Pointed-to objects need their own coordinated lifetime/ownership checkpoint.
+ *
+ * The caller must provide a valid live Varlist at a quiescent engine-thread
+ * boundary. This component does not enforce world/script idleness, preserve
+ * borrowed pointers into variable storage, or checkpoint interpreter stacks,
+ * script heap objects, RNG, entity state or host effects. Cleanup preserves
+ * owner identity; Clear/reinitialization and string-cache Clear retire it.
+ */
+typedef struct s_varlist_checkpoint s_varlist_checkpoint;
+bool Varlist_Checkpoint_Capture(s_varlist_checkpoint **owner, const Varlist *source);
+bool Varlist_Checkpoint_Restore(const s_varlist_checkpoint *checkpoint, Varlist *destination);
+void Varlist_Checkpoint_Free(s_varlist_checkpoint **owner);
+
+/* Internal initialization hook. Exhaustion disables checkpoint work while
+ * ordinary variable allocation and use remain available. */
+void Varlist_Checkpoint_BeginLifetime(Varlist *varlist);
 
 typedef struct Script
 {

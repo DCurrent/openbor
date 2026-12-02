@@ -547,6 +547,13 @@ Applied/native input checkpoints and controlled `OBORTICK` recordings do not
 include that owner; coordinated world restoration and the legacy `INP10` seed
 boundary remain as described in the linked contract.
 
+[Native script variable checkpoints](script-variable-checkpoints.md) now own
+and restore one existing container's scalar/string values, indexed length,
+named membership, and iteration position. They reject live object references
+and do not capture shared interpreter slots. These remain separate component
+owners; input repetition does not invoke them or provide an atomic world
+restore.
+
 ### Packet lifetime and identifiers
 
 `s_input_timeline` owns three packets. `future` receives platform collection,
