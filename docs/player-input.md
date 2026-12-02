@@ -443,6 +443,65 @@ screenshot edge on a zero-tick update as a new host request. Unconsumed Start
 ends catch-up at that tick so the existing pause gate can inspect the public
 player mask after `updatedscript` has had its chance to consume it.
 
+### Single-tick engine boundary
+
+The outer update delegates each scheduled simulation iteration to the private
+`simulation_run_forward_tick()` adapter. Its shared
+`simulation_advance_world_tick()` core contains the world work for that
+iteration. These helpers separate scheduling from execution inside the engine;
+they add no script command or public API for repeating a complete world tick.
+The forward adapter rejects calls from a repeated-input execution scope.
+
+For tick-driven gameplay, one invocation keeps this order:
+
+1. Admit the assigned input, including device hooks, native input/InputAll,
+   command history, and key scripts.
+2. Run global and level `updatelogic` scripts.
+3. Update scrolling, level countdown/timeout, background state, player status,
+   and entities. Entity processing also updates mesh-map events.
+4. Run global and level `updatedlogic` scripts.
+5. Increment the world clock and finish the assigned input tick.
+6. Report an unconsumed Start request before another catch-up iteration.
+
+`updatedlogic` still observes the clock before that increment. Scripts may
+change `_time`; source completion receives the actual resulting value rather
+than an assumed entry clock plus one. Context checks retain their existing
+phase boundaries. Work already performed before a changed context or failed
+source result is not undone.
+
+The adapter returns an `e_simulation_tick_result`. These are internal engine
+results, separate from the input recording's stored tick outcome:
+
+| Result | Meaning for the outer update |
+| --- | --- |
+| `SIMULATION_TICK_ADVANCED` | The iteration completed and source completion, when required, remained ready. Continue the scheduled catch-up work. |
+| `SIMULATION_TICK_PAUSE_REQUESTED` | The iteration completed with an eligible Start edge. End catch-up; the existing `updatedscript` and pause gate still decide whether to enter the menu. |
+| `SIMULATION_TICK_CONTEXT_CHANGED` | Stop this iteration at its context boundary. The outer update retires any assigned input tick and does not add an increment to a replacement world. |
+| `SIMULATION_TICK_INPUT_UNAVAILABLE` | Input admission did not return ready; the world core did not run. Inspect the separate source result for EOF or error. |
+| `SIMULATION_TICK_COMMIT_UNAVAILABLE` | The world iteration already advanced, but completion or the following source check did not remain ready. Inspect the separate source result for EOF or error; this is not an unexecuted tick. |
+
+Source preparation, physical capture, session control, elapsed-time sampling,
+slow-motion scheduling, catch-up limits, and outer `updatescript`/`updatedscript`
+calls remain outside these helpers. Rendering, media servicing, music streaming,
+screenshots, and blocking pause/menu entry also remain in the outer update.
+Normal zero-tick and multiple-tick behavior is unchanged. The compatibility
+and legacy INP10 paths still admit their input and run key scripts at the
+refresh boundary, then use the same world core for their scheduled iterations.
+
+Status and background updates remain inside the world core because they retain
+state. `updatestatus()` handles joins, player spawning, credits, timer scripts,
+and native input opportunities. `update_scrolled_bg()` advances background
+travel, palette timing, quake decay, and related clock values. Their names do
+not make them presentation-only work.
+
+This extraction establishes one implementation of the iteration; it does not
+isolate all of its effects. Timeout/status/entity work can play sounds, and
+scripts can draw, access files, or change the world. Presentation also retains
+state changes: `draw_textobjs()` expires owned text, while `display_ents()` can
+change entity sort order and invoke draw scripts. Complete world restoration
+and policies for these effects are still required before the same iteration
+can safely execute as general rollback work.
+
 ### Packet lifetime and identifiers
 
 `s_input_timeline` owns three packets. `future` receives platform collection,

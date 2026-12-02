@@ -80,6 +80,13 @@ for name in ('check_in_screen', 'player_input_gameplay_active',
                 break
     else:
         raise SystemExit(f'Unterminated production definition of {name}')
+begin = '/* SIMULATION_TICK_EXECUTION_BEGIN */'
+end = '/* SIMULATION_TICK_EXECUTION_END */'
+if source.count(begin) != 1 or source.count(end) != 1:
+    raise SystemExit('Expected one production simulation tick block')
+start = source.index(begin) + len(begin)
+parts.append(f'#line {source.count(chr(10), 0, start) + 1} "engine/openbor.c"\n'
+    + source[start:source.index(end)])
 pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY
 

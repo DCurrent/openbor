@@ -52918,6 +52918,148 @@ static int player_input_session_prepare_update(s_player_input_update *input_upda
     return 1;
 }
 
+/* SIMULATION_TICK_EXECUTION_BEGIN */
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Keep one simulation iteration separate from outer input collection,
+ * catch-up scheduling and presentation. The world core retains the existing
+ * phase order and clock semantics; its caller owns source admission and
+ * completion. Context changes stop at the same phase boundaries as before,
+ * leaving retirement and its reporting to the outer update.
+ *
+ * Status and scrolling background updates belong here because they mutate
+ * simulation state. This boundary does not isolate their sounds, entity
+ * callbacks or arbitrary script effects for repeated world execution.
+ */
+typedef enum e_simulation_tick_result
+{
+    SIMULATION_TICK_ADVANCED,
+    SIMULATION_TICK_PAUSE_REQUESTED,
+    SIMULATION_TICK_CONTEXT_CHANGED,
+    SIMULATION_TICK_INPUT_UNAVAILABLE,
+    SIMULATION_TICK_COMMIT_UNAVAILABLE
+} e_simulation_tick_result;
+
+static int simulation_advance_world_tick(int ingame, int tick_driven)
+{
+    int i;
+    if(ingame == 1 || alwaysupdate)
+    {
+        execute_updatelogicscripts();
+    }
+    if(tick_driven && !player_input_tick_context_valid()) return 0;
+
+    if(ingame == 1)
+    {
+        update_scroller();
+        if(!freezeall)
+        {
+            int all_p_alive = 0;
+
+            for(i = 0; i < MAX_PLAYERS; i++)
+            {
+                if (!player[i].ent)
+                {
+                    ++all_p_alive;
+                }
+            }
+            all_p_alive = (all_p_alive >= MAX_PLAYERS) ? 1 : 0;
+
+            if(level->settime > 0 || (level->type != 2 && all_p_alive))
+            {
+                int all_p_nojoin = 0, all_p_nocredits = 0;
+
+                for(i = 0; i < MAX_PLAYERS; i++)
+                {
+                    if (!player[i].joining)
+                    {
+                        ++all_p_nojoin;
+                    }
+                }
+                all_p_nojoin = (all_p_nojoin >= MAX_PLAYERS) ? 1 : 0;
+
+                for(i = 0; i < MAX_PLAYERS; i++)
+                {
+                    if (player[i].credits < 1)
+                    {
+                        ++all_p_nocredits;
+                    }
+                }
+                all_p_nocredits = (all_p_nocredits >= MAX_PLAYERS) ? 1 : 0;
+
+                if(timeleft > 0)
+                {
+                    --timeleft;
+                }
+                else if((level->settime > 0 && all_p_nojoin) ||
+                        ( ((!noshare && credits < 1) || (noshare && all_p_nocredits))
+                         && all_p_nojoin )
+                       )
+                {
+                    time_over();
+                }
+            }
+        }
+        update_scrolled_bg();
+        if(level->type != 2)
+        {
+            updatestatus();
+        }
+    }
+    if(ingame == 1 || check_in_screen())
+    {
+        update_ents();
+    }
+
+    if(ingame == 1 || alwaysupdate)
+    {
+        execute_updatedlogicscripts();
+    }
+
+    if(tick_driven && !player_input_tick_context_valid()) return 0;
+    ++_time;
+    return 1;
+}
+
+static e_simulation_tick_result simulation_run_forward_tick(int ingame,
+    s_player_input_update *input_update, e_input_replay_result *source_result)
+{
+    *source_result = INPUT_REPLAY_READY;
+    /* Repeated input admission does not authorize world simulation. Keep
+     * this private forward adapter from bypassing update()'s scope guard. */
+    if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
+    {
+        control_input_execution_fail();
+        *source_result = INPUT_REPLAY_ERROR;
+        return SIMULATION_TICK_INPUT_UNAVAILABLE;
+    }
+
+    if(input_update->tick_driven)
+    {
+        *source_result = player_input_begin_tick(input_update);
+        if(*source_result != INPUT_REPLAY_READY)
+            return SIMULATION_TICK_INPUT_UNAVAILABLE;
+        if(!player_input_tick_context_valid())
+            return SIMULATION_TICK_CONTEXT_CHANGED;
+    }
+    if(!simulation_advance_world_tick(ingame, input_update->tick_driven))
+        return SIMULATION_TICK_CONTEXT_CHANGED;
+
+    if(input_update->tick_driven)
+    {
+        *source_result = player_input_commit_tick(input_update, INPUT_TICK_ADVANCED);
+        if(*source_result != INPUT_REPLAY_READY)
+            return SIMULATION_TICK_COMMIT_UNAVAILABLE;
+        /* Preserve a still-eligible Start for the existing pause gate after
+         * updatedscript. Another catch-up tick would clear its edge; a hidden
+         * OR latch would bypass script consumption. */
+        if(player_input_pause_requested()) return SIMULATION_TICK_PAUSE_REQUESTED;
+    }
+    return SIMULATION_TICK_ADVANCED;
+}
+/* SIMULATION_TICK_EXECUTION_END */
+
 /*
  * Damon V. Caskey
  * 2026-11-12
@@ -53029,122 +53171,25 @@ static void update_internal(int ingame, int usevwait)
 
         while(_time < newtime)
         {
-            if(input_update.tick_driven)
+            e_simulation_tick_result tick_result = simulation_run_forward_tick(
+                ingame, &input_update, &input_result);
+            if(tick_result == SIMULATION_TICK_INPUT_UNAVAILABLE ||
+               tick_result == SIMULATION_TICK_COMMIT_UNAVAILABLE)
             {
-                input_result = player_input_begin_tick(&input_update);
-                if(input_result != INPUT_REPLAY_READY)
-                {
-                    engine_profile_frame_cancel(profile_frame, "input_source");
-                    player_input_session_source_block(input_result,
-                        "Unable to apply simulation input.");
-                    return;
-                }
-                if(player_input_end_changed_context(&input_update))
-                {
-                    engine_profile_frame_cancel(profile_frame, "input_context");
-                    return;
-                }
+                engine_profile_frame_cancel(profile_frame, "input_source");
+                player_input_session_source_block(input_result,
+                    tick_result == SIMULATION_TICK_INPUT_UNAVAILABLE ?
+                    "Unable to apply simulation input." :
+                    "Unable to finish simulation input.");
+                return;
             }
-            if(ingame == 1 || alwaysupdate)
+            if(tick_result == SIMULATION_TICK_CONTEXT_CHANGED)
             {
-                execute_updatelogicscripts();
-            }
-            if(player_input_end_changed_context(&input_update))
-            {
+                player_input_end_changed_context(&input_update);
                 engine_profile_frame_cancel(profile_frame, "input_context");
                 return;
             }
-
-            if(ingame == 1)
-            {
-                update_scroller();
-                if(!freezeall)
-                {
-                    int all_p_alive = 0;
-
-                    for(i = 0; i < MAX_PLAYERS; i++)
-                    {
-                        if (!player[i].ent)
-                        {
-                            ++all_p_alive;
-                        }
-                    }
-                    all_p_alive = (all_p_alive >= MAX_PLAYERS) ? 1 : 0;
-
-                    if(level->settime > 0 || (level->type != 2 && all_p_alive))
-                    //if(level->settime > 0 || (level->type != 2 && !player[0].ent && !player[1].ent && !player[2].ent && !player[3].ent))
-                    {
-                        int all_p_nojoin = 0, all_p_nocredits = 0;
-
-                        for(i = 0; i < MAX_PLAYERS; i++)
-                        {
-                            if (!player[i].joining)
-                            {
-                                ++all_p_nojoin;
-                            }
-                        }
-                        all_p_nojoin = (all_p_nojoin >= MAX_PLAYERS) ? 1 : 0;
-
-                        for(i = 0; i < MAX_PLAYERS; i++)
-                        {
-                            if (player[i].credits < 1)
-                            {
-                                ++all_p_nocredits;
-                            }
-                        }
-                        all_p_nocredits = (all_p_nocredits >= MAX_PLAYERS) ? 1 : 0;
-
-                        if(timeleft > 0)
-                        {
-                            --timeleft;
-                        }
-                        else if((level->settime > 0 && all_p_nojoin) ||
-                                ( ((!noshare && credits < 1) || (noshare && all_p_nocredits))
-                                 && all_p_nojoin )
-                               )
-                        {
-                            time_over();
-                        }
-                    }
-                }
-                update_scrolled_bg();
-                if(level->type != 2)
-                {
-                    updatestatus();
-                }
-            }
-            if(ingame == 1 || check_in_screen())
-            {
-                update_ents();
-            }
-
-            if(ingame == 1 || alwaysupdate)
-            {
-                execute_updatedlogicscripts();
-            }
-
-            if(player_input_end_changed_context(&input_update))
-            {
-                engine_profile_frame_cancel(profile_frame, "input_context");
-                return;
-            }
-            ++_time;
-
-            if(input_update.tick_driven)
-            {
-                input_result = player_input_commit_tick(&input_update, INPUT_TICK_ADVANCED);
-                if(input_result != INPUT_REPLAY_READY)
-                {
-                    engine_profile_frame_cancel(profile_frame, "input_source");
-                    player_input_session_source_block(input_result,
-                        "Unable to finish simulation input.");
-                    return;
-                }
-                /* Preserve a still-eligible Start for the existing pause
-                 * gate after updatedscript. Another catch-up tick would clear
-                 * its edge; a hidden OR latch would bypass script consumption. */
-                if(player_input_pause_requested()) break;
-            }
+            if(tick_result == SIMULATION_TICK_PAUSE_REQUESTED) break;
         }
 
     }

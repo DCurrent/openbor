@@ -223,6 +223,13 @@ their handled decisions and processing changes affect native admission.
 creator session command or script mode. Existing record, stop, save, load,
 and prepared-scene playback workflows keep their current behavior.
 
+The engine's private [single-tick execution boundary](player-input.md#single-tick-engine-boundary)
+now keeps ordinary world iteration separate from outer scheduling and
+presentation. Recording admission and completion retain their existing tick
+boundaries; outer update hooks and the legacy INP10 refresh path retain their
+existing cadence. This separation adds no creator command for rewinding or
+repeating a complete world tick.
+
 The scope does not restore creator variables or protect arbitrary effects
 issued by scripts. World snapshots, deterministic world execution, prediction,
 network transport, and audio/render/file-effect policies still require their
