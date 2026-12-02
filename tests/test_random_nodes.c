@@ -15,20 +15,37 @@
 #include <string.h>
 
 static unsigned checks, allocation_calls, live_allocations;
+static unsigned allocation_failure_at;
 static int fail_next_allocation;
 
 #define CHECK(condition) do { ++checks; assert(condition); } while(0)
+
+static int fixture_allocation_fails(void)
+{
+    ++allocation_calls;
+    if(fail_next_allocation)
+    {
+        fail_next_allocation = 0;
+        return 1;
+    }
+    return allocation_failure_at && allocation_calls == allocation_failure_at;
+}
+
+static void *fixture_malloc(size_t size)
+{
+    void *result;
+    if(fixture_allocation_fails()) return NULL;
+    CHECK(size != 0);
+    result = malloc(size);
+    if(result) ++live_allocations;
+    return result;
+}
 
 static void *fixture_realloc(void *pointer, size_t size)
 {
     void *result;
     int newly_allocated = pointer == NULL;
-    ++allocation_calls;
-    if(fail_next_allocation)
-    {
-        fail_next_allocation = 0;
-        return NULL;
-    }
+    if(fixture_allocation_fails()) return NULL;
     CHECK(size != 0);
     result = realloc(pointer, size);
     if(result && newly_allocated) ++live_allocations;
@@ -45,11 +62,13 @@ static void fixture_free(void *pointer)
     free(pointer);
 }
 
+#define malloc fixture_malloc
 #define realloc fixture_realloc
 #define free fixture_free
 #include "../engine/source/randlib/rand32.c"
 #undef free
 #undef realloc
+#undef malloc
 
 static uint64_t state_of(uint64_t id)
 {
@@ -317,6 +336,372 @@ static void allocation_failure_contract(void)
     CHECK(live_allocations == 0);
 }
 
+typedef struct s_registry_image
+{
+    uint64_t gameplay, audio, next_id, lifecycle;
+    int lifecycle_exhausted;
+    size_t count, capacity;
+    s_random_node *storage;
+    s_random_node nodes[32];
+} s_registry_image;
+
+static void registry_image_capture(s_registry_image *image)
+{
+    CHECK(random_node_count <= sizeof(image->nodes) / sizeof(image->nodes[0]));
+    image->gameplay = getseed();
+    image->audio = state_of(RANDOM_NODE_AUDIO);
+    image->next_id = random_node_next_id;
+    image->lifecycle = random_node_checkpoint_lifecycle;
+    image->lifecycle_exhausted = random_node_checkpoint_lifecycle_exhausted;
+    image->count = random_node_count;
+    image->capacity = random_node_capacity;
+    image->storage = random_nodes;
+    if(image->count)
+        memcpy(image->nodes, random_nodes, image->count * sizeof(*random_nodes));
+}
+
+static void registry_image_matches(const s_registry_image *image)
+{
+    CHECK(getseed() == image->gameplay && state_of(RANDOM_NODE_AUDIO) == image->audio);
+    CHECK(random_node_next_id == image->next_id);
+    CHECK(random_node_checkpoint_lifecycle == image->lifecycle);
+    CHECK(random_node_checkpoint_lifecycle_exhausted == image->lifecycle_exhausted);
+    CHECK(random_node_count == image->count && random_node_capacity == image->capacity);
+    CHECK(random_nodes == image->storage);
+    if(image->count)
+        CHECK(memcmp(random_nodes, image->nodes, image->count * sizeof(*random_nodes)) == 0);
+}
+
+static void registry_image_reseed(const s_registry_image *image)
+{
+    size_t index;
+    CHECK(random_node_set_state(RANDOM_NODE_GAMEPLAY, image->gameplay));
+    CHECK(random_node_set_state(RANDOM_NODE_AUDIO, image->audio));
+    for(index = 0; index < image->count; ++index)
+        CHECK(random_node_set_state(image->nodes[index].id, image->nodes[index].state));
+}
+
+static void checkpoint_restore_refused(const s_random_node_checkpoint *owner)
+{
+    s_registry_image before;
+    unsigned calls = allocation_calls, allocations = live_allocations;
+    registry_image_capture(&before);
+    fail_next_allocation = 1;
+    CHECK(!random_node_checkpoint_restore(owner));
+    CHECK(allocation_calls == calls && live_allocations == allocations);
+    CHECK(fail_next_allocation);
+    fail_next_allocation = 0;
+    registry_image_matches(&before);
+}
+
+static void checkpoint_continuation_contract(void)
+{
+    s_random_node_checkpoint *first = NULL, *second = NULL;
+    s_registry_image original, changed;
+    uint64_t ids[4], restored_end[6];
+    uint32_t values[12][6];
+    float floats[12];
+    size_t index, step, pass;
+    unsigned calls, owned;
+
+    /* Include full-width IDs and states in an otherwise ordinary registry.
+     * This private counter adjustment cannot be made through the public API. */
+    random_node_next_id = UINT64_C(0x8000000000000023);
+    for(index = 0; index < 4; ++index)
+        ids[index] = random_node_create(UINT64_MAX - index);
+    srand32(UINT64_C(0xfedcba9876543210));
+    CHECK(random_node_set_state(RANDOM_NODE_AUDIO, UINT64_C(0x8000000000000001)));
+    registry_image_capture(&original);
+    CHECK(random_node_checkpoint_capture(&first));
+    registry_image_matches(&original);
+    CHECK(first != NULL);
+    CHECK(random_node_checkpoint_capture(&second));
+    CHECK(first != second);
+    registry_image_matches(&original);
+
+    for(step = 0; step < 12; ++step)
+    {
+        values[step][0] = rand32();
+        floats[step] = randf(step & 1 ? -7.25f : 3.5f);
+        values[step][1] = next_of(RANDOM_NODE_AUDIO);
+        for(index = 0; index < 4; ++index)
+        {
+            if(step == 5) CHECK(random_node_set_state(ids[index], step + index));
+            values[step][index + 2] = next_of(ids[index]);
+        }
+    }
+    restored_end[0] = getseed();
+    restored_end[1] = state_of(RANDOM_NODE_AUDIO);
+    for(index = 0; index < 4; ++index) restored_end[index + 2] = state_of(ids[index]);
+    registry_image_capture(&changed);
+    CHECK(random_node_checkpoint_capture(&second));
+    registry_image_matches(&changed);
+
+    for(pass = 0; pass < 3; ++pass)
+    {
+        calls = allocation_calls;
+        owned = live_allocations;
+        fail_next_allocation = 1;
+        CHECK(random_node_checkpoint_restore(first));
+        CHECK(allocation_calls == calls && live_allocations == owned && fail_next_allocation);
+        fail_next_allocation = 0;
+        registry_image_matches(&original);
+        for(step = 0; step < 12; ++step)
+        {
+            CHECK(rand32() == values[step][0]);
+            CHECK(randf(step & 1 ? -7.25f : 3.5f) == floats[step]);
+            CHECK(next_of(RANDOM_NODE_AUDIO) == values[step][1]);
+            for(index = 0; index < 4; ++index)
+            {
+                if(step == 5) CHECK(random_node_set_state(ids[index], step + index));
+                CHECK(next_of(ids[index]) == values[step][index + 2]);
+            }
+        }
+        CHECK(getseed() == restored_end[0]);
+        CHECK(state_of(RANDOM_NODE_AUDIO) == restored_end[1]);
+        for(index = 0; index < 4; ++index)
+            CHECK(state_of(ids[index]) == restored_end[index + 2]);
+    }
+    CHECK(random_node_checkpoint_restore(first));
+    registry_image_matches(&original);
+    CHECK(random_node_checkpoint_restore(second));
+    registry_image_matches(&changed);
+    random_node_checkpoint_free(&first);
+    CHECK(first == NULL);
+    random_node_checkpoint_free(&first);
+    random_node_checkpoint_free(NULL);
+    /* Releasing one owner cannot invalidate another independent copy. */
+    CHECK(random_node_set_state(ids[0], 1));
+    CHECK(random_node_checkpoint_restore(second));
+    registry_image_matches(&changed);
+    random_node_checkpoint_free(&second);
+    random_node_clear_dynamic();
+    CHECK(live_allocations == 0);
+}
+
+static void checkpoint_registry_guards_contract(void)
+{
+    s_random_node_checkpoint *owner = NULL;
+    uint64_t first, last, transient, saved_id, saved_frontier;
+    unsigned calls;
+
+    first = random_node_create(10);
+    last = random_node_create(20);
+    CHECK(random_node_checkpoint_capture(&owner));
+    (void)next_of(first);
+    (void)rand32();
+    (void)next_of(RANDOM_NODE_AUDIO);
+    CHECK(!random_node_destroy(RANDOM_NODE_NONE));
+    CHECK(!random_node_destroy(UINT64_MAX));
+    CHECK(!random_node_destroy(RANDOM_NODE_GAMEPLAY));
+    CHECK(!random_node_set_state(UINT64_MAX, 17));
+    CHECK(random_node_checkpoint_restore(owner));
+    CHECK(state_of(first) == 10 && state_of(last) == 20);
+
+    /* A late unexpected ID must be validated before gameplay, audio or an
+     * earlier node can be rewound. Counts and frontier deliberately match. */
+    (void)next_of(first);
+    (void)rand32();
+    (void)next_of(RANDOM_NODE_AUDIO);
+    saved_id = random_nodes[random_node_count - 1].id;
+    random_nodes[random_node_count - 1].id = saved_id + 10;
+    checkpoint_restore_refused(owner);
+    random_nodes[random_node_count - 1].id = saved_id;
+    CHECK(random_node_checkpoint_restore(owner));
+
+    transient = random_node_create(30);
+    checkpoint_restore_refused(owner);
+    CHECK(random_node_destroy(transient));
+    /* Same members and count again; the issued identity still retires this
+     * checkpoint because subsequent allocation would follow another branch. */
+    checkpoint_restore_refused(owner);
+    CHECK(random_node_checkpoint_capture(&owner));
+    CHECK(random_node_destroy(last));
+    checkpoint_restore_refused(owner);
+    last = random_node_create(40);
+    checkpoint_restore_refused(owner);
+    CHECK(random_node_checkpoint_capture(&owner));
+
+    /* Exhausted allocation does not change the guarded registry. Simulate
+     * only the frontier so the ordinary lifetime-limit test remains last. */
+    saved_frontier = random_node_next_id;
+    random_node_next_id = UINT64_MAX;
+    CHECK(random_node_checkpoint_capture(&owner));
+    CHECK(random_node_create(50) == RANDOM_NODE_NONE);
+    (void)next_of(first);
+    CHECK(random_node_checkpoint_restore(owner));
+    CHECK(state_of(first) == 10 && state_of(last) == 40);
+    random_node_checkpoint_free(&owner);
+    random_node_next_id = saved_frontier;
+
+    CHECK(random_node_checkpoint_capture(&owner));
+    random_node_clear_dynamic();
+    checkpoint_restore_refused(owner);
+    CHECK(random_node_create(60) > last);
+    checkpoint_restore_refused(owner);
+    random_node_checkpoint_free(&owner);
+    random_node_clear_dynamic();
+
+    CHECK(random_node_checkpoint_capture(&owner));
+    calls = allocation_calls;
+    fail_next_allocation = 1;
+    CHECK(!random_node_checkpoint_capture(NULL));
+    CHECK(allocation_calls == calls && fail_next_allocation);
+    fail_next_allocation = 0;
+    checkpoint_restore_refused(NULL);
+    (void)rand32();
+    (void)next_of(RANDOM_NODE_AUDIO);
+    CHECK(random_node_checkpoint_restore(owner));
+    random_node_clear_dynamic(); /* Even an empty clear crosses a lifetime. */
+    checkpoint_restore_refused(owner);
+    random_node_checkpoint_free(&owner);
+    CHECK(live_allocations == 0);
+}
+
+static void checkpoint_allocation_contract(void)
+{
+    s_random_node_checkpoint *owner = NULL, *original;
+    s_registry_image first, changed;
+    uint64_t ids[9];
+    unsigned attempt, calls, owned, rejected = 0;
+    size_t index, count;
+    int captured;
+
+    for(index = 0; index < 8; ++index) ids[index] = random_node_create(100 + index);
+    registry_image_capture(&first);
+    CHECK(random_node_checkpoint_capture(&owner));
+    original = owner;
+    for(index = 0; index < 8; ++index) (void)next_of(ids[index]);
+    (void)rand32();
+    (void)next_of(RANDOM_NODE_AUDIO);
+    registry_image_capture(&changed);
+
+    for(attempt = 1; attempt < 16; ++attempt)
+    {
+        calls = allocation_calls;
+        owned = live_allocations;
+        allocation_failure_at = calls + attempt;
+        captured = random_node_checkpoint_capture(&owner);
+        allocation_failure_at = 0;
+        registry_image_matches(&changed);
+        if(captured)
+        {
+            CHECK(allocation_calls - calls < attempt && owner != original);
+            CHECK(live_allocations == owned);
+            break;
+        }
+        ++rejected;
+        CHECK(allocation_calls - calls == attempt && owner == original);
+        CHECK(live_allocations == owned);
+        CHECK(random_node_checkpoint_restore(owner));
+        registry_image_matches(&first);
+        registry_image_reseed(&changed);
+    }
+    CHECK(rejected > 0 && attempt < 16);
+    CHECK(random_node_checkpoint_restore(owner));
+    registry_image_matches(&changed);
+    /* The registry's largest representable element count still leaves no
+     * room for a checkpoint header. Validate that checked sizing rejects it
+     * before allocation or copying, then immediately restore the fixture. */
+    original = owner;
+    count = random_node_count;
+    calls = allocation_calls;
+    owned = live_allocations;
+    fail_next_allocation = 1;
+    random_node_count = SIZE_MAX / sizeof(*random_nodes);
+    captured = random_node_checkpoint_capture(&owner);
+    random_node_count = count;
+    CHECK(!captured && owner == original);
+    CHECK(allocation_calls == calls && live_allocations == owned && fail_next_allocation);
+    fail_next_allocation = 0;
+    registry_image_matches(&changed);
+    CHECK(random_node_checkpoint_restore(owner));
+    registry_image_matches(&changed);
+    random_node_checkpoint_free(&owner);
+    CHECK(owner == NULL);
+
+    calls = allocation_calls;
+    fail_next_allocation = 1;
+    CHECK(!random_node_checkpoint_capture(&owner));
+    CHECK(owner == NULL && allocation_calls == calls + 1 && !fail_next_allocation);
+    registry_image_matches(&changed);
+    CHECK(random_node_checkpoint_capture(&owner));
+
+    /* Fail a real registry growth after capture. No membership or frontier
+     * was published, so the checkpoint must remain eligible to restore. */
+    CHECK(random_node_count == random_node_capacity);
+    fail_next_allocation = 1;
+    CHECK(random_node_create(999) == RANDOM_NODE_NONE);
+    CHECK(!fail_next_allocation);
+    (void)next_of(ids[7]);
+    CHECK(random_node_checkpoint_restore(owner));
+    registry_image_matches(&changed);
+    random_node_checkpoint_free(&owner);
+    random_node_clear_dynamic();
+
+    /* Empty capture owns its native state too, and replacement failure must
+     * preserve that owner without requiring any dynamic backing allocation. */
+    CHECK(random_node_checkpoint_capture(&owner));
+    original = owner;
+    registry_image_capture(&first);
+    (void)rand32();
+    registry_image_capture(&changed);
+    fail_next_allocation = 1;
+    CHECK(!random_node_checkpoint_capture(&owner) && owner == original);
+    CHECK(!fail_next_allocation);
+    registry_image_matches(&changed);
+    CHECK(random_node_checkpoint_restore(owner));
+    registry_image_matches(&first);
+    random_node_checkpoint_free(&owner);
+    CHECK(live_allocations == 0);
+}
+
+static void checkpoint_lifecycle_exhaustion_contract(void)
+{
+    s_random_node_checkpoint *owner = NULL, *original;
+    uint64_t id = random_node_create(10), fresh;
+    uint64_t gameplay = getseed(), audio = state_of(RANDOM_NODE_AUDIO);
+    unsigned calls, owned;
+
+    random_node_checkpoint_lifecycle = UINT64_MAX;
+    CHECK(!random_node_checkpoint_lifecycle_exhausted);
+    CHECK(random_node_checkpoint_capture(&owner));
+    original = owner;
+    (void)rand32();
+    CHECK(random_node_checkpoint_restore(owner));
+    CHECK(getseed() == gameplay);
+    random_node_clear_dynamic();
+    CHECK(random_node_checkpoint_lifecycle == UINT64_MAX);
+    CHECK(random_node_checkpoint_lifecycle_exhausted);
+    calls = allocation_calls;
+    owned = live_allocations;
+    fail_next_allocation = 1;
+    CHECK(!random_node_checkpoint_capture(&owner) && owner == original);
+    CHECK(allocation_calls == calls && live_allocations == owned && fail_next_allocation);
+    fail_next_allocation = 0;
+    checkpoint_restore_refused(owner);
+
+    /* Checkpoint exhaustion is not RNG exhaustion. Existing native streams
+     * and fresh creator nodes remain usable and do not revive retired IDs. */
+    fresh = random_node_create(20);
+    CHECK(fresh > id && !random_node_destroy(id));
+    CHECK(random_node_set_state(fresh, 21));
+    (void)next_of(fresh);
+    CHECK(random_node_set_state(RANDOM_NODE_GAMEPLAY, gameplay));
+    CHECK(random_node_set_state(RANDOM_NODE_AUDIO, audio));
+    (void)rand32();
+    (void)next_of(RANDOM_NODE_AUDIO);
+    CHECK(random_node_destroy(fresh));
+    random_node_clear_dynamic();
+    CHECK(random_node_checkpoint_lifecycle_exhausted);
+    CHECK(random_node_checkpoint_lifecycle == UINT64_MAX);
+    checkpoint_restore_refused(owner);
+    random_node_checkpoint_free(&owner);
+    CHECK(owner == NULL && live_allocations == 0);
+    CHECK(!random_node_checkpoint_capture(&owner) && owner == NULL);
+    random_node_checkpoint_free(&owner);
+}
+
 static void identity_exhaustion_contract(void)
 {
     uint64_t earlier = random_node_create(10), last;
@@ -352,6 +737,10 @@ int main(void)
     rejected_operation_contract();
     lifecycle_contract();
     allocation_failure_contract();
+    checkpoint_continuation_contract();
+    checkpoint_registry_guards_contract();
+    checkpoint_allocation_contract();
+    checkpoint_lifecycle_exhaustion_contract();
     identity_exhaustion_contract();
     printf("Random node tests passed: %u checks.\n", checks);
     return 0;

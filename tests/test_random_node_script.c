@@ -493,19 +493,37 @@ static void compiled_script_contract(void)
 
 static void runtime_cleanup_contract(void)
 {
+    s_random_node_checkpoint *checkpoint = NULL;
     uint64_t gameplay = getseed(), audio = state_of(RANDOM_NODE_AUDIO);
-    uint64_t next, untouched = UINT64_MAX;
+    uint64_t next, frontier, untouched = UINT64_MAX;
+    unsigned calls;
 
     teardown_node = random_node_create(17);
     CHECK(teardown_node != RANDOM_NODE_NONE);
+    CHECK(random_node_checkpoint_capture(&checkpoint));
     List_Init(&scriptheap);
     List_InsertAfter(&scriptheap, &teardown_node, "RNG cleanup observer");
     Script_Global_Clear();
     CHECK(teardown_callbacks == 2);
     CHECK(!random_node_get_state(teardown_node, &untouched) && untouched == UINT64_MAX);
     CHECK(getseed() == gameplay && state_of(RANDOM_NODE_AUDIO) == audio);
+    CHECK(random_node_set_state(RANDOM_NODE_GAMEPLAY, UINT64_C(0x123456789abcdef0)));
+    CHECK(random_node_set_state(RANDOM_NODE_AUDIO, UINT64_MAX));
+    calls = allocation_calls;
+    CHECK(!random_node_checkpoint_restore(checkpoint));
+    CHECK(allocation_calls == calls);
+    CHECK(getseed() == UINT64_C(0x123456789abcdef0));
+    CHECK(state_of(RANDOM_NODE_AUDIO) == UINT64_MAX);
     next = random_node_create(18);
     CHECK(next > teardown_node);
+    frontier = random_node_next_id;
+    CHECK(!random_node_checkpoint_restore(checkpoint));
+    CHECK(random_node_next_id == frontier && state_of(next) == 18);
+    CHECK(getseed() == UINT64_C(0x123456789abcdef0));
+    CHECK(state_of(RANDOM_NODE_AUDIO) == UINT64_MAX);
+    random_node_checkpoint_free(&checkpoint);
+    CHECK(checkpoint == NULL && state_of(next) == 18);
+    random_node_checkpoint_free(&checkpoint);
     CHECK(!random_node_destroy(teardown_node));
     CHECK(random_node_destroy(next));
 }

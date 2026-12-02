@@ -503,10 +503,11 @@ and policies for these effects are still required before the same iteration
 can safely execute as general rollback work.
 
 [Random nodes](random-nodes.md) separate native gameplay and audio generators
-and provide creator-owned instances. Applied/native input checkpoints and
-controlled `OBORTICK` recordings do not snapshot these nodes or their registry;
-coordinated RNG restoration remains part of the surrounding world-restoration
-work. The linked contract describes the separate legacy `INP10` seed boundary.
+and provide creator-owned instances. Their separate native RNG checkpoint
+restores states only while registry identity and lifetime remain unchanged.
+Applied/native input checkpoints and controlled `OBORTICK` recordings do not
+include that owner; coordinated world restoration and the legacy `INP10` seed
+boundary remain as described in the linked contract.
 
 ### Packet lifetime and identifiers
 

@@ -104,7 +104,7 @@ older audio calls are not expected to match the old interleaved sequence.
 Audio state can be managed
 explicitly with the named node when reproducible audio selection is required.
 
-## Lifetime and checkpoints
+## Lifetime
 
 Creator nodes belong to the script runtime and survive level transitions,
 individual script cleanup, and clearing script variables. Explicit destruction
@@ -119,12 +119,80 @@ replacement storage. IDs are engine-assigned runtime identities; loading an ID
 from a previous run does not recreate that node. Generic script `free()` does
 not own these IDs; use `random_node_destroy()`.
 
-Per-node state access is not a registry or world checkpoint. Future rollback
-must coordinate every relevant node's state with registry membership, IDs,
-allocator identity state, and script references, as well as the rest of the
-world. Restoring one state cannot undo node creation or destruction. The
-current input checkpoints and scoped input repetition do not restore this
-registry automatically.
+## Native RNG checkpoints
+
+The C-only `s_random_node_checkpoint` owner captures gameplay, audio, and every
+live creator node's current state. It also owns the creator ID list and records
+the allocation frontier and registry lifetime as compatibility guards. Restore
+requires the same lifetime, allocation frontier, live node count, and IDs.
+These guards preserve node identity; they do not establish matching world or
+script state.
+
+Initialize the owner pointer to `NULL` and release it with its dedicated free
+function. Declarations are in `engine/source/randlib/rand32.h`:
+
+```c
+s_random_node_checkpoint *checkpoint = NULL;
+if(random_node_checkpoint_capture(&checkpoint))
+{
+    /* Draw from or reseed existing nodes, leaving their lifetimes intact. */
+    if(!random_node_checkpoint_restore(checkpoint))
+    {
+        /* Report incompatibility. Every live RNG remains unchanged. */
+    }
+}
+random_node_checkpoint_free(&checkpoint);
+```
+
+Capture makes an independent owned copy and replaces an existing checkpoint
+only after that copy is complete. Failed capture preserves the previous owner.
+Capture never advances or reseeds a node. Restore checks every compatibility
+guard before changing any state, then restores all saved states without
+allocation. Failed restore leaves gameplay, audio, and every creator state
+unchanged. Free accepts a null owner, clears the caller's pointer, and remains
+safe after registry cleanup.
+
+Draws and reseeding do not invalidate a checkpoint. Successful node creation
+or destruction does, even if a newly created node is immediately destroyed and
+the live ID list again looks the same. Every `random_node_clear_dynamic()` call
+ends the captured lifetime, including cleanup of an already empty registry.
+Failed creation or destruction leaves checkpoint compatibility unchanged.
+Lifecycle identity exhaustion disables checkpoint capture and restore while
+ordinary node operations continue.
+
+Keep generator membership stable across a guarded capture/restore window,
+typically by creating reusable nodes during initialization. Ordinary runtime
+creation and destruction remain allowed; stable membership is a checkpoint
+compatibility condition, not a new script restriction.
+
+Restore does not recreate destroyed nodes, remove later allocations, or rewind
+the next ID. The recorded IDs, count, frontier, and lifetime are requirements
+on the live registry. Full rollback across creation or destruction still needs
+coordinated registry membership, allocator identity, and script-reference
+restoration alongside the rest of the world.
+
+### Audio state and world integration
+
+The checkpoint restores `RANDOM_NODE_AUDIO` like every other node. This changes
+future random draws only. Existing channels keep their saved chance rolls,
+delays, playback positions, and playback identities; already submitted or heard
+sounds are not undone. Mixer admission depends on resources and can skip a
+chance draw, so matching audio RNG state alone does not guarantee identical
+playback. Audio effects still need their own repeated-execution policy.
+
+Capture and restore run on the engine thread at a quiescent boundary supplied
+by the caller. They neither invoke callbacks nor enforce engine world, script,
+clock, or input eligibility. When coordinating them with native input
+checkpoints, use the input component's idle boundary outside active `update()`
+and script calls and prepare the matching world separately.
+
+This owner remains independent of applied/native input checkpoints and scoped
+input repetition. Those APIs do not capture or restore RNG automatically, and
+separate component restores do not form an atomic world restore. Node creation
+and destruction retain their existing script behavior; the guarded checkpoint
+cannot undo their structural effects. There is no script checkpoint command.
+
+## Recording boundary
 
 Controlled `OBORTICK` input recordings continue to omit RNG and world state.
 Among these nodes, legacy `INP10` recording stores and restores only the
@@ -144,6 +212,10 @@ bool random_node_next(uint64_t id, uint32_t *value);
 bool random_node_get_state(uint64_t id, uint64_t *state);
 bool random_node_set_state(uint64_t id, uint64_t state);
 void random_node_clear_dynamic(void);
+
+bool random_node_checkpoint_capture(s_random_node_checkpoint **checkpoint);
+bool random_node_checkpoint_restore(const s_random_node_checkpoint *checkpoint);
+void random_node_checkpoint_free(s_random_node_checkpoint **checkpoint);
 ```
 
 `random_node_next()` and `random_node_get_state()` return false for a missing

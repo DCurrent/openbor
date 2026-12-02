@@ -45,6 +45,32 @@ bool random_node_set_state(uint64_t id, uint64_t state);
  * allocation; complete world restoration must account for those separately. */
 void random_node_clear_dynamic(void);
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Own generator states at a caller-provided idle engine-thread boundary.
+ * Randlib does not verify world, input or script idleness. This C-only
+ * component invokes no scripts or host services. Initialize the
+ * owner to NULL; capture replaces it only after a complete new copy succeeds.
+ * Restore validates the registry lifetime, allocation frontier and every live
+ * ID before changing any state. It allocates nothing and changes no IDs,
+ * membership or capacity. Failed capture/restore preserves live state and the
+ * previous owner. Free accepts NULL and clears the caller's owner pointer.
+ *
+ * Gameplay, audio and creator states are restored together. Restoring audio
+ * state affects future random draws only. Audio channel playback, world/script
+ * state and input checkpoints are outside this owner.
+ * Creating a node, destroying a saved node or clearing the registry prevents
+ * restore, even if later membership appears similar. Rewinding the frontier
+ * would reuse retired IDs; recreating nodes would revive destroyed handles.
+ * Coordinated world restoration needs a separate allocation/identity policy.
+ */
+typedef struct s_random_node_checkpoint s_random_node_checkpoint;
+
+bool random_node_checkpoint_capture(s_random_node_checkpoint **checkpoint);
+bool random_node_checkpoint_restore(const s_random_node_checkpoint *checkpoint);
+void random_node_checkpoint_free(s_random_node_checkpoint **checkpoint);
+
 /* Legacy callers and ID-based access share the gameplay state directly. */
 extern u64 seed;
 
