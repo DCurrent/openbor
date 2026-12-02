@@ -93,6 +93,10 @@ jobs:
         bash tests/run_input_session_engine_tests.sh
         bash tests/run_player_input_script_tests.sh
         bash tests/run_input_recorder_tests.sh
+    - name: Native presentation state regression tests
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash tests/run_presentation_state_tests.sh
     - name: Native GPU regression tests
       if: runner.os == 'Linux'
       env:

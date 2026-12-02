@@ -460,8 +460,9 @@ For tick-driven gameplay, one invocation keeps this order:
 3. Update scrolling, level countdown/timeout, background state, player status,
    and entities. Entity processing also updates mesh-map events.
 4. Run global and level `updatedlogic` scripts.
-5. Increment the world clock and finish the assigned input tick.
-6. Report an unconsumed Start request before another catch-up iteration.
+5. Increment the world clock, maintain entity sort IDs, and expire timed text.
+6. Finish the assigned input tick and report an unconsumed Start request before
+   another catch-up iteration.
 
 `updatedlogic` still observes the clock before that increment. Scripts may
 change `_time`; source completion receives the actual resulting value rather
@@ -484,7 +485,7 @@ Source preparation, physical capture, session control, elapsed-time sampling,
 slow-motion scheduling, catch-up limits, and outer `updatescript`/`updatedscript`
 calls remain outside these helpers. Rendering, media servicing, music streaming,
 screenshots, and blocking pause/menu entry also remain in the outer update.
-Normal zero-tick and multiple-tick behavior is unchanged. The compatibility
+Outer zero-tick and catch-up scheduling is unchanged. The compatibility
 and legacy INP10 paths still admit their input and run key scripts at the
 refresh boundary, then use the same world core for their scheduled iterations.
 
@@ -494,13 +495,50 @@ and native input opportunities. `update_scrolled_bg()` advances background
 travel, palette timing, quake decay, and related clock values. Their names do
 not make them presentation-only work.
 
-This extraction establishes one implementation of the iteration; it does not
-isolate all of its effects. Timeout/status/entity work can play sounds, and
-scripts can draw, access files, or change the world. Presentation also retains
-state changes: `draw_textobjs()` expires owned text, while `display_ents()` can
-change entity sort order and invoke draw scripts. Complete world restoration
-and policies for these effects are still required before the same iteration
-can safely execute as general rollback work.
+### Native state maintenance and drawing
+
+`update_entity_sort_ids()` and `expire_textobjs()` run at the completed tick
+boundary, after `updatedlogic`, its context check, and the world-clock increment.
+Sort maintenance runs in entity-update contexts (`ingame == 1` or
+`check_in_screen()`); text expiry runs during gameplay (`ingame == 1`). Rejected
+input admission and retired contexts do not reach this maintenance. Every
+completed catch-up tick performs it, while zero-tick drawing performs none.
+
+Platform-relative entity sort IDs are updated in the existing entity-list
+order on that tick boundary, regardless of blinking or sprite availability.
+The calculation retains the 64-bit base and truncates final fractional results
+toward zero; invalid offsets or overflowing sums leave the previous ID intact.
+`display_ents()` reads those stored IDs and keeps owner, shadow, and mirror
+queue ordering local to rendering. Owner and mirror calculations use the
+entity being drawn rather than the global simulation `self` pointer. Native
+HUD bars select their default colour table locally without writing shared
+status configuration.
+
+Timed text with a nonzero deadline expires when `time <= _time` at the completed
+tick. Expiry resets its metadata and releases its owned string; a zero deadline
+continues to mean no automatic expiry. `draw_textobjs()` skips expired entries
+without clearing or freeing them. Script queries therefore observe cleanup at
+the tick boundary, even when rendering is skipped, rather than after whichever
+draw first encounters the deadline. Encountering an expired entry during a
+zero-tick draw leaves its storage for the next eligible tick's cleanup.
+
+`ondraw`, `updatescript`, and `updatedscript` retain their presentation cadence
+and can still mutate state through script APIs. For deterministic gameplay,
+gameplay changes and gameplay RNG draws belong in tick-driven input, logic,
+or entity hooks. Presentation hooks should change only drawing or presentation
+state that gameplay never reads, using their own cosmetic random nodes when
+needed. When used, `inputearly.c` and `inputevent.c` should observe input or
+derive their decisions deterministically from retained input and restored
+state. Their normal dispatch remains intact; this change adds no blanket hook
+restriction or automatic enforcement of the module contract.
+
+These changes remove specific native writes from drawing; they do not isolate
+every simulation or presentation effect. Timeout/status/entity work can play
+sounds, and scripts can access files or change the world. Entity and level
+state, script variables, referenced heap objects, and shared interpreter state
+still need coordinated ownership and restoration before general rollback.
+Repeated-effect handling and cross-platform repeatability also remain separate
+requirements.
 
 [Random nodes](random-nodes.md) separate native gameplay and audio generators
 and provide creator-owned instances. Their separate native RNG checkpoint

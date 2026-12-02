@@ -26384,6 +26384,13 @@ void bar(int x, int y, int value, int maxvalue, s_barstatus *pstatus)
     int bkw; 
     int bkh;
     s_drawmethod dm = plainmethod;
+    /*
+     * Damon V. Caskey
+     * 2026-12-02
+     * Selecting a fallback for this draw must not populate shared HUD/model
+     * configuration according to whether presentation happened to run.
+     */
+    const int *colourtable = pstatus->colourtable ? *pstatus->colourtable : hpcolourtable;
         
     if(pstatus->config_flags & STATUS_CONFIG_GRAPH_VERTICAL)
     {
@@ -26474,14 +26481,9 @@ void bar(int x, int y, int value, int maxvalue, s_barstatus *pstatus)
         bkh = foreh = pstatus->size.y;
     }
 
-    if(!pstatus->colourtable)
-    {
-        pstatus->colourtable = &hpcolourtable;
-    }
-
     dm.alpha = alphabg;
-    spriteq_add_box(x + 1, y + 1, bkw, bkh, HUD_Z + 1 + pstatus->backlayer, (*pstatus->colourtable)[bgindex], &dm);
-    spriteq_add_box(forex + 1, forey + 1, forew, foreh, HUD_Z + 2 + pstatus->barlayer, (*pstatus->colourtable)[colourindex], NULL);
+    spriteq_add_box(x + 1, y + 1, bkw, bkh, HUD_Z + 1 + pstatus->backlayer, colourtable[bgindex], &dm);
+    spriteq_add_box(forex + 1, forey + 1, forew, foreh, HUD_Z + 2 + pstatus->barlayer, colourtable[colourindex], NULL);
 
     if(!(pstatus->config_flags & STATUS_CONFIG_BORDER_DISABLE))
     {
@@ -35183,6 +35185,116 @@ void update_ents()
 }
 
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Platform depth is a float, but the persistent sort ID is a full-width
+ * integer. Split the offset instead of rounding the base through float or
+ * narrowing it to the sprite queue's int. Reject invalid arithmetic without
+ * changing the existing ID; fractional results still truncate toward zero.
+ */
+static int entity_sort_id_add_offset(int64_t base, float offset, int64_t *result)
+{
+    int64_t whole;
+    int64_t sum;
+    float fraction;
+
+    if(!isfinite(offset) || offset < -0x1p63f || offset >= 0x1p63f)
+    {
+        return 0;
+    }
+    whole = (int64_t)offset;
+    if((whole > 0 && base > INT64_MAX - whole) ||
+       (whole < 0 && base < INT64_MIN - whole))
+    {
+        return 0;
+    }
+    sum = base + whole;
+    fraction = offset - (float)whole;
+    if(fraction < 0.0f && sum > 0)
+    {
+        --sum;
+    }
+    else if(fraction > 0.0f && sum < 0)
+    {
+        ++sum;
+    }
+    *result = sum;
+    return 1;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Platform-relative IDs are visible to scripts, binds and subsequent ticks.
+ * Maintain them once after movement, binds and postlogic have completed,
+ * regardless of blink state, sprite availability or presentation frequency.
+ * Retain entity-list traversal so stacked platforms use the existing order.
+ */
+static void update_entity_sort_ids(void)
+{
+    int i;
+
+    if(!level)
+    {
+        return;
+    }
+
+    /* Most scenes have no active platforms. Avoid a platform search for
+     * every entity when one linear scan can establish there are none. */
+    for(i = 0; i < ent_max; ++i)
+    {
+        const entity *e = ent_list[i];
+        if(e && e->exists && e->animation && e->animation->platform &&
+           e->animation->platform[e->animpos][PLATFORM_HEIGHT])
+        {
+            break;
+        }
+    }
+    if(i == ent_max)
+    {
+        return;
+    }
+
+    for(i = 0; i < ent_max; ++i)
+    {
+        entity *e = ent_list[i];
+        entity *other;
+        float eheight = T_WALKOFF;
+        float eplatheight = 0.0f;
+        float zdepth;
+        float offset;
+
+        if(!e || !e->exists || !e->animation)
+        {
+            continue;
+        }
+        if(e->animation->platform)
+        {
+            eplatheight = e->animation->platform[e->animpos][PLATFORM_HEIGHT];
+        }
+        eheight += e->modeldata.size.y && eplatheight <= 0.0f
+            ? e->modeldata.size.y : eplatheight;
+        other = check_platform_below(e->position.x, e->position.z,
+            e->position.y + eheight, e);
+        if(!other || other->modeldata.setlayer ||
+           !(e->position.y >= other->position.y +
+               other->animation->platform[other->animpos][PLATFORM_HEIGHT]))
+        {
+            continue;
+        }
+
+        zdepth = e->position.z - other->position.z +
+            other->animation->platform[other->animpos][PLATFORM_DEPTH] -
+            other->animation->platform[other->animpos][PLATFORM_Z];
+        offset = e->link &&
+            ((e->modeldata.grabback && !e->grabbing) ||
+             (e->link->modeldata.grabback && e->link->grabbing) || e->grabbing)
+            ? 2.0f : 1.0f;
+        entity_sort_id_add_offset(other->sortid, zdepth + offset, &e->sortid);
+    }
+}
+
 void display_ents()
 {
     unsigned f;
@@ -35298,7 +35410,6 @@ void display_ents()
 
                             // Make sure entities get displayed in front of obstacle and grabbee
                             sortid = other->sortid + zdepth + 2;
-                            e->sortid = sortid;
                             z = (int)( other->position.z + 2 );
                         }
 
@@ -35308,7 +35419,6 @@ void display_ents()
 
                             // Entity should always display in front of the obstacle
                             sortid = other->sortid + zdepth + 1;
-                            e->sortid = sortid;
                             z = (int)( other->position.z + 1 );
                         }
 
@@ -35320,7 +35430,7 @@ void display_ents()
                     {
                         // If this entity is not an exception to the rule,
                         // move its display order in front of owner.
-                        if (!(self->modeldata.aimove & AIMOVE1_STAR))
+                        if (!(e->modeldata.aimove & AIMOVE1_STAR))
                         {
                             sortid = e->owner->sortid + 1;
                         }
@@ -35470,7 +35580,7 @@ void display_ents()
                         spriteq_add_sprite((int)(e->position.x - scrx), (int)(e->position.z - e->position.y - scry), z, f, drawmethod, sortid);
                     }
 
-                    can_mirror = (use_mirror && self->position.z > MIRROR_Z);
+                    can_mirror = (use_mirror && e->position.z > MIRROR_Z);
                     if(can_mirror)
                     {
                         spriteq_add_sprite((int)(e->position.x - scrx), (int)((2 * MIRROR_Z - e->position.z) - e->position.y - scry), 2 * PANEL_Z - z , f, drawmethod, ent_list_size * 100 - sortid);
@@ -52752,7 +52862,14 @@ void execute_updatedlogicscripts()
     }
 }
 
-void draw_textobjs()
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Expiration changes script-visible properties and releases the owned text.
+ * Retire those values at the completed logical tick, including catch-up ticks
+ * that are never presented, instead of allowing drawing to advance state.
+ */
+static void expire_textobjs(void)
 {
     int i;
     s_textobj *textobj;
@@ -52764,32 +52881,43 @@ void draw_textobjs()
     {
         textobj = level->textobjs + i;
 
-        if(textobj->time && textobj->time <= _time)		//If a time was set and passed, remove the text object.
+        if(textobj->time && textobj->time <= _time)
         {
-            level->textobjs[i].time	= 0;
-            level->textobjs[i].position.x = 0;
-            level->textobjs[i].position.y = 0;
-            level->textobjs[i].font = 0;
-            level->textobjs[i].position.z = 0;
-            if(level->textobjs[i].text)
-            {
-                free(level->textobjs[i].text);
-                level->textobjs[i].text = NULL;
-            }
+            textobj->time = 0;
+            textobj->position.x = 0;
+            textobj->position.y = 0;
+            textobj->font = 0;
+            textobj->position.z = 0;
+            free(textobj->text);
+            textobj->text = NULL;
         }
-        else
+    }
+}
+
+void draw_textobjs()
+{
+    int i;
+    const s_textobj *textobj;
+    if(!level)
+    {
+        return;
+    }
+    for(i = 0; i < level->numtextobjs; i++)
+    {
+        textobj = level->textobjs + i;
+
+        /* Redraws without a logical tick still hide expired text, while its
+         * lifetime and properties remain owned by expire_textobjs(). */
+        if(textobj->text && (!textobj->time || textobj->time > _time))
         {
-            if(textobj->text)
-            {
-                font_print_length(
-                    textobj->position.x,
-                    textobj->position.y,
-                    textobj->font,
-                    textobj->position.z,
-                    textobj->text,
-                    strlen(textobj->text)
-                );
-            }
+            font_print_length(
+                textobj->position.x,
+                textobj->position.y,
+                textobj->font,
+                textobj->position.z,
+                textobj->text,
+                strlen(textobj->text)
+            );
         }
     }
 }
@@ -53024,6 +53152,20 @@ static int simulation_advance_world_tick(int ingame, int tick_driven)
 
     if(tick_driven && !player_input_tick_context_valid()) return 0;
     ++_time;
+    /*
+     * Damon V. Caskey
+     * 2026-12-02
+     * Complete native state maintenance before the next tick can observe it.
+     * These values used to depend on how many frames were drawn between ticks.
+     */
+    if(ingame == 1 || check_in_screen())
+    {
+        update_entity_sort_ids();
+    }
+    if(ingame == 1)
+    {
+        expire_textobjs();
+    }
     return 1;
 }
 

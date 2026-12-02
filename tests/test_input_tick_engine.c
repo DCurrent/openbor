@@ -46,6 +46,8 @@ typedef enum e_fixture_phase
     FIXTURE_PHASE_STATUS,
     FIXTURE_PHASE_ENTITIES,
     FIXTURE_PHASE_POST_LOGIC,
+    FIXTURE_PHASE_SORT_IDS,
+    FIXTURE_PHASE_TEXT_EXPIRY,
     FIXTURE_PHASE_TIMEOUT,
     FIXTURE_PHASE_COUNT
 } e_fixture_phase;
@@ -114,6 +116,8 @@ void execute_updatedlogicscripts(void);
 void update_scrolled_bg(void);
 void updatestatus(void);
 void update_ents(void);
+static void update_entity_sort_ids(void);
+static void expire_textobjs(void);
 
 #include "input_tick_engine.inc"
 
@@ -366,6 +370,8 @@ static void world_phase(e_fixture_phase current, char symbol)
 
 void execute_updatelogicscripts(void) { world_phase(FIXTURE_PHASE_PRE_LOGIC, 'L'); }
 void execute_updatedlogicscripts(void) { world_phase(FIXTURE_PHASE_POST_LOGIC, 'D'); }
+static void update_entity_sort_ids(void) { world_phase(FIXTURE_PHASE_SORT_IDS, 'U'); }
+static void expire_textobjs(void) { world_phase(FIXTURE_PHASE_TEXT_EXPIRY, 'X'); }
 void update_scroller(void) { world_phase(FIXTURE_PHASE_SCROLLER, 'S'); }
 void update_scrolled_bg(void) { world_phase(FIXTURE_PHASE_BACKGROUND, 'B'); }
 void time_over(void) { world_phase(FIXTURE_PHASE_TIMEOUT, 'O'); }
@@ -891,7 +897,7 @@ static void simulation_step_order_contract(void)
     clear_trace();
     CHECK(simulation_run_forward_tick(1, &input_update, &source_result) == SIMULATION_TICK_ADVANCED);
     CHECK(source_result == INPUT_REPLAY_READY);
-    CHECK(strcmp(phase_trace, "ANKLSBTEDF") == 0);
+    CHECK(strcmp(phase_trace, "ANKLSBTEDUXF") == 0);
     CHECK(application_time == 100 && _time == 101 && finished_time == 101);
     CHECK(commits == 1 && finished_outcome == INPUT_TICK_ADVANCED);
     CHECK(!input_update.active_tick && !fixture_active);
@@ -900,6 +906,8 @@ static void simulation_step_order_contract(void)
         CHECK(world_calls[current] == 1);
         CHECK(world_clocks[current] == 100);
     }
+    CHECK(world_calls[FIXTURE_PHASE_SORT_IDS] == 1 && world_calls[FIXTURE_PHASE_TEXT_EXPIRY] == 1);
+    CHECK(world_clocks[FIXTURE_PHASE_SORT_IDS] == 101 && world_clocks[FIXTURE_PHASE_TEXT_EXPIRY] == 101);
     CHECK(input_update.presentation_keys == (FLAG_ATTACK | FLAG_SCREENSHOT));
 
     /* The same prepared outer-update owner feeds another actual step. New
@@ -907,10 +915,12 @@ static void simulation_step_order_contract(void)
     host_edges = FLAG_JUMP;
     clear_trace();
     CHECK(simulation_run_forward_tick(1, &input_update, &source_result) == SIMULATION_TICK_ADVANCED);
-    CHECK(strcmp(phase_trace, "ANKLSBTEDF") == 0);
+    CHECK(strcmp(phase_trace, "ANKLSBTEDUXF") == 0);
     CHECK(captures == 1 && applications == 2 && commits == 2);
     CHECK(input_update.tick_id == 1 && next_tick_id == 2);
     CHECK(_time == 102 && application_time == 101 && finished_time == 102);
+    CHECK(world_calls[FIXTURE_PHASE_SORT_IDS] == 2 && world_calls[FIXTURE_PHASE_TEXT_EXPIRY] == 2);
+    CHECK(world_clocks[FIXTURE_PHASE_SORT_IDS] == 102 && world_clocks[FIXTURE_PHASE_TEXT_EXPIRY] == 102);
     CHECK(host_edges == FLAG_JUMP && !player[0].newkeys);
     CHECK(input_update.presentation_keys == (FLAG_ATTACK | FLAG_SCREENSHOT));
 }
@@ -928,6 +938,7 @@ static void simulation_step_source_contract(void)
     CHECK(source_result == INPUT_REPLAY_ERROR && strcmp(phase_trace, "A") == 0);
     CHECK(_time == 100 && !native_calls && !key_calls && !commits && !fixture_active);
     CHECK(!world_calls[FIXTURE_PHASE_PRE_LOGIC] && !shutdown_calls);
+    CHECK(!world_calls[FIXTURE_PHASE_SORT_IDS] && !world_calls[FIXTURE_PHASE_TEXT_EXPIRY]);
 
     fixture_reset();
     playback_selected = fixture_context = 1;
@@ -937,6 +948,7 @@ static void simulation_step_source_contract(void)
     CHECK(simulation_run_forward_tick(1, &input_update, &source_result) == SIMULATION_TICK_INPUT_UNAVAILABLE);
     CHECK(source_result == INPUT_REPLAY_EOF && strcmp(phase_trace, "A") == 0);
     CHECK(_time == 100 && !commits && !world_calls[FIXTURE_PHASE_PRE_LOGIC]);
+    CHECK(!world_calls[FIXTURE_PHASE_SORT_IDS] && !world_calls[FIXTURE_PHASE_TEXT_EXPIRY]);
 
     /* Completion failure and final-tick EOF happen after world effects and
      * clock advancement. Neither can be reported as an unexecuted step. */
@@ -953,9 +965,11 @@ static void simulation_step_source_contract(void)
         clear_trace();
         CHECK(simulation_run_forward_tick(1, &input_update, &source_result) == SIMULATION_TICK_COMMIT_UNAVAILABLE);
         CHECK(source_result == (failure == 1 ? INPUT_REPLAY_EOF : INPUT_REPLAY_ERROR));
-        CHECK(strcmp(phase_trace, failure == 0 ? "ANKLSBTEDF" : "ANKLSBTEDFP") == 0);
+        CHECK(strcmp(phase_trace, failure == 0 ? "ANKLSBTEDUXF" : "ANKLSBTEDUXFP") == 0);
         CHECK(_time == 101 && finished_time == 101 && finished_outcome == INPUT_TICK_ADVANCED);
         CHECK(world_calls[FIXTURE_PHASE_ENTITIES] == 1 && world_calls[FIXTURE_PHASE_POST_LOGIC] == 1);
+        CHECK(world_calls[FIXTURE_PHASE_SORT_IDS] == 1 && world_calls[FIXTURE_PHASE_TEXT_EXPIRY] == 1);
+        CHECK(world_clocks[FIXTURE_PHASE_SORT_IDS] == 101 && world_clocks[FIXTURE_PHASE_TEXT_EXPIRY] == 101);
         CHECK(commits == (unsigned)(failure != 0) && !fixture_active && !input_update.active_tick);
         CHECK(next_tick_id == (uint64_t)(failure == 0 ? 71 : 72));
         CHECK(!shutdown_calls && !captures);
@@ -987,6 +1001,7 @@ static void simulation_step_context_contract(void)
             CHECK(world_calls[FIXTURE_PHASE_SCROLLER] == (unsigned)(endings[index] == FIXTURE_PHASE_POST_LOGIC));
             CHECK(world_calls[FIXTURE_PHASE_ENTITIES] == (unsigned)(endings[index] == FIXTURE_PHASE_POST_LOGIC));
             CHECK(world_calls[FIXTURE_PHASE_POST_LOGIC] == (unsigned)(endings[index] == FIXTURE_PHASE_POST_LOGIC));
+            CHECK(!world_calls[FIXTURE_PHASE_SORT_IDS] && !world_calls[FIXTURE_PHASE_TEXT_EXPIRY]);
             /* The outer owner, rather than the world core, retires the
              * assigned input exactly once using the replacement clock. */
             CHECK(player_input_end_changed_context(&input_update));
@@ -1013,8 +1028,9 @@ static void simulation_step_pause_contract(void)
         clear_trace();
         CHECK(simulation_run_forward_tick(1, &input_update, &source_result) ==
             (consumption ? SIMULATION_TICK_ADVANCED : SIMULATION_TICK_PAUSE_REQUESTED));
-        CHECK(source_result == INPUT_REPLAY_READY && strcmp(phase_trace, "ANKLSBTEDF") == 0);
+        CHECK(source_result == INPUT_REPLAY_READY && strcmp(phase_trace, "ANKLSBTEDUXF") == 0);
         CHECK(commits == 1 && _time == 101 && !input_update.active_tick);
+        CHECK(world_calls[FIXTURE_PHASE_SORT_IDS] == 1 && world_calls[FIXTURE_PHASE_TEXT_EXPIRY] == 1);
         CHECK(!_pause); /* The ordinary outer update still owns the menu. */
     }
 }
@@ -1026,8 +1042,8 @@ static void simulation_step_compatibility_contract(void)
         int ingame, screen, always;
         const char *trace;
     } cases[] = {
-        {0, 0, 0, ""}, {0, 1, 0, "E"}, {0, 0, 1, "LD"},
-        {0, 1, 1, "LED"}, {2, 0, 0, ""}, {2, 1, 1, "LED"}
+        {0, 0, 0, ""}, {0, 1, 0, "EU"}, {0, 0, 1, "LD"},
+        {0, 1, 1, "LEDU"}, {2, 0, 0, ""}, {2, 1, 1, "LEDU"}
     };
     s_player_input_update input_update;
     e_input_replay_result source_result;
@@ -1047,7 +1063,7 @@ static void simulation_step_compatibility_contract(void)
         {
             clear_trace();
             CHECK(simulation_run_forward_tick(1, &input_update, &source_result) == SIMULATION_TICK_ADVANCED);
-            CHECK(source_result == INPUT_REPLAY_READY && strcmp(phase_trace, "LSBTED") == 0);
+            CHECK(source_result == INPUT_REPLAY_READY && strcmp(phase_trace, "LSBTEDUX") == 0);
             CHECK(key_calls == callbacks_before && !native_calls && !applications && !captures && !commits);
         }
         CHECK(_time == 102);
@@ -1064,6 +1080,9 @@ static void simulation_step_compatibility_contract(void)
         CHECK(simulation_run_forward_tick(cases[index].ingame, &input_update, &source_result) == SIMULATION_TICK_ADVANCED);
         CHECK(source_result == INPUT_REPLAY_READY && strcmp(phase_trace, cases[index].trace) == 0);
         CHECK(_time == 101 && !applications && !commits && !native_calls && !key_calls);
+        CHECK(world_calls[FIXTURE_PHASE_SORT_IDS] == (unsigned)cases[index].screen);
+        CHECK(!world_calls[FIXTURE_PHASE_TEXT_EXPIRY]);
+        if(cases[index].screen) CHECK(world_clocks[FIXTURE_PHASE_SORT_IDS] == 101);
     }
     fixture_reset();
     CHECK(player_input_prepare_update(&input_update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
@@ -1142,6 +1161,8 @@ static void simulation_step_clock_and_retention_contract(void)
         CHECK(finished_time == adjusted_clock + 1 && commits == 1);
         CHECK(world_clocks[FIXTURE_PHASE_PRE_LOGIC] == 100);
         CHECK(world_clocks[FIXTURE_PHASE_ENTITIES] == (uint64_t)(post ? 100 : 800));
+        CHECK(world_clocks[FIXTURE_PHASE_SORT_IDS] == adjusted_clock + 1);
+        CHECK(world_clocks[FIXTURE_PHASE_TEXT_EXPIRY] == adjusted_clock + 1);
     }
 
     /* The world-step boundary must not retire a native opportunity itself.
@@ -1181,6 +1202,7 @@ static void simulation_step_repeat_guard_contract(void)
     CHECK(source_result == INPUT_REPLAY_ERROR && execution_failures == 1);
     CHECK(!phase_count && _time == 100 && !applications && !native_calls && !commits);
     CHECK(!world_calls[FIXTURE_PHASE_PRE_LOGIC] && fixture_context);
+    CHECK(!world_calls[FIXTURE_PHASE_SORT_IDS] && !world_calls[FIXTURE_PHASE_TEXT_EXPIRY]);
     CHECK(memcmp(&before, &input_update, sizeof(before)) == 0);
     fixture_execution_mode = INPUT_EXECUTION_FORWARD;
     CHECK(simulation_run_forward_tick(1, &input_update, &source_result) == SIMULATION_TICK_ADVANCED);
