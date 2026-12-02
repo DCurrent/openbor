@@ -594,6 +594,12 @@ void Script_Init(Script *pscript, char *theName, char *comment, int first)
         pscript->varlist = calloc(1, sizeof(*pscript->varlist));
         Varlist_Init(pscript->varlist, max_script_vars);
     }
+    else
+    {
+        /* Damon V. Caskey - 2026-12-02
+         * Reusing local storage for new code begins a new context lifetime. */
+        Varlist_Checkpoint_BeginLifetime(pscript->varlist);
+    }
     if(!theName || !theName[0])
     {
         return;    // if no name specified, only alloc the variants
@@ -651,6 +657,11 @@ void Script_Copy(Script *pdest, Script *psrc, int localclear)
     {
         Script_Clear(pdest, localclear);
     }
+    /* Damon V. Caskey - 2026-12-02
+     * Shared bytecode ownership can stay unchanged while this context changes
+     * roles. Preserve local contents when requested, but retire checkpoints
+     * that enrolled these locals under the previous context. */
+    Varlist_Checkpoint_BeginLifetime(pdest->varlist);
     pdest->pinterpreter = psrc->pinterpreter;
     pdest->comment = psrc->comment;
     pdest->interpreterowner = 0; // dont own it
@@ -686,6 +697,11 @@ void Script_Clear(Script *pscript, int localclear)
         pcurrentscript = temp;
     }
 
+    /* Damon V. Caskey - 2026-12-02
+     * Cleanup alone intentionally preserves an ordinary Varlist lifetime.
+     * Context teardown must retire it even with localclear == 0, and even
+     * for shared model code whose interpreter owner remains registered. */
+    Varlist_Checkpoint_BeginLifetime(pscript->varlist);
     if(localclear && pscript->varlist)
     {
         if(localclear == 2)
@@ -4043,8 +4059,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     }
     case _ep_bound:
     {
-        ScriptVariant_ChangeType(*pretvar, VT_PTR);
-        (*pretvar)->ptrVal = (VOID *)ent->binding.target;
+        if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->binding.target))) return E_FAIL;
         break;
     }
     case _ep_bind:
@@ -4092,6 +4107,8 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     case _ep_collidedentity:
     {
         ScriptVariant_ChangeType(*pretvar, VT_PTR);
+        /* Legacy API returns the field address here. Keep this borrowed
+         * handle raw; ENTITY_PROPERTY_SPACE_OTHER returns the live entity. */
         (*pretvar)->ptrVal = (VOID *)&ent->collided_entity;
         break;
     }
@@ -4501,8 +4518,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     {
         if(ent->grabbing) // always return an empty var if it is NULL
         {
-            ScriptVariant_ChangeType(*pretvar, VT_PTR);
-            (*pretvar)->ptrVal = (VOID *)ent->grabbing;
+            if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->grabbing))) return E_FAIL;
         }
         break;
     }
@@ -4556,14 +4572,12 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     }
     case _ep_hitheadplatform:
     {
-        ScriptVariant_ChangeType(*pretvar, VT_PTR);
-        (*pretvar)->ptrVal = (VOID *)ent->hithead;
+        if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->hithead))) return E_FAIL;
         break;
     }
     case _ep_landedplatform:
     {
-        ScriptVariant_ChangeType(*pretvar, VT_PTR);
-        (*pretvar)->ptrVal = (VOID *)ent->landed_on_platform;
+        if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->landed_on_platform))) return E_FAIL;
         break;
     }
     case _ep_hitwall:
@@ -4850,8 +4864,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     {
         if(ent->link) // always return an empty var if it is NULL
         {
-            ScriptVariant_ChangeType(*pretvar, VT_PTR);
-            (*pretvar)->ptrVal = (VOID *)ent->link;
+            if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->link))) return E_FAIL;
         }
         break;
     }
@@ -5201,8 +5214,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     {
         if(ent->opponent) // always return an empty var if it is NULL
         {
-            ScriptVariant_ChangeType(*pretvar, VT_PTR);
-            (*pretvar)->ptrVal = (VOID *)ent->opponent;
+            if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->opponent))) return E_FAIL;
         }
         break;
     }
@@ -5210,8 +5222,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     {
         if(ent->custom_target) // always return an empty var if it is NULL
         {
-            ScriptVariant_ChangeType(*pretvar, VT_PTR);
-            (*pretvar)->ptrVal = (VOID *)ent->custom_target;
+            if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->custom_target))) return E_FAIL;
         }
         break;
     }
@@ -5219,8 +5230,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     {
         if(ent->owner) // always return an empty var if it is NULL
         {
-            ScriptVariant_ChangeType(*pretvar, VT_PTR);
-            (*pretvar)->ptrVal = (VOID *)ent->owner;
+            if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->owner))) return E_FAIL;
         }
         break;
     }
@@ -5228,8 +5238,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     {
         if(ent->parent) // always return an empty var if it is NULL
         {
-            ScriptVariant_ChangeType(*pretvar, VT_PTR);
-            (*pretvar)->ptrVal = (VOID *)ent->parent;
+            if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->parent))) return E_FAIL;
         }
         break;
     }
@@ -5618,8 +5627,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     {
         if(ent->subentity) // always return an empty var if it is NULL
         {
-            ScriptVariant_ChangeType(*pretvar, VT_PTR);
-            (*pretvar)->ptrVal = (VOID *)ent->subentity;
+            if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->subentity))) return E_FAIL;
         }
         break;
     }
@@ -5749,8 +5757,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
     }
     case _ep_weapent:
     {
-        ScriptVariant_ChangeType(*pretvar, VT_PTR);
-        (*pretvar)->ptrVal = (VOID *)ent->weapent;
+        if(FAILED(ScriptVariant_SetEntity(*pretvar, ent->weapent))) return E_FAIL;
         break;
     }
     case _ep_numweapons:
@@ -8184,8 +8191,7 @@ HRESULT openbor_getplayerproperty(ScriptVariant **varlist , ScriptVariant **pret
         }
         else
         {
-            ScriptVariant_ChangeType(*pretvar, VT_PTR);
-            (*pretvar)->ptrVal = (VOID *)ent;
+            if(FAILED(ScriptVariant_SetEntity(*pretvar, ent))) return E_FAIL;
         }
         break;
     }
@@ -9226,14 +9232,12 @@ int getsyspropertybyindex(ScriptVariant *var, int index)
 
     case SYSTEM_PROPERTY_LASTHIT_ATTACKER:
 
-        ScriptVariant_ChangeType(var, VT_PTR);
-        var->ptrVal = lasthit.attacker;
+        if(FAILED(ScriptVariant_SetEntity(var, lasthit.attacker))) return 0;
         break;
 
     case SYSTEM_PROPERTY_LASTHIT_TARGET:
 
-        ScriptVariant_ChangeType(var, VT_PTR);
-        var->ptrVal = lasthit.target;
+        if(FAILED(ScriptVariant_SetEntity(var, lasthit.target))) return 0;
         break;
 
     case SYSTEM_PROPERTY_LASTHITA:
@@ -9595,8 +9599,16 @@ int getsyspropertybyindex(ScriptVariant *var, int index)
 
     case SYSTEM_PROPERTY_SELF:
 
-        ScriptVariant_ChangeType(var, VT_PTR);
-        var->ptrVal = self;
+        /* Damon V. Caskey - 2026-12-02
+         * Deferred EXIT callbacks may inspect their retired subject. This
+         * legacy borrowed handle has no live checkpoint identity, matching
+         * the callback-local self value. Claimed-live subjects must validate. */
+        if(self && !self->exists)
+        {
+            ScriptVariant_ChangeType(var, VT_PTR);
+            var->ptrVal = self;
+        }
+        else if(FAILED(ScriptVariant_SetEntity(var, self))) return 0;
         break;
 
     case SYSTEM_PROPERTY_SCREEN_STATUS:
@@ -9673,8 +9685,7 @@ int getsyspropertybyindex(ScriptVariant *var, int index)
 
     case SYSTEM_PROPERTY_TEXTBOX:
 
-        ScriptVariant_ChangeType(var, VT_PTR);
-        var->ptrVal = textbox;
+        if(FAILED(ScriptVariant_SetEntity(var, textbox))) return 0;
         break;
 
     case SYSTEM_PROPERTY_TICKS:
@@ -10580,9 +10591,7 @@ HRESULT openbor_checkplatformbelow(ScriptVariant **varlist , ScriptVariant **pre
         return S_OK;
     }
 
-    ScriptVariant_ChangeType(*pretvar, VT_PTR);
-    (*pretvar)->ptrVal = (VOID *)check_platform_below((float)x, (float)z, (float)a, NULL);
-    return S_OK;
+    return ScriptVariant_SetEntity(*pretvar, check_platform_below((float)x, (float)z, (float)a, NULL));
 }
 
 //checkplatformabove(x,z,a), find a lowest platform above this altitude
@@ -10620,9 +10629,7 @@ HRESULT openbor_checkplatformabove(ScriptVariant **varlist , ScriptVariant **pre
         return S_OK;
     }
 
-    ScriptVariant_ChangeType(*pretvar, VT_PTR);
-    (*pretvar)->ptrVal = (VOID *)check_platform_above((float)x, (float)z, (float)a, NULL);
-    return S_OK;
+    return ScriptVariant_SetEntity(*pretvar, check_platform_above((float)x, (float)z, (float)a, NULL));
 }
 
 //checkplatformbetween(x,z,a_min,a_max), find the first platform between these 2 altitudes
@@ -10666,9 +10673,7 @@ HRESULT openbor_checkplatformbetween(ScriptVariant **varlist , ScriptVariant **p
         return S_OK;
     }
 
-    ScriptVariant_ChangeType(*pretvar, VT_PTR);
-    (*pretvar)->ptrVal = (VOID *)check_platform_between((float)x, (float)z, (float)amin, (float)amax, NULL);
-    return S_OK;
+    return ScriptVariant_SetEntity(*pretvar, check_platform_between((float)x, (float)z, (float)amin, (float)amax, NULL));
 }
 
 //checkbasemap(x,z), return basemap height (float)
@@ -11794,15 +11799,15 @@ HRESULT openbor_findtarget(ScriptVariant **varlist , ScriptVariant **pretvar, in
     tempself = self;
     self = ent;
     target = normal_find_target((int)anim, i);
+    self = tempself;
     if(!target)
     {
         ScriptVariant_Clear(*pretvar);
     }
     else
     {
-        (*pretvar)->ptrVal = (VOID *)target;
+        return ScriptVariant_SetEntity(*pretvar, target);
     }
-    self = tempself;
     return S_OK;
 }
 
@@ -12310,8 +12315,7 @@ HRESULT openbor_spawn(ScriptVariant **varlist , ScriptVariant **pretvar, int par
 
     if(ent)
     {
-        ScriptVariant_ChangeType(*pretvar, VT_PTR);
-        (*pretvar)->ptrVal = (VOID *) ent;
+        if(FAILED(ScriptVariant_SetEntity(*pretvar, ent))) return E_FAIL;
     }
     else
     {
@@ -12360,6 +12364,7 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
 
 	/* We are going to return an entity pointer (or NULL). */
 	ScriptVariant_ChangeType(*pretvar, VT_PTR);
+    (*pretvar)->ptrVal = NULL;
 
 	/*
     * DC - 2019-12-26
@@ -12577,9 +12582,7 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
     
     ent_set_colourmap(ent, map);
         
-    (*pretvar)->ptrVal = (VOID *) ent;
-	
-    return S_OK;
+    return ScriptVariant_SetEntity(*pretvar, ent);
 }
 
 
@@ -16429,8 +16432,15 @@ HRESULT openbor_getentity(ScriptVariant **varlist , ScriptVariant **pretvar, int
 
     if((int)ind < ent_list_size && (int)ind >= 0)
     {
+        entity *object = ent_list[(int)ind];
+        if(object && object->exists)
+        {
+            return ScriptVariant_SetEntity(*pretvar, object);
+        }
+        /* Dormant slots remain available to legacy enumeration. Their raw
+         * handles carry no live incarnation and cannot enter checkpoints. */
         ScriptVariant_ChangeType(*pretvar, VT_PTR);
-        (*pretvar)->ptrVal = (VOID *)ent_list[(int)ind];
+        (*pretvar)->ptrVal = object;
     }
     //else, it should return an empty value
     return S_OK;

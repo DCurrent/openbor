@@ -11,9 +11,14 @@ test_flags=(-std=gnu99 -O2 -Wall -Werror -D_DEFAULT_SOURCE -DPP_TEST -DSDL=1 -DL
     -Iengine/source/openborscript -Iengine/source/pnglib -Iengine/source/preprocessorlib
     -Iengine/source/ramlib -Iengine/source/randlib -Iengine/source/scriptlib
     -Iengine/source/webmlib -UNDEBUG)
+test_links=(-Wl,--gc-sections -lm)
 if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
+fi
+if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
+    read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
+    test_links+=("${test_extra_links[@]}")
 fi
 if [[ -n ${OPENBOR_TEST_SDL_CFLAGS:-} ]]; then
     read -r -a test_sdl_flags <<< "$OPENBOR_TEST_SDL_CFLAGS"
@@ -40,5 +45,5 @@ fi
     engine/source/gamelib/meshmap_events.c engine/source/gamelib/meshmap_events_runtime.c \
     engine/source/gamelib/meshmap_entity.c \
     engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c \
-    engine/source/scriptlib/List.c -Wl,--gc-sections -lm -o "$test_build_dir/test_meshmap_event_runtime"
+    engine/source/scriptlib/List.c "${test_links[@]}" -o "$test_build_dir/test_meshmap_event_runtime"
 "$test_build_dir/test_meshmap_event_runtime"

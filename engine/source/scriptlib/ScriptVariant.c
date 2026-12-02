@@ -408,9 +408,9 @@ void ScriptVariant_Clear(ScriptVariant *var)
 
 void ScriptVariant_Init(ScriptVariant *var)
 {
-    //memset(var, 0, 8);
     var->ptrVal = NULL; // not sure, maybe this is the longest member in the union
     var->vt = VT_EMPTY;
+    memset(&var->entity_ref, 0, sizeof(var->entity_ref));
 }
 
 void ScriptVariant_ChangeType(ScriptVariant *var, VARTYPE cvt)
@@ -424,10 +424,69 @@ void ScriptVariant_ChangeType(ScriptVariant *var, VARTYPE cvt)
         StrCache_Collect(var->strVal);
     }
     var->vt = cvt;
+    memset(&var->entity_ref, 0, sizeof(var->entity_ref));
     if (cvt == VT_STR)
     {
         var->strVal = -1;
     }
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Stamp entity identity only at a native production boundary. Resolving an
+ * arbitrary saved pointer later could silently adopt a replacement entity in
+ * the same allocation. The pool registry compares opaque addresses and never
+ * dereferences the supplied candidate while capturing its current identity.
+ */
+HRESULT ScriptVariant_SetEntity(ScriptVariant *value, struct entity *entity)
+{
+    s_entity_reference reference = {0};
+
+    if(!value)
+    {
+        printf("Script entity reference error: missing destination value.\n");
+        return E_FAIL;
+    }
+    if(entity && !entity_reference_capture(entity, &reference))
+    {
+        printf("Script entity reference error: the supplied entity is not an active registered incarnation.\n");
+        return E_FAIL;
+    }
+    ScriptVariant_ChangeType(value, VT_PTR);
+    value->ptrVal = entity;
+    memcpy(&value->entity_ref, &reference, sizeof(reference));
+    return S_OK;
+}
+
+bool ScriptVariant_IsEntityReference(const ScriptVariant *value)
+{
+    return value && value->entity_ref.lifetime != 0;
+}
+
+bool ScriptVariant_ValidateEntityReference(const ScriptVariant *value)
+{
+    s_entity_reference reference;
+    struct entity *resolved;
+
+    if(!value) return false;
+    if(!ScriptVariant_IsEntityReference(value)) return true;
+    if(value->vt != VT_PTR) return false;
+
+    /* ScriptVariant has four-byte packing. Copy the stamp into naturally
+     * aligned storage before passing it to the independent pool registry.
+     * Reject a retired lifetime before reading a possibly dangling address. */
+    memcpy(&reference, &value->entity_ref, sizeof(reference));
+    resolved = entity_reference_resolve(&reference);
+    return resolved && (void *)resolved == value->ptrVal;
+}
+
+bool ScriptVariant_IsCheckpointSafeReference(const ScriptVariant *value)
+{
+    if(!value || value->vt != VT_PTR) return false;
+    if(ScriptVariant_IsEntityReference(value))
+        return ScriptVariant_ValidateEntityReference(value);
+    return value->ptrVal == NULL;
 }
 
 /*
@@ -564,9 +623,11 @@ HRESULT ScriptVariant_ParseStringConstant(ScriptVariant *var, const CHAR *str)
     {
         if (strcache[i].ref && strcmp(str, strcache[i].str) == 0)
         {
-            var->strVal = i;
+            /* Retain before clearing so a repeated assignment of the same
+             * cached text remains valid and cannot retain an entity stamp. */
             strcache[i].ref++;
-            var->vt = VT_STR;
+            ScriptVariant_ChangeType(var, VT_STR);
+            var->strVal = i;
             return S_OK;
         }
     }
@@ -940,7 +1001,10 @@ BOOL ScriptVariant_IsTrue(ScriptVariant *svar) {
             return svar->dblVal != 0.0;
 
         case VT_PTR:
-            return svar->ptrVal != 0;
+            /* A stamped reference is logically non-null even after its
+             * incarnation retires. Using it as a native argument is guarded
+             * separately; a truth test need not read a retired address. */
+            return ScriptVariant_IsEntityReference(svar) || svar->ptrVal != 0;
 
         default:
             return 0;
@@ -1031,7 +1095,19 @@ HRESULT ScriptVariant_GetStringView(
         result = snprintf(conversion_buffer, conversion_buffer_size, "%lf", svar->dblVal);
         break;
     case VT_PTR:
-        result = snprintf(conversion_buffer, conversion_buffer_size, "#%" PRIuPTR, (uintptr_t)svar->ptrVal);
+        if(ScriptVariant_IsEntityReference(svar))
+        {
+            /* Stable reference text must not expose allocator placement to
+             * script decisions or dereference a stale entity for diagnostics. */
+            result = snprintf(conversion_buffer, conversion_buffer_size,
+                "#entity:%" PRIu64 ":%" PRIu64 ":%" PRIu64,
+                svar->entity_ref.pool_id, svar->entity_ref.unique_id,
+                svar->entity_ref.lifetime);
+        }
+        else
+        {
+            result = snprintf(conversion_buffer, conversion_buffer_size, "#%" PRIuPTR, (uintptr_t)svar->ptrVal);
+        }
         break;
     default:
         result = snprintf(conversion_buffer, conversion_buffer_size, "<Unprintable VARIANT type.>");
@@ -1119,10 +1195,15 @@ HRESULT ScriptVariant_ToString(
 */
 void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild )
 {
+    /* Self-assignment must not release its only string reference or discard
+     * entity provenance before it can be copied. Never refresh a copied stamp,
+     * including a stale one: clearing it would bypass native argument guards. */
+    if(svar == rightChild) return;
     if(svar->vt == VT_STR)
     {
         StrCache_Collect(svar->strVal);
     }
+    memset(&svar->entity_ref, 0, sizeof(svar->entity_ref));
 
     switch( rightChild->vt ) {
         case VT_INTEGER:
@@ -1142,7 +1223,12 @@ void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild )
             break;
 
         case VT_PTR:
-            svar->ptrVal = rightChild->ptrVal;
+            /* Copy representation without evaluating a possibly retired
+             * pointer. Its original stamp keeps later use guarded. */
+            memcpy(&svar->ptrVal, &rightChild->ptrVal, sizeof(svar->ptrVal));
+            if(ScriptVariant_IsEntityReference(rightChild))
+                memcpy(&svar->entity_ref, &rightChild->entity_ref,
+                    sizeof(svar->entity_ref));
             break;
 
         case VT_STR:
@@ -1156,6 +1242,25 @@ void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild )
     }
 
     svar->vt = rightChild->vt;
+}
+
+/* Entity equality is incarnation equality. Copies of a retired reference
+ * still denote that old identity; a fresh spawn at its address is different.
+ * Ordinary opaque pointers retain their existing comparison behavior. */
+static bool ScriptVariant_PointerEqual(const ScriptVariant *left,
+    const ScriptVariant *right)
+{
+    const bool left_entity = ScriptVariant_IsEntityReference(left);
+    const bool right_entity = ScriptVariant_IsEntityReference(right);
+
+    if(left_entity || right_entity)
+    {
+        return left_entity && right_entity &&
+            left->entity_ref.pool_id == right->entity_ref.pool_id &&
+            left->entity_ref.unique_id == right->entity_ref.unique_id &&
+            left->entity_ref.lifetime == right->entity_ref.lifetime;
+    }
+    return left->ptrVal == right->ptrVal;
 }
 
 /*
@@ -1258,7 +1363,9 @@ ScriptVariant *ScriptVariant_ModAssign(ScriptVariant *svar, ScriptVariant *right
 ScriptVariant *ScriptVariant_Or( ScriptVariant *svar, ScriptVariant *rightChild )
 {
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
-    retvar.lVal = (ScriptVariant_IsTrue(svar) || ScriptVariant_IsTrue(rightChild));
+    const BOOL result = (ScriptVariant_IsTrue(svar) || ScriptVariant_IsTrue(rightChild));
+    ScriptVariant_ChangeType(&retvar, VT_INTEGER);
+    retvar.lVal = result;
     return &retvar;
 }
 
@@ -1271,7 +1378,9 @@ ScriptVariant *ScriptVariant_Or( ScriptVariant *svar, ScriptVariant *rightChild 
 ScriptVariant *ScriptVariant_And( ScriptVariant *svar, ScriptVariant *rightChild )
 {
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
-    retvar.lVal = (ScriptVariant_IsTrue(svar) && ScriptVariant_IsTrue(rightChild));
+    const BOOL result = (ScriptVariant_IsTrue(svar) && ScriptVariant_IsTrue(rightChild));
+    ScriptVariant_ChangeType(&retvar, VT_INTEGER);
+    retvar.lVal = result;
     return &retvar;
 }
 
@@ -1326,6 +1435,7 @@ ScriptVariant *ScriptVariant_Bit_And(ScriptVariant *left, ScriptVariant *right)
 void ScriptVariant_Bitwise_Not(ScriptVariant *var)
 {
     ScriptVariant_RequireInteger("~", var, NULL);
+    memset(&var->entity_ref, 0, sizeof(var->entity_ref));
     switch(var->vt) {
     case VT_INTEGER: var->lVal = ~var->lVal; break;
     case VT_INTEGER64: var->llVal = ~var->llVal; break;
@@ -1374,7 +1484,7 @@ ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) 
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
-    retvar.vt = VT_INTEGER;
+    ScriptVariant_ChangeType(&retvar, VT_INTEGER);
 
     /*
     * Integer equality should remain in integer space
@@ -1405,7 +1515,7 @@ ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = !(strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)));
 
     } else if (svar->vt == VT_PTR && rightChild->vt == VT_PTR) {
-        retvar.lVal = (svar->ptrVal == rightChild->ptrVal);
+        retvar.lVal = ScriptVariant_PointerEqual(svar, rightChild);
 
     } else if (svar->vt == VT_EMPTY && rightChild->vt == VT_EMPTY) {
         retvar.lVal = 1;
@@ -1436,7 +1546,7 @@ ScriptVariant *ScriptVariant_Ne(ScriptVariant *svar, ScriptVariant *rightChild) 
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
-    retvar.vt = VT_INTEGER;
+    ScriptVariant_ChangeType(&retvar, VT_INTEGER);
 
     /*
     * Integer inequality should remain in integer
@@ -1467,7 +1577,7 @@ ScriptVariant *ScriptVariant_Ne(ScriptVariant *svar, ScriptVariant *rightChild) 
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) != 0);
 
     } else if (svar->vt == VT_PTR && rightChild->vt == VT_PTR) {
-        retvar.lVal = (svar->ptrVal != rightChild->ptrVal);
+        retvar.lVal = !ScriptVariant_PointerEqual(svar, rightChild);
 
     } else if (svar->vt == VT_EMPTY && rightChild->vt == VT_EMPTY) {
         retvar.lVal = 0;
@@ -1498,7 +1608,7 @@ ScriptVariant *ScriptVariant_Lt(ScriptVariant *svar, ScriptVariant *rightChild) 
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
-    retvar.vt = VT_INTEGER;
+    ScriptVariant_ChangeType(&retvar, VT_INTEGER);
 
     /*
     * Integer comparison should remain in integer
@@ -1562,7 +1672,7 @@ ScriptVariant *ScriptVariant_Gt(ScriptVariant *svar, ScriptVariant *rightChild) 
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
-    retvar.vt = VT_INTEGER;
+    ScriptVariant_ChangeType(&retvar, VT_INTEGER);
 
     /*
     * Integer comparison should remain in integer
@@ -1627,7 +1737,7 @@ ScriptVariant *ScriptVariant_Ge(ScriptVariant *svar, ScriptVariant *rightChild) 
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
-    retvar.vt = VT_INTEGER;
+    ScriptVariant_ChangeType(&retvar, VT_INTEGER);
 
     /*
     * Integer comparison should remain in integer space
@@ -1690,7 +1800,7 @@ ScriptVariant *ScriptVariant_Le(ScriptVariant *svar, ScriptVariant *rightChild) 
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
-    retvar.vt = VT_INTEGER;
+    ScriptVariant_ChangeType(&retvar, VT_INTEGER);
 
     /*
     * Integer comparison should remain in integer
@@ -2052,6 +2162,7 @@ void ScriptVariant_Pos(ScriptVariant *var)
     if(var->vt == VT_DECIMAL && !isfinite(var->dblVal)) {
         ScriptVariant_NumericError("unary +", "finite decimal operand required", var, NULL);
     }
+    memset(&var->entity_ref, 0, sizeof(var->entity_ref));
 }
 
 void ScriptVariant_Neg(ScriptVariant *var)
@@ -2059,6 +2170,7 @@ void ScriptVariant_Neg(ScriptVariant *var)
     if(!ScriptVariant_IsNumericType(var)) {
         ScriptVariant_NumericError("unary -", "numeric operand required", var, NULL);
     }
+    memset(&var->entity_ref, 0, sizeof(var->entity_ref));
     switch(var->vt) {
     case VT_INTEGER:
         if(var->lVal == INT32_MIN) ScriptVariant_NumericError("unary -", "signed integer overflow", var, NULL);

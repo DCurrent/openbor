@@ -80,15 +80,17 @@ typedef struct
  * lifetime. It stages all replacement storage before changing live values.
  *
  * Indexed length, exact variant types, named order/cursor/index and string
- * contents are restored. Non-NULL pointer variants and invalid variant types
- * are rejected in both the captured source and the current restore target.
- * Pointed-to objects need their own coordinated lifetime/ownership checkpoint.
+ * contents are restored. Tagged entity references require their original
+ * active incarnation and lifetime; other non-NULL pointers and invalid variant
+ * types are rejected. Saved, staged and current references are all validated.
+ * Referenced entity state still needs a separate coordinated world owner.
  *
  * The caller must provide a valid live Varlist at a quiescent engine-thread
  * boundary. This component does not enforce world/script idleness, preserve
  * borrowed pointers into variable storage, or checkpoint interpreter stacks,
- * script heap objects, RNG, entity state or host effects. Cleanup preserves
- * owner identity; Clear/reinitialization and string-cache Clear retire it.
+ * script heap objects, RNG, entity state or host effects. Ordinary Cleanup
+ * preserves owner identity. Entity removal/reuse and script-context changes
+ * explicitly renew it; Clear/reinitialization and string-cache Clear retire it.
  */
 typedef struct s_varlist_checkpoint s_varlist_checkpoint;
 typedef struct s_varlist_checkpoint_restore s_varlist_checkpoint_restore;
@@ -110,8 +112,8 @@ bool Varlist_Checkpoint_Validate(const s_varlist_checkpoint_restore *plan);
 void Varlist_Checkpoint_Commit(s_varlist_checkpoint_restore **owner);
 void Varlist_Checkpoint_Discard(s_varlist_checkpoint_restore **owner);
 
-/* Internal initialization hook. Exhaustion disables checkpoint work while
- * ordinary variable allocation and use remain available. */
+/* Internal initialization/owner-rebinding hook. Exhaustion disables checkpoint
+ * work while ordinary variable allocation and use remain available. */
 void Varlist_Checkpoint_BeginLifetime(Varlist *varlist);
 
 typedef struct Script

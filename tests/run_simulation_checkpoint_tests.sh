@@ -195,7 +195,7 @@ for test_source in "${test_sources[@]}"; do
     test_objects+=("$test_object")
 done
 "$test_compiler" "${test_objects[@]}" "${test_sdl_libs[@]}" "${test_links[@]}" -o "$test_build_dir/test_simulation_checkpoint"
-test_cases=(continuation capture_failures restore_failures guards)
+test_cases=(continuation capture_failures restore_failures guards entities)
 if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
 ulimit -c 0
 for test_case in "${test_cases[@]}"; do

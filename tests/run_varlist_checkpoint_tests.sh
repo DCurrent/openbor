@@ -101,6 +101,7 @@ registrations.extend(matches)
 PY
 
 test_sources=(tests/test_varlist_checkpoint.c
+    engine/source/gamelib/entity_pool.c
     engine/source/openborscript/random.c
     engine/source/randlib/rand32.c engine/source/gamelib/engine_profile.c
     engine/source/scriptlib/Interpreter.c engine/source/scriptlib/InterpreterCheckpoint.c

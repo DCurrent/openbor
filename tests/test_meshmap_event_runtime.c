@@ -62,6 +62,7 @@ typedef struct event_record
 {
     char path[96];
     entity *subject;
+    ScriptVariant subject_value;
     s_meshmap_event event;
     e_meshmap_bank_type bank;
     uint64_t entity_type;
@@ -190,7 +191,18 @@ int Script_Execute(Script *script)
     snprintf(record->path, sizeof(record->path), "%s", fixture->path);
     CHECK(subject->vt == VT_PTR || subject->vt == VT_EMPTY);
     record->subject = subject->vt == VT_PTR ? subject->ptrVal : NULL;
+    ScriptVariant_Copy(&record->subject_value, (ScriptVariant *)subject);
     CHECK(self == record->subject);
+    if(record->subject && record->subject->exists)
+    {
+        CHECK(ScriptVariant_IsEntityReference(subject));
+        CHECK(ScriptVariant_IsCheckpointSafeReference(subject));
+    }
+    else
+    {
+        CHECK(!ScriptVariant_IsEntityReference(subject));
+        if(record->subject) CHECK(!ScriptVariant_IsCheckpointSafeReference(subject));
+    }
     CHECK(get_local(fixture, "collection")->ptrVal == level->meshmaps);
     record->event.kind = integer_local(fixture, "event");
     record->event.reason = integer_local(fixture, "reason");
@@ -275,6 +287,7 @@ static entity *actor(unsigned fixture_index, uint64_t pool_id, float x, float y,
     e->playerindex = -1;
     e->base = MESHMAP_ENTITY_VOID_BASE;
     CHECK(entity_pool_set(pool_id, e));
+    CHECK(entity_pool_begin_lifetime(pool_id, e, e->unique_id));
     return e;
 }
 
@@ -463,6 +476,7 @@ static void test_entity_reuse_and_handler_replacement(void)
     set_handler(4, 0, MESHMAP_EVENT_EXIT, "exit");
     meshmap_events_runtime_refresh(e, MESHMAP_EVENT_REASON_SPAWN);
     e->exists = 0;
+    entity_pool_end_lifetime(e->pool_id, e);
     /* Directly cleared EXISTS can leave a remembered bit. Spawn's unconditional
      * retirement must still clear it before this allocation is reused. */
     CHECK(meshmap_event_watch_contains(meshmap_get(level->meshmaps, 0)->event_watch, e->pool_id));
@@ -495,6 +509,49 @@ static void test_entity_reuse_and_handler_replacement(void)
     e->position.x = 20; meshmap_events_runtime_update();
     e->position.x = 0; meshmap_events_runtime_update();
     CHECK(record_count == 2 && !strcmp(records[1].path, "replacement-handler"));
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * EXIT callbacks retain ordinary inspection of a retired allocation, while
+ * saved live subjects and raw callback subjects cannot acquire a later token.
+ */
+static void test_retired_exit_reference(void)
+{
+    entity *e;
+    ScriptVariant original = {0}, borrowed = {0};
+
+    scene(); map(0); e = actor(0, 0, 0, 0, 0);
+    set_handler(4, 0, MESHMAP_EVENT_ENTER, "enter-reference");
+    set_handler(4, 0, MESHMAP_EVENT_EXIT, "retired-exit-reference");
+    meshmap_events_runtime_update();
+    CHECK(record_count == 1 && records[0].subject == e);
+    ScriptVariant_Copy(&original, &records[0].subject_value);
+    CHECK(ScriptVariant_IsEntityReference(&original));
+    CHECK(ScriptVariant_IsCheckpointSafeReference(&original));
+
+    meshmap_events_runtime_remove(e);
+    entity_pool_end_lifetime(e->pool_id, e);
+    e->exists = 0;
+    meshmap_events_runtime_update();
+    CHECK(record_count == 2 && records[1].event.kind == MESHMAP_EVENT_EXIT);
+    CHECK(records[1].subject == e && !e->exists);
+    ScriptVariant_Copy(&borrowed, &records[1].subject_value);
+    CHECK(!ScriptVariant_IsEntityReference(&borrowed));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&borrowed));
+    CHECK(!ScriptVariant_ValidateEntityReference(&original));
+
+    e->exists = 1;
+    CHECK(entity_pool_begin_lifetime(e->pool_id, e, e->unique_id));
+    meshmap_events_runtime_update();
+    CHECK(record_count == 3 && records[2].subject == e);
+    CHECK(ScriptVariant_IsCheckpointSafeReference(&records[2].subject_value));
+    CHECK(!ScriptVariant_Eq(&original, &records[2].subject_value)->lVal);
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&original));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&borrowed));
+    ScriptVariant_Clear(&original);
+    ScriptVariant_Clear(&borrowed);
 }
 
 static void test_atomic_compile_and_discard(void)
@@ -531,6 +588,7 @@ int main(void)
     test_self_removal_and_child_cancel();
     test_block_and_replacement();
     test_entity_reuse_and_handler_replacement();
+    test_retired_exit_reference();
     test_atomic_compile_and_discard();
     scene();
     meshmap_events_runtime_discard(level->meshmaps);
@@ -538,6 +596,6 @@ int main(void)
     level = NULL;
     entity_pool_reset();
     CHECK(live_scripts == 0 && script_inits == script_clears);
-    printf("meshmap runtime checks passed: %u checks; retained handlers, mutation, stable identities, block payload and atomic replacement\n", checks);
+    printf("meshmap runtime checks passed: %u checks; retained handlers, mutation, stable identities, block payload, atomic replacement and entity reference lifetimes\n", checks);
     return 0;
 }

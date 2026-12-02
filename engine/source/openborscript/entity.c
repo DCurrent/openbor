@@ -12,6 +12,25 @@
 #include <float.h>
 #include <math.h>
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Rebinding an entity's script collection changes the outer owner of every
+ * local container, even when shared compiled interpreters stay registered.
+ * Renew identity without clearing values or invoking creator callbacks.
+ */
+static void entity_property_renew_script_lifetimes(s_scripts *scripts)
+{
+    size_t index;
+    Script **contexts = (Script **)scripts;
+    if(!scripts) return;
+    for(index = 0; index < sizeof(*scripts) / sizeof(*contexts); ++index)
+    {
+        if(contexts[index])
+            Varlist_Checkpoint_BeginLifetime(contexts[index]->varlist);
+    }
+}
+
 typedef struct {
 	e_entity_properties property;
 	const char* id_string;
@@ -39,7 +58,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_AI_TARGET_ENTITY,
 	.id_string = "ENTITY_PROPERTY_AI_TARGET_ENTITY",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, custom_target),
 	.type = VT_PTR },
 
@@ -165,7 +184,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_CHILD,
 	.id_string = "ENTITY_PROPERTY_CHILD",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, subentity),
 	.type = VT_PTR },
 
@@ -363,7 +382,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_GRAB_TARGET,
 	.id_string = "ENTITY_PROPERTY_GRAB_TARGET",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, grabbing),
 	.type = VT_PTR },
 
@@ -483,7 +502,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_LAST_HIT,
 	.id_string = "ENTITY_PROPERTY_LAST_HIT",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, lasthit),
 	.type = VT_PTR },
 
@@ -495,7 +514,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_LINK,
 	.id_string = "ENTITY_PROPERTY_LINK",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, link),
 	.type = VT_PTR },
 
@@ -597,7 +616,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_OBSTRUCTION_OVERHEAD,
 	.id_string = "ENTITY_PROPERTY_OBSTRUCTION_OVERHEAD",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, hithead),
 	.type = VT_PTR },
 
@@ -609,19 +628,19 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_OPPONENT,
 	.id_string = "ENTITY_PROPERTY_OPPONENT",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, opponent),
 	.type = VT_PTR },
 
 	{.property = ENTITY_PROPERTY_OWNER,
 	.id_string = "ENTITY_PROPERTY_OWNER",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, owner),
 	.type = VT_PTR },
 
 	{.property = ENTITY_PROPERTY_PARENT,
 	.id_string = "ENTITY_PROPERTY_PARENT",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, parent),
 	.type = VT_PTR },
 
@@ -639,7 +658,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_PLATFORM_LAND,
 	.id_string = "ENTITY_PROPERTY_PLATFORM_LAND",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, landed_on_platform),
 	.type = VT_PTR },
 
@@ -777,7 +796,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_SPACE_OTHER,
 	.id_string = "ENTITY_PROPERTY_SPACE_OTHER",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, collided_entity),
 	.type = VT_PTR },
 
@@ -885,7 +904,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_WEAPON_ITEM,
 	.id_string = "ENTITY_PROPERTY_WEAPON_ITEM",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, weapent),
 	.type = VT_PTR },
 
@@ -1084,8 +1103,7 @@ HRESULT openbor_get_entity_property(const ScriptVariant* const* varlist, ScriptV
 	*/
 
 	if (property_id_param >= 0 && property_id_param < ENTITY_PROPERTY_END) {
-		property_access_get_member(&property_map, *pretvar);
-		return S_OK;
+		return property_access_get_member(&property_map, *pretvar);
 	}
 
 	/*
@@ -1228,6 +1246,30 @@ HRESULT openbor_set_entity_property(ScriptVariant** varlist, ScriptVariant** con
 	* acting object and return OK/FAIL.
 	*/
 
+    if(property_id == ENTITY_PROPERTY_ENTVAR_COLLECTION)
+    {
+        Varlist *previous = acting_object->varlist;
+        HRESULT result = property_access_set_member(acting_object, &property_map,
+            varlist[ARG_VALUE]);
+        if(SUCCEEDED(result) && previous != acting_object->varlist)
+        {
+            Varlist_Checkpoint_BeginLifetime(previous);
+            Varlist_Checkpoint_BeginLifetime(acting_object->varlist);
+        }
+        return result;
+    }
+    if(property_id == ENTITY_PROPERTY_SCRIPT)
+    {
+        s_scripts *previous = acting_object->scripts;
+        HRESULT result = property_access_set_member(acting_object, &property_map,
+            varlist[ARG_VALUE]);
+        if(SUCCEEDED(result) && previous != acting_object->scripts)
+        {
+            entity_property_renew_script_lifetimes(previous);
+            entity_property_renew_script_lifetimes(acting_object->scripts);
+        }
+        return result;
+    }
     if(property_id == ENTITY_PROPERTY_EXISTS)
     {
         LONG exists;
@@ -1236,8 +1278,28 @@ HRESULT openbor_set_entity_property(ScriptVariant** varlist, ScriptVariant** con
         if(FAILED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &exists))) return E_FAIL;
         if(previous && !exists) meshmap_events_runtime_remove((entity *)acting_object);
         result = property_access_set_member(acting_object, &property_map, varlist[ARG_VALUE]);
-        if(SUCCEEDED(result) && !previous && acting_object->exists)
-            meshmap_events_runtime_refresh((entity *)acting_object, MESHMAP_EVENT_REASON_UPDATE);
+        if(SUCCEEDED(result) && previous != (acting_object->exists != 0))
+        {
+            /* Damon V. Caskey - 2026-12-02
+             * Re-enabling EXISTS keeps its spawn ID for native owner queries,
+             * but must never revive references captured before deactivation.
+             * Entity-owned variables likewise belong to this new lifetime.
+             */
+            Varlist_Checkpoint_BeginLifetime(acting_object->varlist);
+            entity_property_renew_script_lifetimes(acting_object->scripts);
+            if(!acting_object->exists)
+                entity_pool_end_lifetime(acting_object->pool_id, acting_object);
+            else
+            {
+                if(!entity_pool_begin_lifetime(acting_object->pool_id,
+                    (entity *)acting_object, acting_object->unique_id))
+                {
+                    borShutdown(1, "Cannot establish entity reference lifetime after enabling EXISTS.\n");
+                    return E_FAIL;
+                }
+                meshmap_events_runtime_refresh((entity *)acting_object, MESHMAP_EVENT_REASON_UPDATE);
+            }
+        }
         return result;
     }
 	return property_access_set_member(acting_object, &property_map, varlist[ARG_VALUE]);

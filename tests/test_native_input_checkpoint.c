@@ -350,6 +350,7 @@ static void setup(void)
         object->modeldata.special = &hold_command;
         object->modeldata.specials_loaded = 1;
         CHECK(entity_pool_set(index, object));
+        CHECK(entity_pool_begin_lifetime(index, object, object->unique_id));
         player[index].ent = object;
         player[index].native_input_entity = object;
         player[index].score = 300 + index;
@@ -655,6 +656,7 @@ static void both_refused_at(s_native_input_checkpoint **checkpoint, int line)
 static void world_guards_contract(void)
 {
     s_native_input_checkpoint *checkpoint = NULL, *owner;
+    s_native_input_checkpoint_restore *plan = NULL;
     entity *last = &fixture_entities[MAX_PLAYERS - 1];
     uint64_t original_id;
     prime_native();
@@ -672,9 +674,6 @@ static void world_guards_contract(void)
     last->exists = 0; both_refused(&checkpoint); last->exists = 1;
     last->direction = DIRECTION_LEFT; restore_refused(checkpoint); last->direction = DIRECTION_RIGHT;
     ++last->stalltime; restore_refused(checkpoint); --last->stalltime;
-    CHECK(entity_pool_set(last->pool_id, NULL));
-    both_refused(&checkpoint);
-    CHECK(entity_pool_set(last->pool_id, last));
     original_id = last->unique_id;
     last->unique_id = ENTITY_UNIQUE_ID_NONE; both_refused(&checkpoint);
     last->unique_id = ENTITY_UNIQUE_ID_ALL; both_refused(&checkpoint);
@@ -703,6 +702,22 @@ static void world_guards_contract(void)
     CHECK(fixture_entities[0].position.x == 1024.0f);
     CHECK(fixture_entities[0].energy_state.health_current == 7);
     CHECK(last->command_time == fixture_time + 100);
+
+    /* Damon V. Caskey - 2026-12-02
+     * Reusing an allocation or re-enabling EXISTS cannot revive a saved
+     * player's reference, even when pool ID and native spawn ID match. */
+    CHECK(entity_pool_set(last->pool_id, NULL));
+    both_refused(&checkpoint);
+    CHECK(entity_pool_set(last->pool_id, last));
+    CHECK(entity_pool_begin_lifetime(last->pool_id, last, last->unique_id));
+    restore_refused(checkpoint);
+    CHECK(native_input_checkpoint_capture(&checkpoint));
+    CHECK(native_input_checkpoint_prepare(checkpoint, &plan));
+    entity_pool_end_lifetime(last->pool_id, last);
+    CHECK(entity_pool_begin_lifetime(last->pool_id, last, last->unique_id));
+    CHECK(!native_input_checkpoint_validate(plan));
+    native_input_checkpoint_discard(&plan);
+    restore_refused(checkpoint);
     native_input_checkpoint_free(&checkpoint);
 }
 

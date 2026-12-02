@@ -173,6 +173,7 @@ s_player player[MAX_PLAYERS];
 static s_playercontrols controls[MAX_PLAYERS];
 s_playercontrols *playercontrolpointers[MAX_PLAYERS];
 static entity fixture_entities[MAX_PLAYERS];
+static entity fixture_reference_entity;
 static s_com hold_command;
 static s_level fixture_level, other_level;
 s_level *level;
@@ -537,7 +538,11 @@ static void value_compare(const s_value_image *image, const ScriptVariant *value
         case VT_INTEGER: CHECK(image->value.lVal == value->lVal); break;
         case VT_INTEGER64: CHECK(image->value.llVal == value->llVal); break;
         case VT_UINTEGER64: CHECK(image->value.ullVal == value->ullVal); break;
-        case VT_PTR: CHECK(image->value.ptrVal == value->ptrVal); break;
+        case VT_PTR:
+            CHECK(image->value.ptrVal == value->ptrVal);
+            CHECK(memcmp(&image->value.entity_ref, &value->entity_ref,
+                sizeof(value->entity_ref)) == 0);
+            break;
         case VT_DECIMAL: CHECK(memcmp(&image->value.dblVal, &value->dblVal, sizeof(value->dblVal)) == 0); break;
         case VT_STR:
             CHECK(ScriptVariant_GetStringView(value, NULL, 0, &view) == S_OK);
@@ -812,7 +817,7 @@ static void setup_input(void)
     fixture_sets[1].maxplayers = MAX_PLAYERS;
     _time = fixture_time;
     level = &fixture_level;
-    CHECK(entity_pool_reserve(MAX_PLAYERS));
+    CHECK(entity_pool_reserve(MAX_PLAYERS + 1));
     for(key = 0; key < JOY_MAX_INPUTS; ++key) default_control.settings[key] = CONTROL_NONE;
     for(index = 0; index < MAX_PLAYERS; ++index)
     {
@@ -829,6 +834,7 @@ static void setup_input(void)
         object->modeldata.special = &hold_command;
         object->modeldata.specials_loaded = 1;
         CHECK(entity_pool_set(index, object));
+        CHECK(entity_pool_begin_lifetime(index, object, object->unique_id));
         player[index].ent = object;
         player[index].native_input_entity = object;
         player[index].score = 300 + index;
@@ -843,6 +849,12 @@ static void setup_input(void)
         control_setkey(&controls[index], FLAG_ATTACK2, SDL_SCANCODE_C);
         control_setkey(&controls[index], FLAG_MOVERIGHT, SDL_SCANCODE_RIGHT);
     }
+    fixture_reference_entity.pool_id = MAX_PLAYERS;
+    fixture_reference_entity.unique_id = UINT64_C(0x123456789abc);
+    fixture_reference_entity.exists = 1;
+    CHECK(entity_pool_set(MAX_PLAYERS, &fixture_reference_entity));
+    CHECK(entity_pool_begin_lifetime(MAX_PLAYERS, &fixture_reference_entity,
+        fixture_reference_entity.unique_id));
     control_set_input_callbacks(player_input_early_callback, player_input_event_callback, NULL);
     CHECK(control_input_set_owner(INPUT_DEVICE_KEYBOARD, 0));
     CHECK(control_input_set_owner(INPUT_DEVICE_MOUSE, 0));
@@ -1235,6 +1247,12 @@ static HRESULT fixture_null(ScriptVariant **arguments, ScriptVariant **result, i
     (*result)->ptrVal = NULL; return S_OK;
 }
 
+static HRESULT fixture_entity_value(ScriptVariant **arguments, ScriptVariant **result, int count)
+{
+    (void)arguments; CHECK(count == 0);
+    return ScriptVariant_SetEntity(*result, &fixture_reference_entity);
+}
+
 static HRESULT fixture_probe(ScriptVariant **arguments, ScriptVariant **result, int count)
 {
     (void)arguments; CHECK(count == 0);
@@ -1309,16 +1327,16 @@ static void update_internal(int ingame, int usevwait)
 }
 
 static const char input_source[] =
-    "void main() { void retained; void text; void gate; void left; void right; void p; "
+    "void main() { void retained; void text; void gate; void left; void right; void p; void q; "
     "if(isempty(retained)) { retained = 0; text = \"input\"; } "
     "retained++; text = text + \"i\"; gate = fixture_gate(); "
     "left = gate && fixture_draw(); right = gate || fixture_draw(); "
-    "0 && fixture_draw(); 1 || fixture_draw(); p = fixture_null(); "
+    "0 && fixture_draw(); 1 || fixture_draw(); p = fixture_null(); q = fixture_entity(); "
     "setlocalvar(\"count\", getlocalvar(\"count\") + 1); "
     "setglobalvar(\"total\", getglobalvar(\"total\") + 1); "
     "observe(1, fixture_signal(), retained, text, getlocalvar(\"count\"), "
     "random_node_next(getglobalvar(\"rng\")), gate, left, right, "
-    "9007199254740993U, -9223372036854775808L, p); probe(); }";
+    "q, -9223372036854775808L, p); probe(); }";
 
 static const char event_source[] =
     "void main() { void events; void text; if(isempty(events)) { events = 0; text = \"event\"; } "
@@ -1386,6 +1404,7 @@ static void setup(void)
     List_InsertAfter(&theFunctionList, (void *)fixture_gate, "fixture_gate");
     List_InsertAfter(&theFunctionList, (void *)fixture_draw, "fixture_draw");
     List_InsertAfter(&theFunctionList, (void *)fixture_null, "fixture_null");
+    List_InsertAfter(&theFunctionList, (void *)fixture_entity_value, "fixture_entity");
     List_InsertAfter(&theFunctionList, (void *)fixture_probe, "probe");
     ImportCache_Init(&theFunctionList); Varlist_Init(&global_var_list, 8);
     setup_input();
@@ -1400,6 +1419,9 @@ static void setup(void)
     seed_variables(manifest[0], 0); seed_variables(manifest[1], 10);
     seed_variables(manifest[2], 100); seed_variables(manifest[3], 1000);
     CHECK(Varlist_SetByName(&global_var_list, "total", &value));
+    CHECK(ScriptVariant_SetEntity(&value, &fixture_reference_entity) == S_OK);
+    CHECK(Varlist_SetByIndex(manifest[MANIFEST_COUNT - 1], 7, &value));
+    CHECK(Varlist_SetByName(manifest[MANIFEST_COUNT - 1], "entity_alias", &value));
     CHECK(ScriptVariant_TrySetString(&value, "root", 4));
     CHECK(Varlist_SetByName(&global_var_list, "trace", &value)); ScriptVariant_Clear(&value);
     fixture_rng = random_node_create(UINT64_C(0x8000000000000009));
@@ -1720,6 +1742,109 @@ static void guards_contract(void)
     CHECK(strcmp(simulation_checkpoint_result_name((e_simulation_checkpoint_result)999), "unknown checkpoint result") == 0);
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Remove current references to distinguish saved-reference rejection from a
+ * rejection caused only by current values. This does not alter VM structure. */
+static void clear_entity_values(void)
+{
+    Interpreter *owners[] = {input_script.pinterpreter, event_script.pinterpreter};
+    size_t owner;
+    int index;
+    Node *node;
+    for(owner = 0; owner < MANIFEST_COUNT; ++owner)
+    {
+        Varlist *list = manifest[owner];
+        for(index = 1; index <= list->vars->lVal; ++index)
+            if(ScriptVariant_IsEntityReference(list->vars + index))
+            {
+                ScriptVariant_ChangeType(list->vars + index, VT_INTEGER);
+                list->vars[index].lVal = 222;
+            }
+        for(node = list->list->first; node; node = node->next)
+        {
+            ScriptVariant *value = node->value;
+            if(ScriptVariant_IsEntityReference(value))
+            {
+                ScriptVariant_ChangeType(value, VT_INTEGER);
+                value->lVal = 333;
+            }
+        }
+    }
+    for(owner = 0; owner < sizeof(owners) / sizeof(*owners); ++owner)
+        for(index = 0; index < owners[owner]->theInstructionList.size; ++index)
+        {
+            Instruction *instruction = owners[owner]->theInstructionList.solidlist[index];
+            if(ScriptVariant_IsEntityReference(instruction->theVal))
+            {
+                ScriptVariant_ChangeType(instruction->theVal, VT_INTEGER);
+                instruction->theVal->lVal = 444;
+            }
+        }
+}
+
+static void entity_references_contract(void)
+{
+    ScriptVariant saved = {0}, scalar = integer_value(999), *result_slot = NULL;
+    int index;
+
+    CHECK(ScriptVariant_SetEntity(&saved, &fixture_reference_entity) == S_OK);
+    CHECK(ScriptVariant_Eq(&saved, manifest[MANIFEST_COUNT - 1]->vars + 8)->lVal);
+    mutate_all();
+    fixture_reference_entity.energy_state.health_current = 1234;
+    restore_checkpoint();
+    CHECK(fixture_reference_entity.energy_state.health_current == 1234);
+    CHECK(ScriptVariant_Eq(&saved, manifest[MANIFEST_COUNT - 1]->vars + 8)->lVal);
+    mutate_all();
+
+    fixture_reference_entity.exists = 0;
+    entity_pool_end_lifetime(MAX_PLAYERS, &fixture_reference_entity);
+    /* The last manifest entry rejects after earlier variables and input have
+     * been staged. Complete state images include all domains and forward I/O. */
+    recapture_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    clear_entity_values();
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+
+    fixture_reference_entity.exists = 1;
+    ++fixture_reference_entity.unique_id;
+    CHECK(entity_pool_begin_lifetime(MAX_PLAYERS, &fixture_reference_entity,
+        fixture_reference_entity.unique_id));
+    CHECK(!ScriptVariant_ValidateEntityReference(&saved));
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    /* Fresh native production is explicit. VM slots now retain the new
+     * incarnation; containers deliberately keep their scalar replacements. */
+    CHECK(Script_Execute(&input_script));
+    CHECK(ScriptVariant_SetEntity(&saved, &fixture_reference_entity) == S_OK);
+    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT)
+        == SIMULATION_CHECKPOINT_OK);
+    mutate_all();
+    entity_pool_end_lifetime(MAX_PLAYERS, &fixture_reference_entity);
+    fixture_reference_entity.exists = 0;
+    clear_entity_values();
+    restore_refused(SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED);
+    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT)
+        == SIMULATION_CHECKPOINT_OK);
+
+    CHECK(Varlist_SetByIndex(manifest[MANIFEST_COUNT - 1], 7, &saved));
+    recapture_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    CHECK(Varlist_SetByIndex(manifest[MANIFEST_COUNT - 1], 7, &scalar));
+    for(index = 0; index < input_script.pinterpreter->theInstructionList.size; ++index)
+    {
+        Instruction *instruction = input_script.pinterpreter->theInstructionList.solidlist[index];
+        if(instruction->functionRef == fixture_entity_value)
+        {
+            result_slot = instruction->theVal;
+            break;
+        }
+    }
+    CHECK(result_slot);
+    ScriptVariant_Copy(result_slot, &saved);
+    recapture_refused(SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED);
+    ScriptVariant_Clear(&saved);
+}
+
 static void cleanup(void)
 {
     int step;
@@ -1746,6 +1871,7 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "capture_failures") == 0) capture_failures_contract();
     else if(strcmp(argv[1], "restore_failures") == 0) restore_failures_contract();
     else if(strcmp(argv[1], "guards") == 0) guards_contract();
+    else if(strcmp(argv[1], "entities") == 0) entity_references_contract();
     else CHECK(0);
     cleanup(); CHECK(tracked_count == baseline);
     printf("Simulation checkpoint %s passed (%u checks, %u injected allocation failures).\n",

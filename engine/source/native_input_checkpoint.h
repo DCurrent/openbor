@@ -22,7 +22,9 @@ typedef struct s_native_input_checkpoint_restore s_native_input_checkpoint_resto
  * The owner includes native masks, pending opportunities, command history,
  * hold bookkeeping, command expiration and the applied backend checkpoint.
  * Restore requires the original input/context lifetime and matching world
- * clock, level, player entities, facing and shared charge timer (stalltime).
+ * clock, level, player entity incarnations/lifetimes, facing and shared charge
+ * timer (stalltime). Deactivation/reactivation retires saved owner references
+ * even when the native spawn ID and allocation address are unchanged.
  * It never rewinds those world values or changes source/timeline ownership.
  * Entity/script/RNG state and repeated-execution effects remain the caller's
  * responsibility. These guards do not certify a matching complete world.

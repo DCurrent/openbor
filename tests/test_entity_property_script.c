@@ -157,6 +157,11 @@ static entity tested_entity;
 static ScriptVariant arguments[3], result;
 static ScriptVariant *argument_pointers[3], *result_pointer;
 static unsigned bool_roundtrips, wide_roundtrips, dump_rows, remove_calls, refresh_calls;
+static unsigned entity_reference_properties;
+entity **ent_list;
+int ent_list_size;
+
+#include "entity_producer_native_hooks.inc"
 
 /*
  * Damon V. Caskey
@@ -246,6 +251,13 @@ static void seed_entity(entity *object, LONG flag_value)
     for(field = 0; field < BOOL_CASE_COUNT; ++field)
         bool_cases[field].assign(object, flag_value);
     object->object_type = OBJECT_TYPE_ENTITY;
+    /* Damon V. Caskey - 2026-12-02
+     * Sentinel bytes still cover neighboring fields, but lifecycle callbacks
+     * now require valid native owner pointers and an actual pool registration. */
+    object->pool_id = 0;
+    object->unique_id = UINT64_C(1);
+    object->varlist = NULL;
+    object->scripts = NULL;
     object->attacking = 0x12345678;
     object->inpain = 0x76543210;
     strcpy(object->name, "Preserve neighboring display name");
@@ -403,6 +415,12 @@ static void check_pointer_property(void)
     entity baseline, expected, overhead;
     entity *values[] = {&overhead, NULL};
     unsigned value;
+    memset(&overhead, 0, sizeof(overhead));
+    overhead.pool_id = 1;
+    overhead.unique_id = UINT64_C(2);
+    overhead.exists = 1;
+    assert(entity_pool_set(overhead.pool_id, &overhead));
+    assert(entity_pool_begin_lifetime(overhead.pool_id, &overhead, overhead.unique_id));
     seed_entity(&baseline, 1);
     for(value = 0; value < sizeof(values) / sizeof(values[0]); ++value)
     {
@@ -417,8 +435,11 @@ static void check_pointer_property(void)
         assert(openbor_get_entity_property((const ScriptVariant *const *)argument_pointers,
                                           &result_pointer, 2) == S_OK);
         assert(result_pointer == &result && result.vt == VT_PTR && result.ptrVal == values[value]);
+        assert(ScriptVariant_IsEntityReference(&result) == (values[value] != NULL));
+        assert(ScriptVariant_IsCheckpointSafeReference(&result));
         check_entity(&expected);
     }
+    assert(entity_pool_set(overhead.pool_id, NULL));
 }
 
 static void check_decimal_property(void)
@@ -450,17 +471,243 @@ static void check_decimal_property(void)
  */
 static void check_exists_lifecycle(void)
 {
+    Varlist variables = {0}, local_variables = {0};
+    Script context = {0};
+    s_scripts scripts = {0};
+    ScriptVariant original = {0}, replacement = {0};
+    uint64_t previous_lifetime, previous_context_lifetime;
+
     seed_entity(&tested_entity, 0);
+    tested_entity.varlist = &variables;
+    tested_entity.scripts = &scripts;
+    context.varlist = &local_variables;
+    scripts.onpain_script = &context;
+    Varlist_Checkpoint_BeginLifetime(&variables);
+    Varlist_Checkpoint_BeginLifetime(&local_variables);
+    previous_lifetime = variables.checkpoint_lifetime;
+    previous_context_lifetime = local_variables.checkpoint_lifetime;
     remove_calls = refresh_calls = 0;
     set_integer(ENTITY_PROPERTY_EXISTS, 256);
     assert(get_integer(ENTITY_PROPERTY_EXISTS) == (bool)256);
     assert(refresh_calls == 1 && remove_calls == 0);
+    assert(variables.checkpoint_lifetime != previous_lifetime);
+    assert(local_variables.checkpoint_lifetime != previous_context_lifetime);
+    assert(ScriptVariant_SetEntity(&original, &tested_entity) == S_OK);
+    previous_lifetime = variables.checkpoint_lifetime;
+    previous_context_lifetime = local_variables.checkpoint_lifetime;
     set_integer(ENTITY_PROPERTY_EXISTS, -1);
     assert(refresh_calls == 1 && remove_calls == 0);
+    assert(variables.checkpoint_lifetime == previous_lifetime);
+    assert(local_variables.checkpoint_lifetime == previous_context_lifetime);
+    assert(ScriptVariant_ValidateEntityReference(&original));
     set_integer(ENTITY_PROPERTY_EXISTS, 0);
     assert(refresh_calls == 1 && remove_calls == 1);
+    assert(variables.checkpoint_lifetime != previous_lifetime);
+    assert(local_variables.checkpoint_lifetime != previous_context_lifetime);
+    assert(!ScriptVariant_ValidateEntityReference(&original));
+    previous_lifetime = variables.checkpoint_lifetime;
+    previous_context_lifetime = local_variables.checkpoint_lifetime;
     set_integer(ENTITY_PROPERTY_EXISTS, 0);
     assert(refresh_calls == 1 && remove_calls == 1);
+    assert(variables.checkpoint_lifetime == previous_lifetime);
+    assert(local_variables.checkpoint_lifetime == previous_context_lifetime);
+    set_integer(ENTITY_PROPERTY_EXISTS, 1);
+    assert(refresh_calls == 2 && remove_calls == 1);
+    assert(variables.checkpoint_lifetime != previous_lifetime);
+    assert(local_variables.checkpoint_lifetime != previous_context_lifetime);
+    assert(!ScriptVariant_ValidateEntityReference(&original));
+    assert(ScriptVariant_SetEntity(&replacement, &tested_entity) == S_OK);
+    assert(original.ptrVal == replacement.ptrVal);
+    assert(original.entity_ref.unique_id == replacement.entity_ref.unique_id);
+    assert(original.entity_ref.lifetime != replacement.entity_ref.lifetime);
+    assert(!ScriptVariant_Eq(&original, &replacement)->lVal);
+    assert(ScriptVariant_Ne(&original, &replacement)->lVal);
+    ScriptVariant_Clear(&original);
+    ScriptVariant_Clear(&replacement);
+    tested_entity.varlist = NULL;
+    tested_entity.scripts = NULL;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Exercise the actual entity and bind getter boundaries. Copying a produced
+ * value preserves its original identity, including after the same allocation
+ * starts another lifetime. Raw resources remain ineligible for checkpoints.
+ */
+static void check_entity_reference_properties(void)
+{
+    static const e_entity_properties properties[] = {
+        ENTITY_PROPERTY_AI_TARGET_ENTITY, ENTITY_PROPERTY_CHILD,
+        ENTITY_PROPERTY_GRAB_TARGET, ENTITY_PROPERTY_LAST_HIT,
+        ENTITY_PROPERTY_LINK, ENTITY_PROPERTY_OBSTRUCTION_OVERHEAD,
+        ENTITY_PROPERTY_OPPONENT, ENTITY_PROPERTY_OWNER, ENTITY_PROPERTY_PARENT,
+        ENTITY_PROPERTY_PLATFORM_LAND, ENTITY_PROPERTY_SPACE_OTHER,
+        ENTITY_PROPERTY_WEAPON_ITEM
+    };
+    entity target = {0};
+    ScriptVariant original = {0}, copy = {0};
+    s_bind binding = {0};
+    unsigned index;
+    s_meta_data other_resource = {0};
+
+    seed_entity(&tested_entity, 1);
+    target.pool_id = 1;
+    target.unique_id = UINT64_C(3);
+    target.exists = 1;
+    assert(entity_pool_set(target.pool_id, &target));
+    assert(entity_pool_begin_lifetime(target.pool_id, &target, target.unique_id));
+    for(index = 0; index < sizeof(properties) / sizeof(properties[0]); ++index)
+    {
+        prepare_property(properties[index]);
+        assert(ScriptVariant_SetEntity(&arguments[2], &target) == S_OK);
+        assert(openbor_set_entity_property(argument_pointers, &result_pointer, 3) == S_OK);
+        prepare_property(properties[index]);
+        assert(openbor_get_entity_property((const ScriptVariant *const *)argument_pointers,
+                                          &result_pointer, 2) == S_OK);
+        assert(result.vt == VT_PTR && result.ptrVal == &target);
+        assert(ScriptVariant_IsEntityReference(&result));
+        assert(ScriptVariant_IsCheckpointSafeReference(&result));
+        ScriptVariant_Copy(&copy, &result);
+        assert(ScriptVariant_Eq(&copy, &result)->lVal);
+        assert(copy.entity_ref.lifetime == result.entity_ref.lifetime);
+        ++entity_reference_properties;
+    }
+    ScriptVariant_Copy(&original, &result);
+    entity_pool_end_lifetime(target.pool_id, &target);
+    assert(!ScriptVariant_IsCheckpointSafeReference(&original));
+    assert(!ScriptVariant_ValidateEntityReference(&copy));
+    prepare_property(ENTITY_PROPERTY_WEAPON_ITEM);
+    assert(openbor_get_entity_property((const ScriptVariant *const *)argument_pointers,
+                                      &result_pointer, 2) == E_FAIL);
+    assert(entity_pool_begin_lifetime(target.pool_id, &target, target.unique_id));
+    prepare_property(ENTITY_PROPERTY_WEAPON_ITEM);
+    assert(openbor_get_entity_property((const ScriptVariant *const *)argument_pointers,
+                                      &result_pointer, 2) == S_OK);
+    assert(ScriptVariant_IsCheckpointSafeReference(&result));
+    assert(!ScriptVariant_Eq(&original, &result)->lVal);
+    assert(!ScriptVariant_IsCheckpointSafeReference(&copy));
+
+    binding.object_type = OBJECT_TYPE_BIND;
+    binding.target = &target;
+    prepare_property(ENTITY_PROPERTY_AI_DISABLE);
+    arguments[0].ptrVal = &binding;
+    arguments[1].lVal = BIND_PROPERTY_TARGET;
+    assert(openbor_get_bind_property((const ScriptVariant *const *)argument_pointers,
+                                    &result_pointer, 2) == S_OK);
+    assert(ScriptVariant_IsCheckpointSafeReference(&result));
+    assert(result.ptrVal == &target && ScriptVariant_IsEntityReference(&result));
+    entity_pool_end_lifetime(target.pool_id, &target);
+    assert(openbor_get_bind_property((const ScriptVariant *const *)argument_pointers,
+                                    &result_pointer, 2) == E_FAIL);
+
+    arguments[1].lVal = BIND_PROPERTY_META_DATA;
+    binding.meta_data = &other_resource;
+    assert(openbor_get_bind_property((const ScriptVariant *const *)argument_pointers,
+                                    &result_pointer, 2) == S_OK);
+    assert(result.ptrVal == &other_resource && !ScriptVariant_IsEntityReference(&result));
+    assert(!ScriptVariant_IsCheckpointSafeReference(&result));
+    binding.target = NULL;
+    arguments[1].lVal = BIND_PROPERTY_TARGET;
+    assert(openbor_get_bind_property((const ScriptVariant *const *)argument_pointers,
+                                    &result_pointer, 2) == S_OK);
+    assert(result.vt == VT_PTR && !result.ptrVal);
+    assert(!ScriptVariant_IsEntityReference(&result));
+    assert(ScriptVariant_IsCheckpointSafeReference(&result));
+    assert(entity_pool_set(target.pool_id, NULL));
+    ScriptVariant_Clear(&original);
+    ScriptVariant_Clear(&copy);
+}
+
+/* Production getentity retains dormant-slot compatibility without granting
+ * a raw saved address a new identity when the same slot becomes active. */
+static void check_entity_list_producer(void)
+{
+    entity *objects[] = {&tested_entity};
+    ScriptVariant index = {.vt = VT_INTEGER, .lVal = 0};
+    ScriptVariant original = {0}, dormant = {0}, current = {0};
+    ScriptVariant *parameters[] = {&index};
+    ScriptVariant *output = &current;
+
+    seed_entity(&tested_entity, 1);
+    assert(entity_pool_begin_lifetime(0, &tested_entity, tested_entity.unique_id));
+    ent_list = objects;
+    ent_list_size = 1;
+    assert(openbor_getentity(parameters, &output, 1) == S_OK);
+    assert(current.ptrVal == &tested_entity && ScriptVariant_IsEntityReference(&current));
+    assert(ScriptVariant_IsCheckpointSafeReference(&current));
+    ScriptVariant_Copy(&original, &current);
+
+    tested_entity.exists = 0;
+    entity_pool_end_lifetime(0, &tested_entity);
+    assert(openbor_getentity(parameters, &output, 1) == S_OK);
+    assert(current.ptrVal == &tested_entity && !ScriptVariant_IsEntityReference(&current));
+    assert(!ScriptVariant_IsCheckpointSafeReference(&current));
+    ScriptVariant_Copy(&dormant, &current);
+    tested_entity.exists = 1;
+    assert(entity_pool_begin_lifetime(0, &tested_entity, tested_entity.unique_id));
+    assert(openbor_getentity(parameters, &output, 1) == S_OK);
+    assert(ScriptVariant_IsCheckpointSafeReference(&current));
+    assert(!ScriptVariant_IsCheckpointSafeReference(&original));
+    assert(!ScriptVariant_IsCheckpointSafeReference(&dormant));
+    assert(!ScriptVariant_Eq(&original, &current)->lVal);
+    assert(!ScriptVariant_Eq(&dormant, &current)->lVal);
+    index.lVal = 1;
+    assert(openbor_getentity(parameters, &output, 1) == S_OK && current.vt == VT_EMPTY);
+    ent_list = NULL;
+    ent_list_size = 0;
+    ScriptVariant_Clear(&current);
+    ScriptVariant_Clear(&original);
+    ScriptVariant_Clear(&dormant);
+}
+
+/* Rebinding entity and context containers retires both sides without
+ * clearing their ordinary values or relying on shared interpreter ownership. */
+static void check_owner_rebinding(void)
+{
+    Varlist original = {0}, replacement = {0};
+    Script old_context = {0}, new_context = {0};
+    s_scripts old_scripts = {0}, new_scripts = {0};
+    uint64_t old_lifetime, new_lifetime;
+
+    seed_entity(&tested_entity, 1);
+    Varlist_Checkpoint_BeginLifetime(&original);
+    Varlist_Checkpoint_BeginLifetime(&replacement);
+    old_lifetime = original.checkpoint_lifetime;
+    new_lifetime = replacement.checkpoint_lifetime;
+    tested_entity.varlist = &original;
+    prepare_property(ENTITY_PROPERTY_ENTVAR_COLLECTION);
+    ScriptVariant_ChangeType(&arguments[2], VT_PTR);
+    arguments[2].ptrVal = &replacement;
+    assert(openbor_set_entity_property(argument_pointers, &result_pointer, 3) == S_OK);
+    assert(tested_entity.varlist == &replacement);
+    assert(original.checkpoint_lifetime != old_lifetime);
+    assert(replacement.checkpoint_lifetime != new_lifetime);
+    old_lifetime = original.checkpoint_lifetime;
+    new_lifetime = replacement.checkpoint_lifetime;
+    assert(openbor_set_entity_property(argument_pointers, &result_pointer, 3) == S_OK);
+    assert(original.checkpoint_lifetime == old_lifetime);
+    assert(replacement.checkpoint_lifetime == new_lifetime);
+
+    old_context.varlist = &original;
+    new_context.varlist = &replacement;
+    old_scripts.animation_script = &old_context;
+    new_scripts.onentitycollision_script = &new_context;
+    tested_entity.scripts = &old_scripts;
+    prepare_property(ENTITY_PROPERTY_SCRIPT);
+    ScriptVariant_ChangeType(&arguments[2], VT_PTR);
+    arguments[2].ptrVal = &new_scripts;
+    assert(openbor_set_entity_property(argument_pointers, &result_pointer, 3) == S_OK);
+    assert(tested_entity.scripts == &new_scripts);
+    assert(original.checkpoint_lifetime != old_lifetime);
+    assert(replacement.checkpoint_lifetime != new_lifetime);
+    old_lifetime = original.checkpoint_lifetime;
+    new_lifetime = replacement.checkpoint_lifetime;
+    assert(openbor_set_entity_property(argument_pointers, &result_pointer, 3) == S_OK);
+    assert(original.checkpoint_lifetime == old_lifetime);
+    assert(replacement.checkpoint_lifetime == new_lifetime);
+    tested_entity.varlist = NULL;
+    tested_entity.scripts = NULL;
 }
 
 /* Require a complete property token so NOGRAB also checks NOGRAB_DEFAULT once. */
@@ -576,19 +823,27 @@ static void check_property_dump(void)
 int main(void)
 {
     assert(BOOL_CASE_COUNT == 18 && SIGNED_CASE_COUNT == 6 && UNSIGNED_CASE_COUNT == 35);
+    assert(entity_pool_reserve(2));
+    assert(entity_pool_set(0, &tested_entity));
     check_boolean_properties();
     check_regular_integer();
     check_wide_properties();
     check_pointer_property();
     check_decimal_property();
     check_exists_lifecycle();
+    check_entity_reference_properties();
+    check_entity_list_producer();
+    check_owner_rebinding();
     check_property_dump();
     assert(bool_roundtrips == 540 && wide_roundtrips == 299 && dump_rows == 61);
     prepare_property(ENTITY_PROPERTY_AI_DISABLE);
     StrCache_Clear();
+    entity_pool_reset();
+    assert(entity_reference_properties == 12);
     printf("entity property script checks passed: %u bool roundtrips across 18 fields, "
            "%u wide integer roundtrips across 41 fields, pointer/decimal properties, "
-           "%u dump rows, neighboring storage and integer preservation, existence lifecycle\n",
-           bool_roundtrips, wide_roundtrips, dump_rows);
+           "%u dump rows, neighboring storage and integer preservation, existence lifecycle, "
+           "%u entity reference properties, bind lifetime, dormant lookup and owner rebinding\n",
+           bool_roundtrips, wide_roundtrips, dump_rows, entity_reference_properties);
     return 0;
 }

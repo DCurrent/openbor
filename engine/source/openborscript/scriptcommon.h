@@ -143,6 +143,10 @@ typedef enum e_property_access_config_flags
     PROPERTY_ACCESS_CONFIG_STATIC_POINTER = (1 << 3),
     PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE = (1 << 4),
     PROPERTY_ACCESS_CONFIG_BOOLEAN = (1 << 5),
+    /* Damon V. Caskey - 2026-12-02
+     * Mark actual entity-valued fields so getters preserve incarnation and
+     * lifetime identity. Other pointer kinds retain their existing contract. */
+    PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE = (1 << 6),
 
     PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT = (PROPERTY_ACCESS_CONFIG_READ | PROPERTY_ACCESS_CONFIG_WRITE)
 }e_property_access_config_flags;

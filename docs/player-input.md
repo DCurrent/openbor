@@ -298,9 +298,11 @@ yet synchronized, without changing it.
 
 Restoration requires the captured world clock, level and set, and the same
 player entities. Entity checks resolve the captured stable pool slot before
-dereferencing the saved pointer and compare its unique spawn identity, so
-neither a removed allocation nor a new spawn at the same address can inherit
-old input. Facing must match because command history uses relative directions.
+dereferencing the saved pointer and compare its spawn incarnation and active
+lifetime. Removal, slot reuse, pool recreation and `exists` off/on transitions
+permanently invalidate that reference, even when the address and spawn ID are
+unchanged. See [entity references](entity-checkpoint-references.md).
+Facing must match because command history uses relative directions.
 The shared `stalltime` must also match because accepted native charges use it.
 This checkpoint restores input-owned `command_time`; it leaves `stalltime`
 and every other world value to the caller.

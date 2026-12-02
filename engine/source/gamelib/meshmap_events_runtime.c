@@ -404,6 +404,31 @@ static void local_pointer(Script *script, const char *name, void *pointer)
     ScriptVariant_Clear(&variant);
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Live event subjects use the same stamped identity as other entity locals.
+ * EXIT may intentionally expose a retired allocation for callback inspection;
+ * preserve that borrowed legacy handle as raw and checkpoint-ineligible.
+ */
+static void local_entity(Script *script, const char *name, entity *object)
+{
+    ScriptVariant variant;
+    ScriptVariant_Init(&variant);
+    if(object && object->exists)
+    {
+        if(FAILED(ScriptVariant_SetEntity(&variant, object)))
+            borShutdown(1, "Fatal: meshmap callback received an entity outside its live pool lifetime.\n");
+    }
+    else if(object)
+    {
+        ScriptVariant_ChangeType(&variant, VT_PTR);
+        variant.ptrVal = object;
+    }
+    Script_Set_Local_Variant(script, (char *)name, &variant);
+    ScriptVariant_Clear(&variant);
+}
+
 static void dispatch_event(s_meshmap_pending_event *pending)
 {
     const s_meshmap_event *event = &pending->event;
@@ -433,7 +458,7 @@ static void dispatch_event(s_meshmap_pending_event *pending)
     saved_pool = saved_self ? saved_self->pool_id : ENTITY_POOL_ID_NONE;
     saved_unique = saved_self ? saved_self->unique_id : 0;
     self = e;
-    local_pointer(script, "self", e);
+    local_entity(script, "self", e);
     local_pointer(script, "collection", pending->store);
     local_integer(script, "event", event->kind);
     local_integer(script, "reason", event->reason);

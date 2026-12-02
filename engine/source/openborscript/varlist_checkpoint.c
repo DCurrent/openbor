@@ -81,7 +81,7 @@ static bool varlist_checkpoint_value_supported(const ScriptVariant *value)
 {
     ScriptVariantStringView view;
 
-    if(!value)
+    if(!value || !ScriptVariant_ValidateEntityReference(value))
     {
         return false;
     }
@@ -94,7 +94,7 @@ static bool varlist_checkpoint_value_supported(const ScriptVariant *value)
     case VT_DECIMAL:
         return true;
     case VT_PTR:
-        return value->ptrVal == NULL;
+        return ScriptVariant_IsCheckpointSafeReference(value);
     case VT_STR:
         return SUCCEEDED(ScriptVariant_GetStringView(value, NULL, 0, &view));
     default:
@@ -301,6 +301,15 @@ failed:
 static bool varlist_checkpoint_restore_value(ScriptVariant *destination,
     const s_varlist_checkpoint_value *source)
 {
+    /* Damon V. Caskey - 2026-12-02
+     * Saved references retain their creation stamp. Looking up an address
+     * here would silently turn a dead entity into its pooled replacement. */
+    if(!ScriptVariant_ValidateEntityReference(&source->value) ||
+       (source->value.vt == VT_PTR &&
+        !ScriptVariant_IsCheckpointSafeReference(&source->value)))
+    {
+        return false;
+    }
     if(source->value.vt == VT_STR)
     {
         return ScriptVariant_TrySetString(destination, source->text, source->length);
@@ -400,6 +409,8 @@ bool Varlist_Checkpoint_Prepare(const s_varlist_checkpoint *checkpoint,
     plan->varlist_lifetime = checkpoint->varlist_lifetime;
     plan->string_lifetime = checkpoint->string_lifetime;
     staged = &plan->staged;
+    staged->magic = varlist_magic;
+    staged->checkpoint_lifetime = checkpoint->varlist_lifetime;
     staged->list = (calloc)(1, sizeof(*staged->list));
     if(!staged->list)
     {
@@ -454,8 +465,16 @@ failed:
 
 bool Varlist_Checkpoint_Validate(const s_varlist_checkpoint_restore *plan)
 {
+    size_t indexed_count, named_count;
+    ptrdiff_t current_index;
+
+    /* Damon V. Caskey - 2026-12-02
+     * Preparation can outlive a referenced entity even when the destination
+     * now holds only scalars. Check both sets before any component commits. */
     return plan && varlist_checkpoint_validate_destination(plan->destination,
-        plan->varlist_lifetime, plan->string_lifetime);
+        plan->varlist_lifetime, plan->string_lifetime) &&
+        varlist_checkpoint_inspect(&plan->staged,
+            &indexed_count, &named_count, &current_index);
 }
 
 void Varlist_Checkpoint_Commit(s_varlist_checkpoint_restore **owner)

@@ -1301,7 +1301,8 @@ typedef struct s_native_player_checkpoint
      * facing and stalltime are requirements on the separately restored world.
      * stalltime also serves unrelated native actions and creator scripts. */
     entity *owner;
-    uint64_t pool_id, unique_id, command_time, stalltime;
+    s_entity_reference owner_reference;
+    uint64_t command_time, stalltime;
     e_direction direction;
 } s_native_player_checkpoint;
 
@@ -1357,26 +1358,21 @@ static int native_input_checkpoint_capture_player(
     s_native_player_checkpoint *saved, int index)
 {
     const s_player *current = &player[index];
-    size_t slot;
     saved->owner = current->ent;
-    saved->pool_id = ENTITY_POOL_ID_NONE;
     /* An association not yet synchronized by native input is not a coherent
      * boundary. Reject it without retiring actions or repairing the owner. */
     if(current->native_input_entity != saved->owner) return 0;
     if(saved->owner)
     {
-        /* Establish allocation ownership before dereferencing a potentially
-         * stale player pointer. Capture pays this directory scan once; restore
-         * can resolve the saved stable slot directly, even after compaction. */
-        for(slot = 0; slot < entity_pool_capacity(); ++slot)
-            if(entity_pool_get(slot) == saved->owner) break;
-        if(slot == entity_pool_capacity()) return 0;
-        if(!saved->owner->exists || saved->owner->pool_id != slot ||
-           saved->owner->unique_id == ENTITY_UNIQUE_ID_NONE ||
-           saved->owner->unique_id == ENTITY_UNIQUE_ID_ALL ||
+        /* Damon V. Caskey - 2026-12-02
+         * Resolve registration before dereferencing a potentially stale
+         * player pointer. Its lifetime also detects deactivate/reactivate
+         * cycles that intentionally preserve the native spawn unique_id. */
+        if(!entity_reference_capture(saved->owner, &saved->owner_reference)) return 0;
+        if(!saved->owner->exists ||
+           saved->owner->pool_id != saved->owner_reference.pool_id ||
+           saved->owner->unique_id != saved->owner_reference.unique_id ||
            saved->owner->playerindex != index) return 0;
-        saved->pool_id = slot;
-        saved->unique_id = saved->owner->unique_id;
         saved->direction = saved->owner->direction;
         saved->stalltime = saved->owner->stalltime;
         saved->command_time = saved->owner->command_time;
@@ -1405,14 +1401,15 @@ static int native_input_checkpoint_world_matches(
     const s_native_player_checkpoint *saved, int index)
 {
     const entity *current;
-    if(player[index].ent != saved->owner) return 0;
-    if(!saved->owner) return 1;
-    current = entity_pool_get(saved->pool_id);
+    if(!saved->owner_reference.lifetime) return player[index].ent == NULL;
+    current = entity_reference_resolve(&saved->owner_reference);
     /* Resolve before dereference. A removed allocation or a new spawn in the
-     * same slot cannot inherit the old entity's pending command expiration. */
-    return current == saved->owner && current->exists &&
-        current->pool_id == saved->pool_id &&
-        current->unique_id == saved->unique_id && current->playerindex == index &&
+     * same slot cannot inherit the old entity's pending command expiration.
+     * Reject retirement before evaluating the saved allocation's pointer. */
+    if(!current) return 0;
+    return current == saved->owner && player[index].ent == current && current->exists &&
+        current->pool_id == saved->owner_reference.pool_id &&
+        current->unique_id == saved->owner_reference.unique_id && current->playerindex == index &&
         current->direction == saved->direction && current->stalltime == saved->stalltime;
 }
 
@@ -2285,6 +2282,21 @@ static void execute_animation_script_source(Script *context, Script *source) {
     context->comment = saved_comment;
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Entity locals record their live incarnation when the engine gives them to
+ * script. Reusing this temporary for another entity must replace provenance,
+ * while ordinary variable copies preserve the original reference identity.
+ */
+static void script_variant_set_entity_or_shutdown(ScriptVariant *value, entity *object)
+{
+    if(FAILED(ScriptVariant_SetEntity(value, object)))
+    {
+        borShutdown(1, "Fatal: script callback received an entity outside its live pool lifetime.\n");
+    }
+}
+
 void execute_animation_script(entity *ent) {
     ScriptVariant tempvar;
 
@@ -2307,7 +2319,7 @@ void execute_animation_script(entity *ent) {
         ScriptVariant_Init(&tempvar);
         
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",    &tempvar);
         
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
@@ -2354,10 +2366,10 @@ void execute_takedamage_script(entity *ent, entity *other, s_attack *attack)
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
 
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",        &tempvar);
 
-        tempvar.ptrVal = (VOID *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "attacker",    &tempvar);
 
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
@@ -2418,12 +2430,13 @@ void execute_on_bind_update_other_to_self(entity *ent, entity *other, s_bind *bi
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
 
-        tempvar.ptrVal = (entity *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
 
-        tempvar.ptrVal = (entity *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "other", &tempvar);
 
+        ScriptVariant_ChangeType(&tempvar, VT_PTR);
         tempvar.ptrVal = (s_bind *)bind;
         Script_Set_Local_Variant(cs, "bind", &tempvar);
 
@@ -2451,12 +2464,13 @@ void execute_on_bind_update_self_to_other(entity *ent, entity *other, s_bind *bi
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
 
-        tempvar.ptrVal = (entity *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
 
-        tempvar.ptrVal = (entity *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "other", &tempvar);
 
+        ScriptVariant_ChangeType(&tempvar, VT_PTR);
         tempvar.ptrVal = (s_bind *)bind;
         Script_Set_Local_Variant(cs, "bind", &tempvar);
 
@@ -2478,8 +2492,9 @@ void execute_onpain_script(entity *ent, int iType, int iReset)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",        &tempvar);
+        ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
         tempvar.lVal = (LONG)iType;
         Script_Set_Local_Variant(cs, "attacktype",   &tempvar);
         tempvar.lVal = (LONG)iReset;
@@ -2501,10 +2516,10 @@ void execute_onfall_script(entity *ent, entity *other, s_attack *attack)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",        &tempvar);
 
-        tempvar.ptrVal = (VOID *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "attacker",    &tempvar);
 
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
@@ -2557,7 +2572,7 @@ void execute_onblocks_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         Script_Execute(cs);
 
@@ -2575,7 +2590,7 @@ void execute_onblockw_script(entity *ent, s_terrain *wall, int index, e_plane pl
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
 
         ScriptVariant_ChangeType(&tempvar, VT_DECIMAL);
@@ -2617,7 +2632,7 @@ void execute_inhole_script(entity *ent, s_terrain *hole, int index)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
 
         ScriptVariant_ChangeType(&tempvar, VT_DECIMAL);
@@ -2655,13 +2670,13 @@ void execute_onblockp_script(entity *ent, int plane, entity *platform)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
         tempvar.lVal = (LONG)plane;
         Script_Set_Local_Variant(cs, "plane",      &tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)platform;
+        script_variant_set_entity_or_shutdown(&tempvar, platform);
         Script_Set_Local_Variant(cs, "platform",      &tempvar);
         Script_Execute(cs);
 
@@ -2681,13 +2696,13 @@ void execute_onblocko_script(entity *ent, int plane, entity *other)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",        &tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
         tempvar.lVal = (LONG)plane;
         Script_Set_Local_Variant(cs, "plane",      &tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "obstacle",    &tempvar);
         Script_Execute(cs);
 
@@ -2707,7 +2722,7 @@ void execute_onblockz_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         Script_Execute(cs);
 
@@ -2725,9 +2740,9 @@ void execute_onblocky_script(entity *ent, entity *other)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",        &tempvar);
-        tempvar.ptrVal = (VOID *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "obstacle",    &tempvar);
         Script_Execute(cs);
         //clear to save variant space
@@ -2745,7 +2760,7 @@ void execute_onmovex_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         Script_Execute(cs);
 
@@ -2763,7 +2778,7 @@ void execute_onmovez_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         Script_Execute(cs);
 
@@ -2781,7 +2796,7 @@ void execute_onmovea_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         Script_Execute(cs);
 
@@ -2800,10 +2815,10 @@ void execute_ondeath_script(entity *ent, entity *other, s_attack *attack)
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
 
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",        &tempvar);
 
-        tempvar.ptrVal = (VOID *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "attacker",    &tempvar);
 
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
@@ -2859,7 +2874,7 @@ void execute_onkill_script(entity *ent, e_kill_entity_trigger trigger)
         
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
 
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
 
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
@@ -2884,10 +2899,10 @@ void execute_didblock_script(entity *ent, entity *other, s_attack *attack)
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
 
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",        &tempvar);
 
-        tempvar.ptrVal = (VOID *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "attacker",    &tempvar);
 
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
@@ -2940,10 +2955,10 @@ void execute_ondoattack_script(entity *ent, entity *other, s_attack *attack, e_e
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",        &tempvar);
 
-        tempvar.ptrVal = (VOID *)other;
+        script_variant_set_entity_or_shutdown(&tempvar, other);
         Script_Set_Local_Variant(cs, "other",    &tempvar);
 
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
@@ -3004,7 +3019,7 @@ void execute_updateentity_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         Script_Execute(cs);
         //clear to save variant space
@@ -3021,7 +3036,7 @@ void execute_think_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         Script_Execute(cs);
         //clear to save variant space
@@ -3037,10 +3052,10 @@ static void _execute_didhit_script(Script *cs, entity *ent, entity *other, s_att
 
     ScriptVariant_ChangeType(&tempvar, VT_PTR);
 
-    tempvar.ptrVal = (VOID *)ent;
+    script_variant_set_entity_or_shutdown(&tempvar, ent);
     Script_Set_Local_Variant(cs, "self",        &tempvar);
 
-    tempvar.ptrVal = (VOID *)other;
+    script_variant_set_entity_or_shutdown(&tempvar, other);
     Script_Set_Local_Variant(cs, "damagetaker", &tempvar);
 
     ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
@@ -3108,7 +3123,7 @@ static void _execute_onspawn_script(Script *cs, entity *ent)
     ScriptVariant tempvar;
     ScriptVariant_Init(&tempvar);
     ScriptVariant_ChangeType(&tempvar, VT_PTR);
-    tempvar.ptrVal = (VOID *)ent;
+    script_variant_set_entity_or_shutdown(&tempvar, ent);
     Script_Set_Local_Variant(cs, "self", &tempvar);
     Script_Execute(cs);
     //clear to save variant space
@@ -3138,8 +3153,12 @@ void execute_onmodelcopy_script(entity *ent, entity *old)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
+        /* Model-copy history is a borrowed stack snapshot, not a live pool
+         * entity. Preserve this legacy callback handle without a checkpoint
+         * identity; retaining it keeps that checkpoint ineligible. */
+        ScriptVariant_ChangeType(&tempvar, VT_PTR);
         tempvar.ptrVal = (VOID *)old;
         Script_Set_Local_Variant(cs, "old", &tempvar);
         Script_Execute(cs);
@@ -3158,7 +3177,7 @@ void execute_ondraw_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self", &tempvar);
         Script_Execute(cs);
         //clear to save variant space
@@ -3240,7 +3259,7 @@ void execute_entity_key_script(entity *ent)
     {
         ScriptVariant_Init(&tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_PTR);
-        tempvar.ptrVal = (VOID *)ent;
+        script_variant_set_entity_or_shutdown(&tempvar, ent);
         Script_Set_Local_Variant(cs, "self",    &tempvar);
         ScriptVariant_ChangeType(&tempvar, VT_INTEGER);
         tempvar.lVal = (LONG)ent->playerindex;
@@ -3287,7 +3306,7 @@ void execute_spawn_script(s_spawn_entry *p, entity *e)
         {
             ScriptVariant_Init(&tempvar);
             ScriptVariant_ChangeType(&tempvar, VT_PTR);
-            tempvar.ptrVal = (VOID *)e;
+            script_variant_set_entity_or_shutdown(&tempvar, e);
             Script_Set_Local_Variant(cs, "self", &tempvar);
             ScriptVariant_ChangeType(&tempvar, VT_DECIMAL);
             tempvar.dblVal = (DOUBLE)p->position.x;
@@ -29707,20 +29726,23 @@ s_sub_entity *allocate_sub_entity()
 * wildcard selectors respectively.
 */
 static uint64_t entity_unique_id_next(void) {
-    entity_unique_id_counter++;
-
-    if(entity_unique_id_counter == ENTITY_UNIQUE_ID_ALL) {
-        entity_unique_id_counter = UINT64_C(1);
+    /* Damon V. Caskey - 2026-12-02
+     * Process-lifetime IDs must never identify a second spawn. Exhaustion is
+     * a fatal boundary, checked before a spawn can retire or clear its victim.
+     * Reusing one would also revive stale script references and audio owners.
+     */
+    if(entity_unique_id_counter >= ENTITY_UNIQUE_ID_ALL - UINT64_C(1)) {
+        borShutdown(1, "Entity instance identity exhausted; cannot create another entity.\n");
+        return ENTITY_UNIQUE_ID_NONE;
     }
-
-    return entity_unique_id_counter;
+    return ++entity_unique_id_counter;
 }
 
 entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_direction direction, char *model_name, const int model_index, s_model* model_pointer)
 {
     entity *acting_entity = NULL;
     int i, id;
-    uint64_t pool_id;
+    uint64_t pool_id, unique_id;
     s_defense *dfs;
     s_offense *ofs;
     e_object_type object_type;
@@ -29764,6 +29786,10 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
     {
         if(!ent_list[i]->exists || (ent_count >= spawnoverride && ent_list[i]->modeldata.priority < 0 && ent_list[i]->modeldata.priority <= spawn_model->priority))
         {
+            /* Reserve identity before an override can destroy its old entity.
+             * borShutdown normally exits, but retain a safe return boundary. */
+            unique_id = entity_unique_id_next();
+            if(unique_id == ENTITY_UNIQUE_ID_NONE) return NULL;
             acting_entity = ent_list[i];
             /* EXISTS can also be cleared through property access. Retire any
              * old observation before this allocation gets another lifetime. */
@@ -29772,6 +29798,7 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
             {
                 kill_entity(acting_entity, KILL_ENTITY_TRIGGER_SPAWN_OVERRIDE);
             }
+            entity_pool_end_lifetime(acting_entity->pool_id, acting_entity);
             // save these values, or they will loss when memset called
             object_type = acting_entity->object_type;
             pool_id = acting_entity->pool_id;
@@ -29781,6 +29808,9 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
             ofs     = acting_entity->offense;
             vars    = acting_entity->varlist;
             Varlist_Cleanup(vars);
+            /* The allocation survives, but these variables now belong to a
+             * different entity incarnation. Cleanup alone preserves identity. */
+            Varlist_Checkpoint_BeginLifetime(vars);
 
             memcpy(dfs, spawn_model->defense, sizeof(*dfs)*max_attack_types);
             memcpy(ofs, spawn_model->offense, sizeof(*ofs)*max_attack_types);
@@ -29798,8 +29828,16 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
             scripts = acting_entity->scripts;
             memset(acting_entity, 0, sizeof(*acting_entity));
             meshmap_entity_initialize(acting_entity);
+            /* Restore allocation-owned resources before a reference-lifetime
+             * failure can enter shutdown, and before script init callbacks. */
+            acting_entity->object_type = object_type;
             acting_entity->pool_id = pool_id;
-            acting_entity->unique_id = entity_unique_id_next();
+            acting_entity->unique_id = unique_id;
+            acting_entity->sortid = id;
+            acting_entity->defense = dfs;
+            acting_entity->offense = ofs;
+            acting_entity->varlist = vars;
+            acting_entity->scripts = scripts;
             
 			// e->drawmethod = plainmethod;
             acting_entity->drawmethod = allocate_drawmethod();
@@ -29808,13 +29846,17 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
 
             // add to list and count current entities
             acting_entity->exists = 1;
+            if(!entity_pool_begin_lifetime(pool_id, acting_entity, unique_id))
+            {
+                borShutdown(1, "Cannot establish entity reference lifetime for a new spawn.\n");
+                return NULL;
+            }
             ent_count++;
 
             acting_entity->modeldata = *spawn_model; // copy the entir model data here
             acting_entity->model = spawn_model;
             acting_entity->defaultmodel = spawn_model;
 
-            acting_entity->scripts = scripts;
             // copy from model a fresh script
 
             copy_all_scripts(spawn_model->scripts, acting_entity->scripts, 1);
@@ -29856,13 +29898,6 @@ entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_d
             }
 
             strncpy(acting_entity->name, acting_entity->modeldata.name, MAX_NAME_LEN - 1);
-            // copy back the value
-            acting_entity->object_type = object_type;
-            acting_entity->sortid = id;
-            acting_entity->defense = dfs;
-            acting_entity->offense = ofs;
-            acting_entity->varlist = vars;
-
             ent_default_init(acting_entity);
             meshmap_events_runtime_refresh(acting_entity, MESHMAP_EVENT_REASON_SPAWN);
             return acting_entity;
@@ -29912,6 +29947,11 @@ void kill_entity(entity *victim, e_kill_entity_trigger trigger)
     meshmap_events_runtime_remove(victim);
 
     execute_onkill_script(victim, trigger);
+
+    /* Creator teardown can still observe the live incarnation above. Retire
+     * its references before removal, even though allocation storage remains. */
+    entity_pool_end_lifetime(victim->pool_id, victim);
+    Varlist_Checkpoint_BeginLifetime(victim->varlist);
 
     recursive_effect_free_collection(victim);
 
@@ -30048,6 +30088,8 @@ void kill_all(){
 
             clear_all_scripts(e->scripts, 1);
         }
+        entity_pool_end_lifetime(e->pool_id, e);
+        Varlist_Checkpoint_BeginLifetime(e->varlist);
         e->exists = 0; // well, no need to use kill function
     }
     textbox = smartbomber = NULL;

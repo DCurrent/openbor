@@ -14,6 +14,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <inttypes.h>
 
 /*
 * Damon V. Caskey
@@ -274,6 +275,37 @@ static INTERPRETER_NOINLINE void Interpreter_ReportNativeFailure(Interpreter *pi
 }
 
 /*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Existing native signatures accept VT_PTR and often dereference it directly.
+ * Validate explicit entity provenance at both dispatch paths before any native
+ * function can mistake a replacement in the same allocation for its argument.
+ * Untagged legacy pointers retain their ordinary API behavior; they do not gain
+ * checkpoint eligibility through this guard. Argument copying never renews a
+ * lifetime, and the diagnostic uses only the saved identity, not its address.
+ */
+static INTERPRETER_NOINLINE HRESULT Interpreter_ValidateEntityArguments(
+    ScriptVariant **parameters, int parameter_count)
+{
+    int index;
+
+    for(index = 0; index < parameter_count; ++index)
+    {
+        const ScriptVariant *parameter = parameters[index];
+        if(ScriptVariant_IsEntityReference(parameter) &&
+           !ScriptVariant_ValidateEntityReference(parameter))
+        {
+            printf("Script runtime error: native argument %d has a stale or invalid entity reference "
+                "(pool=%" PRIu64 ", incarnation=%" PRIu64 ", lifetime=%" PRIu64 ").\n",
+                index + 1, parameter->entity_ref.pool_id,
+                parameter->entity_ref.unique_id, parameter->entity_ref.lifetime);
+            return E_FAIL;
+        }
+    }
+    return S_OK;
+}
+
+/*
 * Damon V. Caskey
 * 2026-11-12
 *
@@ -301,22 +333,25 @@ static INTERPRETER_NOINLINE HRESULT Interpreter_CallNative(Interpreter *pinterpr
     *native_call->parameter_index = 0;
     pinterpreter->pCurrentCall = current_call;
 
-    if(engine_profile_script_active)
-    {
-        native_scope = engine_profile_native_begin(native_call->profile_native_id);
-    }
-
     /*
     * A native may replace this local pointer with NULL or another result.
     * Never pass the descriptor's result field by address: the compiled result
     * slot must survive void-returning calls and later reuse unchanged.
     */
-    hr = native_call->function(native_call->parameters, &result,
+    hr = Interpreter_ValidateEntityArguments(native_call->parameters,
         native_call->parameter_count);
-
-    if(native_scope.frame_id)
+    if(SUCCEEDED(hr))
     {
-        engine_profile_script_end(native_scope);
+        if(engine_profile_script_active)
+        {
+            native_scope = engine_profile_native_begin(native_call->profile_native_id);
+        }
+        hr = native_call->function(native_call->parameters, &result,
+            native_call->parameter_count);
+        if(native_scope.frame_id)
+        {
+            engine_profile_script_end(native_scope);
+        }
     }
 
     if(FAILED(hr))
@@ -454,14 +489,18 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter) {
         * exception reporting remain interpreter work. The frame gate
         * avoids clocks and collector calls on unmeasured frames.
         */
-        if(engine_profile_script_active)
+        hr = Interpreter_ValidateEntityArguments(parameters, paramCount);
+        if(SUCCEEDED(hr))
         {
-            native_scope = engine_profile_native_begin(currentCall->profile_native_id);
-        }
-        hr = currentCall->functionRef(parameters, &pretvar, paramCount);
-        if(native_scope.frame_id)
-        {
-            engine_profile_script_end(native_scope);
+            if(engine_profile_script_active)
+            {
+                native_scope = engine_profile_native_begin(currentCall->profile_native_id);
+            }
+            hr = currentCall->functionRef(parameters, &pretvar, paramCount);
+            if(native_scope.frame_id)
+            {
+                engine_profile_script_end(native_scope);
+            }
         }
 
         if(FAILED(hr)) {

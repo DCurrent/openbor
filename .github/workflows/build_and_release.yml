@@ -69,6 +69,10 @@ jobs:
       if: runner.os == 'Linux'
       shell: bash
       run: bash tests/run_script_numeric_contract_tests.sh
+    - name: Native entity reference lifetime regression tests
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash tests/run_entity_pool_tests.sh
     - name: Native script variable checkpoint regression tests
       if: runner.os == 'Linux'
       shell: bash

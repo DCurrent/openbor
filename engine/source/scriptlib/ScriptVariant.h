@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "../gamelib/entity_pool.h"
 
 typedef enum VariantType {
 
@@ -54,6 +55,13 @@ typedef struct ScriptVariant {
     };
 
     VARTYPE vt;
+
+    /* Damon V. Caskey - 2026-12-02
+     * Entity pointers retain their production-time identity independently of
+     * the reusable allocation address. A nonzero lifetime is the explicit
+     * entity-reference tag; all-zero metadata remains an ordinary value.
+     * Keep VT_PTR unchanged for existing script and native API signatures. */
+    s_entity_reference entity_ref;
 } ScriptVariant;
 
 typedef struct ScriptVariantStringView {
@@ -93,6 +101,18 @@ void ScriptVariant_Clear(ScriptVariant *var);
 void ScriptVariant_Init(ScriptVariant *var);
 void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild ); // faster in some situations
 void ScriptVariant_ChangeType(ScriptVariant *var, VARTYPE cvt);
+/* Explicit entity producers stamp the current registered incarnation before
+ * replacing an initialized value. NULL creates an ordinary typed null; a
+ * rejected non-NULL pointer leaves the destination unchanged. Copies retain
+ * the original stamp, including a stale one, and never renew its lifetime.
+ * Validation resolves registry metadata before inspecting the saved pointer;
+ * ordinary untagged values remain valid for legacy native calls. Checkpoint
+ * eligibility is narrower: only typed null or a valid stamped entity pointer.
+ */
+HRESULT ScriptVariant_SetEntity(ScriptVariant *value, struct entity *entity);
+bool ScriptVariant_IsEntityReference(const ScriptVariant *value);
+bool ScriptVariant_ValidateEntityReference(const ScriptVariant *value);
+bool ScriptVariant_IsCheckpointSafeReference(const ScriptVariant *value);
 /*
  * Damon V. Caskey
  * 2026-12-02

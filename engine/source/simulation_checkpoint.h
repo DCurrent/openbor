@@ -39,15 +39,18 @@ typedef enum e_simulation_checkpoint_result
  * entries are copied. A zero count permits a NULL array. Restore requires the
  * same manifest in the same order and rechecks each Varlist lifetime. The
  * caller must supply valid live objects, retain their outer owners, and hold
- * no borrowed pointers into their replaceable storage. Entity/array reuse is
- * outside this contract: a Varlist lifetime alone does not prove that the
- * entity or resource owning it has the same incarnation.
+ * no borrowed pointers into their replaceable storage. Entity removal/reuse,
+ * script-context changes and supported property rebinding renew the affected
+ * container lifetimes. Native callers must preserve this owner contract too;
+ * arbitrary freed or reassigned resources cannot be inferred from a pointer.
  *
  * Every live compiled interpreter and every RNG node are captured, while only
- * the explicitly enrolled variable containers are included. Non-NULL script
- * pointers remain unsupported in both stored and current values, including
- * retained interpreter temporaries. Script compilation, owner creation or
- * destruction, RNG membership changes and cache teardown can invalidate a
+ * the explicitly enrolled variable containers are included. Tagged entity
+ * references are supported only while their recorded incarnation/lifetime
+ * remains active; other non-NULL script pointers remain unsupported. Stored,
+ * staged and current values include retained interpreter temporaries. Script
+ * compilation, owner creation or destruction, RNG membership changes and
+ * cache teardown can invalidate a
  * checkpoint. Ordinary values and draws may change within those lifetimes.
  *
  * Call on the engine thread outside update(), script execution, callbacks and

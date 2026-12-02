@@ -101,7 +101,8 @@ const s_property_access_map bind_get_property_map(const void* acting_object_para
         break;
 
     case BIND_PROPERTY_TARGET:
-        property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
+        property_map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT |
+            PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE;
         property_map.field = &acting_object->target;
         property_map.id_string = "BIND_PROPERTY_TARGET";
         property_map.type = VT_PTR;
@@ -175,8 +176,7 @@ HRESULT openbor_get_bind_property(const ScriptVariant* const* varlist, ScriptVar
     */
 
     if (property_id_param >= 0 && property_id_param < BIND_PROPERTY_END) {
-        property_access_get_member(&property_map, *pretvar);
-        return S_OK;
+        return property_access_get_member(&property_map, *pretvar);
     }
 
     /*

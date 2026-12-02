@@ -15,10 +15,15 @@ test_flags=(-std=gnu99 -O1 -D_DEFAULT_SOURCE -DPP_TEST -DSDL=1 -DLINUX=1
     -Iengine/source/pnglib -Iengine/source/preprocessorlib -Iengine/source/ramlib
     -Iengine/source/randlib -Iengine/source/scriptlib -Iengine/source/webmlib
     -Iengine/source/webmlib/halloc -Iengine/source/webmlib/nestegg)
+test_links=(-Wl,--gc-sections -Wl,--wrap=checkAlloc -lm)
 
 if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
+fi
+if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
+    read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
+    test_links+=("${test_extra_links[@]}")
 fi
 if [[ -n ${OPENBOR_TEST_SDL_CFLAGS:-} ]]; then
     read -r -a test_sdl_flags <<< "$OPENBOR_TEST_SDL_CFLAGS"
@@ -30,7 +35,7 @@ else
     printf 'SDL2 headers are required to compile production script APIs.\n' >&2
     exit 1
 fi
-test_flags+=("${test_sdl_flags[@]}" -UNDEBUG)
+test_flags+=("${test_sdl_flags[@]}" "-I$test_build_dir" -UNDEBUG)
 
 if [[ ! -f engine/version.h ]]; then
     mkdir -p "$test_build_dir/include"
@@ -50,11 +55,35 @@ VERSION_HEADER
     test_flags+=("-I$test_build_dir/include")
 fi
 
+# Exercise the production list lookup as well as mapped property producers.
+python3 - "$test_build_dir/entity_producer_native_hooks.inc" <<'PY'
+import pathlib, re, sys
+source = pathlib.Path('engine/openborscript.c').read_text()
+match = re.search(r'(?m)^HRESULT openbor_getentity\([^;{}]*\)\s*\{', source)
+if not match: raise SystemExit('Missing production getentity definition')
+tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
+depth = 0
+for token in tokens.finditer(source, match.end() - 1):
+    if token.group() == '{': depth += 1
+    elif token.group() == '}':
+        depth -= 1
+        if depth == 0:
+            line = source.count('\n', 0, match.start()) + 1
+            pathlib.Path(sys.argv[1]).write_text(
+                f'#line {line} "engine/openborscript.c"\n'
+                + source[match.start():token.end()] + '\n')
+            break
+else:
+    raise SystemExit('Unterminated production getentity definition')
+PY
+
 "$test_compiler" "${test_flags[@]}" \
     tests/test_entity_property_script.c engine/source/openborscript/entity.c \
+    engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_checkpoint.c \
+    engine/source/openborscript/binding.c \
     engine/source/openborscript/common_property.c engine/source/utils.c \
     engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c \
-    engine/source/scriptlib/List.c -Wl,--gc-sections -Wl,--wrap=checkAlloc -lm \
+    engine/source/scriptlib/List.c "${test_links[@]}" \
     -o "$test_build_dir/test_entity_property_script"
 
 test_log="$test_build_dir/test_entity_property_script.log"

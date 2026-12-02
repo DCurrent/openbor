@@ -52,6 +52,7 @@ depending on the temporary import list discarded after compilation.
 | Numeric types | Preserve legacy integer, signed 64-bit integer, unsigned 64-bit integer, and decimal types exactly. |
 | Strings | Own independent text bytes rather than string-cache references. Restore constructs cache-backed strings with the captured text. |
 | Empty and null values | Preserve `VT_EMPTY` and typed null `VT_PTR` as distinct values. |
+| Tagged entity references | Preserve the production-time pool slot, spawn incarnation and lifetime; require each saved and current reference to remain valid. |
 | Call argument cursors | Preserve each argument list's stored index, including positions beyond the supplied argument count. |
 | Execution control | Preserve the owner's runtime instruction/call/return pointers and execution flags at the accepted idle boundary. |
 
@@ -75,7 +76,8 @@ strings are not implicitly converted to numbers. Comparisons between numeric
 values follow the [numeric contract](script-numeric-contract.md), and
 comparisons between strings keep their text rules. Empty-value rules are
 unchanged. Opaque pointers support identity equality; ordering two references
-is a numeric error. Non-null pointers still prevent checkpoint capture.
+is a numeric error. Tagged entity equality compares incarnation/lifetime as
+well as the slot; other non-null pointers still prevent checkpoint capture.
 
 This intentionally replaces allocator-dependent mixed-type ordering. Script
 logic that needs a numeric interpretation of text must convert the value
@@ -164,16 +166,17 @@ resume API.
 
 ## Object-reference boundary
 
-Non-null `VT_PTR` values are rejected both during capture and in current live
-slots before restoration. This includes scratch values and call results, even
-when the script's named or retained locals contain only numbers and strings.
-Object-using scripts can therefore remain ineligible after an invocation has
-left an entity, array, script, screen, or file pointer in a temporary slot.
+[Tagged entity references](entity-checkpoint-references.md) are supported in
+every retained slot, including native results, parameters, locals and load
+temporaries. Capture and restore require valid production-time identity.
+Prepare and final validation check saved references as well as current values,
+so clearing a current slot cannot revive a dead saved reference.
 
-This restriction applies to checkpoint eligibility. Existing scripts retain
-their ordinary ability to store and use pointers. Rewinding pointer bits would
-not restore the target object or establish that its lifetime still matches;
-that requires an owner-aware reference policy.
+Other non-null `VT_PTR` values remain unsupported. Scripts can remain
+checkpoint-ineligible after leaving an array, script, screen, file or borrowed
+callback pointer in a temporary, even if named variables are scalar. Raw
+pointer use remains compatible. Tagged stale entity arguments fail before
+native dispatch can dereference them; entity fields themselves are not restored.
 
 Numeric handles preserve their bits without gaining ownership of the resources
 they identify. Restoring an RNG node ID, for example, does not recreate that
@@ -192,9 +195,9 @@ Calling several component restores in succession does not make the combined
 operation atomic. One component can reject after another has already restored
 its state. The [simulation checkpoint coordinator](simulation-checkpoints.md)
 now prepares and validates input, explicitly enrolled variable containers,
-every compiled interpreter and RNG before committing any of them. Its initial
-contract retains the same pointer, lifetime and idle-boundary restrictions.
-General rollback still needs object-reference handling, entity and level
+every compiled interpreter and RNG before committing any of them. Its
+contract retains these reference, lifetime and idle-boundary restrictions.
+General rollback still needs other object-reference policies, entity and level
 state, object creation/destruction, and policies for repeated external effects.
 
 Controlled `OBORTICK` recordings remain input recordings. This component adds

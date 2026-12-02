@@ -226,6 +226,15 @@ HRESULT property_access_get_member(const s_property_access_map* property_map, Sc
 
     //printf("\n property_map->type: %d", property_map->type);
 
+    /* Damon V. Caskey - 2026-12-02
+     * Capture entity identity at the producer boundary, never by inspecting
+     * an untyped script pointer later during checkpoint capture. */
+    if(property_map->type == VT_PTR &&
+       (property_map->config_flags & PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE))
+    {
+        return ScriptVariant_SetEntity(pretvar, *(entity **)property_map->field);
+    }
+
     ScriptVariant_ChangeType(pretvar, property_map->type);
 
 

@@ -10,9 +10,14 @@ test_flags=(-std=gnu99 -O2 -Wall -Werror -D_DEFAULT_SOURCE -DPP_TEST -DSDL=1 -DL
     -Iengine/source/openborscript -Iengine/source/pnglib -Iengine/source/preprocessorlib
     -Iengine/source/ramlib -Iengine/source/randlib -Iengine/source/scriptlib
     -Iengine/source/webmlib -I"$test_build_dir" -UNDEBUG)
+test_links=(-lm)
 if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
+fi
+if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
+    read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
+    test_links+=("${test_extra_links[@]}")
 fi
 if [[ -n ${OPENBOR_TEST_SDL_CFLAGS:-} ]]; then
     read -r -a test_sdl_flags <<< "$OPENBOR_TEST_SDL_CFLAGS"
@@ -39,7 +44,7 @@ import pathlib, re, sys
 source = pathlib.Path('engine/openbor.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
 parts = []
-for name in ('free_ents', 'alloc_ents', 'entity_unique_id_next', 'spawn', 'arrange_ents', 'kill_all'):
+for name in ('free_ents', 'alloc_ents', 'entity_unique_id_next', 'spawn', 'arrange_ents', 'kill_entity', 'kill_all'):
     matches = list(re.finditer(r'(?m)^(?:static )?(?:uint64_t|entity\s*\*|int|void)\s*' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected one production definition of {name}, found {len(matches)}')
@@ -59,5 +64,9 @@ pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_entity_pool.c \
-    engine/source/gamelib/entity_pool.c -lm -o "$test_build_dir/test_entity_pool"
-"$test_build_dir/test_entity_pool"
+    "${test_links[@]}" -o "$test_build_dir/test_entity_pool"
+test_cases=(references lifecycle unique_exhaustion lifetime_exhaustion)
+if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
+for test_case in "${test_cases[@]}"; do
+    "$test_build_dir/test_entity_pool" "$test_case"
+done

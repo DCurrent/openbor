@@ -19,6 +19,7 @@ playback, input repetition, or a simulation tick.
 | Strings | Own independent text bytes rather than string-cache handles. Restore creates fresh cache-backed strings with the captured text. |
 | Numeric types | Preserve legacy integer, signed 64-bit integer, unsigned 64-bit integer, and decimal types without converting between them. |
 | Empty and null values | Preserve `VT_EMPTY` and a typed null `VT_PTR` as distinct values. |
+| Tagged entity references | Preserve the original slot, spawn incarnation and lifetime, requiring the referenced entity to remain active. |
 
 Named lookup caches are rebuilt for the replacement storage. Internal node,
 value, string-cache slot, and backing-array addresses are not stable across
@@ -80,10 +81,13 @@ same memory address for a new container does not make an old checkpoint valid.
 The destination argument must point to a currently live object; this API is not
 an allocator registry and cannot validate an arbitrary freed pointer.
 
-Container lifetime is distinct from the identity of its owning entity or
-script context. Reusing an entity while merely cleaning up its variables does
-not initialize a new `Varlist`. Its higher-level owner must still verify the
-matching entity incarnation and script context before restoring that storage.
+Entity removal, spawn reuse, and `exists` transitions explicitly renew the
+affected entity and script-local container lifetimes. `Script_Init()`,
+`Script_Copy()` and `Script_Clear()` renew script-context identity even when
+local values are retained or compiled code remains shared. Rebinding an
+entity's variable or script collection through property access renews the
+detached and attached containers. Native owners must preserve the same
+contract when changing ownership outside these supported paths.
 
 Ordinary assignments, insertion, deletion, indexed resizing, and
 `Varlist_Cleanup()` preserve the container lifetime and can be rewound.
@@ -103,17 +107,17 @@ change world time, or enforce the engine's broader idle eligibility checks.
 
 ## Object references
 
-Non-null `VT_PTR` values are rejected, both in a captured source and in the live
-destination at restore time. Their targets can be entities, arrays, scripts,
-screens, files, or other objects with separate ownership. Copying their pointer
-bits would neither restore those objects nor establish that they still exist.
-Invalid variant types and invalid string representations are also rejected.
+[Tagged entity references](entity-checkpoint-references.md) are accepted while
+their recorded pool slot, spawn incarnation and active lifetime still match.
+Capture never upgrades a raw address. Restore validates current references and
+the saved references it stages, then rechecks the staged values before commit.
+The entity's fields are not captured or restored by this component.
 
-This restriction applies to the checkpoint operation. Existing modules can
-continue storing and using pointers normally. Capturing an entity's variables
-containing `self`, or a global variable containing a script-array pointer, needs
-a later owner-aware reference policy. Capturing a scalar/string-only array's
-`Varlist` does not also capture variables elsewhere that reference that array.
+Other non-null `VT_PTR` values remain rejected, including arrays, scripts,
+screens, files, callback-only borrowed objects and untagged entity addresses.
+Existing raw-pointer APIs retain their ordinary behavior. Capturing an array's
+eligible `Varlist` does not capture other variables holding its raw array
+pointer. Invalid variant types and invalid string representations are rejected.
 
 Numeric handles retain their exact bits without acquiring ownership of the
 resource they identify. For example, restoring a saved RNG node ID still

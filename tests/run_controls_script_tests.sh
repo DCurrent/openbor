@@ -74,7 +74,7 @@ PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_controls_script.c \
     engine/openborscript.c engine/source/openborscript/constants.c \
-    engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c \
+    engine/source/gamelib/entity_pool.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c \
     engine/source/utils.c -Wl,--gc-sections -Wl,--wrap=checkAlloc -lm \
     -o "$test_build_dir/test_controls_script"
 

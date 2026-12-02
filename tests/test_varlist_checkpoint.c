@@ -202,7 +202,11 @@ static void value_compare(const s_value_image *image, const ScriptVariant *value
         case VT_INTEGER: CHECK(image->value.lVal == value->lVal); break;
         case VT_INTEGER64: CHECK(image->value.llVal == value->llVal); break;
         case VT_UINTEGER64: CHECK(image->value.ullVal == value->ullVal); break;
-        case VT_PTR: CHECK(image->value.ptrVal == value->ptrVal); break;
+        case VT_PTR:
+            CHECK(image->value.ptrVal == value->ptrVal);
+            CHECK(memcmp(&image->value.entity_ref, &value->entity_ref,
+                sizeof(value->entity_ref)) == 0);
+            break;
         case VT_DECIMAL: CHECK(memcmp(&image->value.dblVal, &value->dblVal, sizeof(value->dblVal)) == 0); break;
         case VT_STR:
             CHECK(ScriptVariant_GetStringView(value, NULL, 0, &view) == S_OK);
@@ -657,6 +661,90 @@ static void lifecycle_and_rejection_contract(void)
     Varlist_Clear(&list); StrCache_Clear(); Varlist_Checkpoint_Free(&checkpoint);
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Use the production registry and complete container images. None of these
+ * failures may replace storage, lose aliases, or upgrade an untyped address. */
+static void entity_reference_contract(void)
+{
+    Varlist list;
+    entity object = {0};
+    ScriptVariant reference = {0}, replacement = {0}, raw = {0};
+    ScriptVariant scalar = integer_value(77);
+    s_varlist_checkpoint *checkpoint = NULL, *previous;
+    s_varlist_checkpoint_restore *plan = NULL;
+    s_varlist_image before;
+
+    CHECK(entity_pool_reserve(2));
+    CHECK(entity_pool_set(0, &object));
+    CHECK(entity_pool_begin_lifetime(0, &object, 7));
+    CHECK(ScriptVariant_SetEntity(&reference, &object) == S_OK);
+    Varlist_Init(&list, 2);
+    CHECK(Varlist_SetByIndex(&list, 0, &reference));
+    CHECK(Varlist_SetByName(&list, "alias", &reference));
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, &list));
+    Varlist_Cleanup(&list);
+    CHECK(Varlist_SetByIndex(&list, 1, &scalar));
+    CHECK(Varlist_Checkpoint_Restore(checkpoint, &list));
+    CHECK(ScriptVariant_Eq(&reference, list.vars + 1)->lVal);
+    CHECK(ScriptVariant_Eq(&reference, Varlist_GetByName(&list, "alias"))->lVal);
+    CHECK(entity_pool_reserve(16));
+    CHECK(Varlist_Checkpoint_Restore(checkpoint, &list));
+
+    raw.vt = VT_PTR; raw.ptrVal = &object;
+    CHECK(Varlist_SetByIndex(&list, 1, &raw));
+    previous = checkpoint;
+    take_image(&before, &list);
+    CHECK(!Varlist_Checkpoint_Capture(&checkpoint, &list) && checkpoint == previous);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoint, &list));
+    compare_image(&before, &list, 1); release_image(&before);
+    CHECK(Varlist_SetByIndex(&list, 1, &scalar));
+
+    entity_pool_end_lifetime(0, &object);
+    take_image(&before, &list);
+    CHECK(!Varlist_Checkpoint_Capture(&checkpoint, &list) && checkpoint == previous);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoint, &list));
+    compare_image(&before, &list, 1); release_image(&before);
+    /* Clearing every current reference must not make a saved dead one safe. */
+    Varlist_Cleanup(&list);
+    CHECK(Varlist_SetByIndex(&list, 1, &scalar));
+    take_image(&before, &list);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoint, &list));
+    compare_image(&before, &list, 1); release_image(&before);
+
+    /* Reactivation may keep the native spawn ID, but renews reference life. */
+    CHECK(entity_pool_begin_lifetime(0, &object, 7));
+    CHECK(ScriptVariant_SetEntity(&replacement, &object) == S_OK);
+    CHECK(reference.ptrVal == replacement.ptrVal);
+    CHECK(!ScriptVariant_Eq(&reference, &replacement)->lVal);
+    CHECK(Varlist_SetByIndex(&list, 0, &replacement));
+    CHECK(!Varlist_Checkpoint_Restore(checkpoint, &list));
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, &list));
+    CHECK(Varlist_Checkpoint_Prepare(checkpoint, &list, &plan));
+    Varlist_Checkpoint_Free(&checkpoint);
+    Varlist_Cleanup(&list);
+    CHECK(Varlist_SetByIndex(&list, 1, &scalar));
+    entity_pool_end_lifetime(0, &object);
+    take_image(&before, &list);
+    CHECK(!Varlist_Checkpoint_Validate(plan));
+    Varlist_Checkpoint_Discard(&plan);
+    compare_image(&before, &list, 1); release_image(&before);
+
+    CHECK(entity_pool_begin_lifetime(0, &object, 8));
+    CHECK(ScriptVariant_SetEntity(&replacement, &object) == S_OK);
+    CHECK(Varlist_SetByIndex(&list, 0, &replacement));
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, &list));
+    Varlist_Checkpoint_BeginLifetime(&list);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoint, &list));
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, &list));
+    CHECK(Varlist_Checkpoint_Prepare(checkpoint, &list, &plan));
+    entity_pool_reset();
+    CHECK(!Varlist_Checkpoint_Validate(plan));
+    Varlist_Checkpoint_Discard(&plan);
+    Varlist_Checkpoint_Free(&checkpoint);
+    Varlist_Clear(&list);
+    ScriptVariant_Clear(&reference); ScriptVariant_Clear(&replacement);
+}
+
 static void string_failure_case(int full_cache, unsigned fail_at)
 {
     ScriptVariant values[64] = {0}, destination = integer_value(77);
@@ -1066,6 +1154,32 @@ static void shared_interpreter_and_boundary_contract(void)
     clear_observations(); Varlist_Checkpoint_Free(&owner_state); Script_Clear(&owner, 2);
 }
 
+static void script_context_lifetime_contract(void)
+{
+    Script owner = {0}, alias = {0};
+    s_varlist_checkpoint *checkpoint = NULL;
+    ScriptVariant value = integer_value(73);
+    uint64_t lifetime;
+
+    compile_script(&owner, "void main() { } ");
+    Script_Init(&alias, NULL, NULL, 1);
+    Script_Copy(&alias, &owner, 0);
+    CHECK(Varlist_SetByIndex(alias.varlist, 0, &value));
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, alias.varlist));
+    lifetime = alias.varlist->checkpoint_lifetime;
+    Script_Copy(&alias, &owner, 0);
+    CHECK(alias.pinterpreter == owner.pinterpreter);
+    CHECK(alias.varlist->checkpoint_lifetime != lifetime);
+    CHECK(alias.varlist->vars[1].lVal == 73);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoint, alias.varlist));
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, alias.varlist));
+    Script_Clear(&alias, 0);
+    CHECK(alias.varlist->vars[1].lVal == 73);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoint, alias.varlist));
+    Varlist_Checkpoint_Free(&checkpoint);
+    Script_Clear(&alias, 2); Script_Clear(&owner, 2);
+}
+
 int main(void)
 {
     size_t baseline = tracked_count;
@@ -1075,12 +1189,14 @@ int main(void)
     capture_allocation_contract();
     restore_allocation_contract();
     lifecycle_and_rejection_contract();
+    entity_reference_contract();
     string_construction_contract();
     lifetime_exhaustion_contract();
     CHECK(tracked_count == baseline);
     register_functions();
     compiled_continuation_contract();
     shared_interpreter_and_boundary_contract();
+    script_context_lifetime_contract();
     ImportCache_Clear(); List_Clear(&scriptheap); List_Clear(&theFunctionList);
     random_node_clear_dynamic(); StrCache_Clear();
     CHECK(tracked_count == baseline);

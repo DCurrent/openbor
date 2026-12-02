@@ -187,8 +187,7 @@ HRESULT openbor_get_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (handle->owner)
 		{
-			ScriptVariant_ChangeType(*pretvar, VT_PTR);
-			(*pretvar)->ptrVal = (VOID *)handle->owner;
+			if(FAILED(ScriptVariant_SetEntity(*pretvar, handle->owner))) return E_FAIL;
 		}
 
 		break;

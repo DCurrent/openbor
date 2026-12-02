@@ -44,11 +44,13 @@ transaction and outside any repeatability guarantee.
 The manifest is also an ownership contract. The caller must retain the actual
 outer owners throughout the supported window and supply live objects at
 restore. `Varlist_Clear()` and reinitialization invalidate a container's
-checkpoint, but `Varlist_Cleanup()` preserves its initialization lifetime.
-Entity spawning can reuse a container after cleanup, so its address and
-container lifetime alone do not establish the same entity incarnation.
-Entity/array reuse, replacement and destruction remain unsupported by this
-coordinator. There is no automatic entity-reference or ownership inference.
+checkpoint, but ordinary `Varlist_Cleanup()` preserves its lifetime. Entity
+removal/reuse, `exists` transitions, script-context changes and supported
+variable/script collection rebinding now explicitly renew the affected
+container lifetimes. These guards reject restoration into repurposed storage;
+they do not recreate its old owner. Native owners must preserve the same
+contract and supply currently live objects. Arbitrary ownership changes or
+freed pointers cannot be inferred from a manifest address.
 
 Successful restoration replaces variable backing storage. The `Varlist`
 object retains its address, while borrowed value pointers, list nodes and
@@ -105,11 +107,14 @@ points; a script's ordinary reset flag alone does not establish idleness.
 Checkpoint requests inside a repeated-input scope also mark that scope failed,
 even if the request has invalid arguments or its caller ignores the rejection.
 
-Non-null `VT_PTR` values remain unsupported in both captured values and current
-restore destinations. This includes retained interpreter temporaries and call
-results, even if every named variable is scalar. `VT_EMPTY` and typed null
-pointers retain their distinct types. Numeric handles retain their exact bits
-without gaining ownership of their resources.
+[Tagged entity references](entity-checkpoint-references.md) are supported while
+their production-time pool slot, spawn incarnation and active lifetime remain
+valid. Saved, staged and current references all participate in validation,
+including retained interpreter temporaries and call results. Other non-null
+`VT_PTR` values remain unsupported, including raw entity addresses, arrays,
+scripts, screens, input objects and callback-only tokens. `VT_EMPTY` and typed
+null pointers retain their distinct types. Numeric handles retain their exact
+bits without gaining ownership of their resources.
 
 Creating, destroying or recompiling an interpreter invalidates the registry
 epoch. Creating or destroying an RNG node, or clearing its registry,
@@ -190,9 +195,14 @@ remain necessary for their detailed storage and lifecycle contracts.
 
 ## Further world integration
 
-The next expansion requires explicit reference kinds and object incarnations,
-entity/world state ownership, creation/destruction policies and repeated-effect
-handling. Restoring an entity pointer's bits does not restore the entity, and
-finding its current allocation cannot recover the history of an already-stale
-reference. This transaction provides the component commit boundary for that
-future work without extending current pointer eligibility.
+Entity reference identity now provides a guarded connection to surviving
+entities. The next expansion still requires entity/world state ownership,
+creation/destruction policies, additional object-reference kinds and
+repeated-effect handling. Restoring a reference does not restore entity fields
+or resurrect a retired incarnation. Raw addresses never gain identity merely
+because they currently match a registered allocation.
+
+The `entities` regression mode exercises successful tagged-reference
+continuation and late variable/VM rejection after entity retirement or reuse.
+It compares every participating domain and forward-input observations on
+failure, including when all current references have been replaced by scalars.

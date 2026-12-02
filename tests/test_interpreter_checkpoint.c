@@ -246,6 +246,9 @@ static void value_compare(const s_value_image *image, const ScriptVariant *value
 {
     ScriptVariantStringView view;
     CHECK(image->value.vt == value->vt);
+    CHECK(image->value.entity_ref.pool_id == value->entity_ref.pool_id);
+    CHECK(image->value.entity_ref.unique_id == value->entity_ref.unique_id);
+    CHECK(image->value.entity_ref.lifetime == value->entity_ref.lifetime);
     switch(value->vt)
     {
         case VT_EMPTY: break;
@@ -1047,6 +1050,286 @@ static Instruction **find_native_call(Interpreter *interpreter, SCRIPTFUNCTION f
     CHECK(0); return NULL;
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Production-time stamps must survive real VM assignments and native results.
+ * Reuse deliberately keeps the same allocation address and sometimes the
+ * same spawn ID: only the independent lifetime can distinguish those worlds.
+ */
+static entity reference_entity;
+static unsigned entity_native_calls;
+
+static void reference_entity_begin(uint64_t unique_id)
+{
+    CHECK(entity_pool_reserve(4));
+    CHECK(entity_pool_set(2, &reference_entity));
+    CHECK(entity_pool_begin_lifetime(2, &reference_entity, unique_id));
+}
+
+static HRESULT fixture_entity_source(ScriptVariant **arguments,
+    ScriptVariant **result, int count)
+{
+    (void)arguments;
+    CHECK(count == 0);
+    return ScriptVariant_SetEntity(*result, &reference_entity);
+}
+
+static HRESULT fixture_entity_use(ScriptVariant **arguments,
+    ScriptVariant **result, int count)
+{
+    /* Count before examining the argument. The stale-value tests require the
+     * dispatcher to reject the call before this function executes at all. */
+    ++entity_native_calls;
+    CHECK(count == 1 && arguments[0]->vt == VT_PTR);
+    ScriptVariant_ChangeType(*result, VT_INTEGER);
+    (*result)->lVal = 1;
+    return S_OK;
+}
+
+static void entity_variant_contract(void)
+{
+    ScriptVariant original = {0}, copy = {0}, fresh = {0}, raw = {0};
+    ScriptVariant text = {0}, unchanged, malformed = {0};
+    ScriptVariantStringView view;
+    char before[128], after[128];
+    s_entity_reference no_reference = {0};
+    size_t references;
+    entity foreign = {0};
+
+    reference_entity_begin(UINT64_C(0x100000001));
+    raw.vt = VT_PTR; raw.ptrVal = &reference_entity;
+    CHECK(!ScriptVariant_IsEntityReference(&raw));
+    CHECK(ScriptVariant_ValidateEntityReference(&raw));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&raw));
+    CHECK(SUCCEEDED(ScriptVariant_SetEntity(&original, &reference_entity)));
+    CHECK(ScriptVariant_IsCheckpointSafeReference(&original));
+    CHECK(original.vt == VT_PTR && original.ptrVal == raw.ptrVal);
+    ScriptVariant_Copy(&copy, &original); ScriptVariant_Copy(&copy, &copy);
+    CHECK(ScriptVariant_Assign(&fresh, &copy) == &copy);
+    CHECK(ScriptVariant_Eq(&original, &copy)->lVal == 1);
+    CHECK(ScriptVariant_Eq(&original, &fresh)->lVal == 1);
+    CHECK(ScriptVariant_Eq(&original, &raw)->lVal == 0);
+    CHECK(ScriptVariant_Eq(&raw, &raw)->lVal == 1);
+    CHECK(SUCCEEDED(ScriptVariant_GetStringView(&original, before, sizeof(before), &view)));
+    CHECK(strncmp(before, "#entity:2:4294967297:", 21) == 0);
+    unchanged = original;
+    CHECK(FAILED(ScriptVariant_SetEntity(&original, &foreign)));
+    CHECK(memcmp(&unchanged, &original, sizeof(original)) == 0);
+    CHECK(FAILED(ScriptVariant_SetEntity(NULL, &reference_entity)));
+
+    entity_pool_end_lifetime(2, &reference_entity);
+    CHECK(!ScriptVariant_ValidateEntityReference(&original));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&original));
+    ScriptVariant_Copy(&copy, &original); ScriptVariant_Copy(&copy, &copy);
+    CHECK(copy.entity_ref.lifetime == original.entity_ref.lifetime);
+    CHECK(!ScriptVariant_ValidateEntityReference(&copy));
+    CHECK(ScriptVariant_Eq(&original, &copy)->lVal == 1);
+    CHECK(ScriptVariant_IsTrue(&copy));
+    /* Retired identity remains logically non-null. Negation must consume
+     * that identity without evaluating its old address or retaining its tag. */
+    ScriptVariant_Copy(&malformed, &copy);
+    ScriptVariant_Boolean_Not(&malformed);
+    CHECK(malformed.vt == VT_INTEGER && malformed.lVal == 0);
+    CHECK(!ScriptVariant_IsEntityReference(&malformed));
+    CHECK(SUCCEEDED(ScriptVariant_GetStringView(&copy, after, sizeof(after), &view)));
+    CHECK(strcmp(before, after) == 0);
+    reference_entity_begin(UINT64_C(0x100000001));
+    CHECK(SUCCEEDED(ScriptVariant_SetEntity(&fresh, &reference_entity)));
+    CHECK(fresh.entity_ref.unique_id == original.entity_ref.unique_id);
+    CHECK(fresh.entity_ref.lifetime != original.entity_ref.lifetime);
+    CHECK(ScriptVariant_Eq(&original, &fresh)->lVal == 0);
+    CHECK(ScriptVariant_Ne(&original, &fresh)->lVal == 1);
+    CHECK(!ScriptVariant_ValidateEntityReference(&original));
+
+    malformed = fresh; malformed.vt = VT_INTEGER; malformed.lVal = 7;
+    CHECK(!ScriptVariant_ValidateEntityReference(&malformed));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&malformed));
+    malformed = fresh; malformed.ptrVal = &foreign;
+    CHECK(!ScriptVariant_ValidateEntityReference(&malformed));
+    ScriptVariant_ChangeType(&copy, VT_PTR);
+    CHECK(memcmp(&copy.entity_ref, &no_reference, sizeof(no_reference)) == 0);
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&copy));
+    CHECK(SUCCEEDED(ScriptVariant_SetEntity(&copy, NULL)));
+    CHECK(copy.vt == VT_PTR && !copy.ptrVal);
+    CHECK(ScriptVariant_IsCheckpointSafeReference(&copy));
+
+    /* The cache-hit parser path used to assign vt directly. Replacing a
+     * stamped entity with interned text must clear its provenance as well. */
+    CHECK(ScriptVariant_TrySetString(&text, "interned", 8));
+    CHECK(SUCCEEDED(ScriptVariant_SetEntity(&copy, &reference_entity)));
+    CHECK(SUCCEEDED(ScriptVariant_ParseStringConstant(&copy, "interned")));
+    CHECK(!ScriptVariant_IsEntityReference(&copy) && copy.vt == VT_STR);
+    references = string_references();
+    ScriptVariant_Copy(&copy, &copy);
+    CHECK(string_references() == references);
+    CHECK(strcmp(StrCache_Get(copy.strVal), "interned") == 0);
+    CHECK(SUCCEEDED(ScriptVariant_ParseStringConstant(&copy, "interned")));
+    CHECK(string_references() == references);
+    ScriptVariant_Clear(&copy); ScriptVariant_Clear(&text);
+    CHECK(SUCCEEDED(ScriptVariant_SetEntity(&copy, &reference_entity)));
+    ScriptVariant_Clear(&copy);
+    CHECK(copy.vt == VT_EMPTY && !ScriptVariant_IsEntityReference(&copy));
+    memset(&malformed, 0xff, sizeof(malformed)); ScriptVariant_Init(&malformed);
+    CHECK(malformed.vt == VT_EMPTY && !ScriptVariant_IsEntityReference(&malformed));
+    CHECK(!ScriptVariant_ValidateEntityReference(NULL));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(NULL));
+    entity_pool_reset();
+    CHECK(!ScriptVariant_ValidateEntityReference(&fresh));
+    CHECK(SUCCEEDED(ScriptVariant_GetStringView(&original, after, sizeof(after), &view)));
+    CHECK(strcmp(before, after) == 0);
+    ScriptVariant_Clear(&original); ScriptVariant_Clear(&fresh); ScriptVariant_Clear(&raw);
+}
+
+static size_t replace_entity_slots(Interpreter *interpreter)
+{
+    size_t changed = 0;
+    int index;
+    for(index = 0; index < interpreter->theInstructionList.size; ++index)
+    {
+        Instruction *instruction = interpreter->theInstructionList.solidlist[index];
+        if(ScriptVariant_IsEntityReference(instruction->theVal))
+        {
+            ScriptVariant_ChangeType(instruction->theVal, VT_INTEGER);
+            instruction->theVal->lVal = 700 + (LONG)changed++;
+        }
+    }
+    return changed;
+}
+
+static void entity_checkpoint_contract(void)
+{
+    Script owner, alias;
+    s_interpreter_checkpoint *checkpoint = NULL, *scalars = NULL;
+    s_interpreter_checkpoint_restore *plan = NULL;
+    s_vm_image original, changed;
+    ScriptVariant stale, *data[4];
+    size_t tagged, index;
+
+    reference_entity_begin(73);
+    compile_script(&owner,
+        "void relay(void value) { return value; } "
+        "void main() { void retained; void copied; "
+        "if(isempty(retained)) retained = entity_source(); copied = retained; "
+        "observe(retained, copied, relay(copied)); }");
+    Script_Init(&alias, NULL, NULL, 1); Script_Copy(&alias, &owner, 0);
+    CHECK(Script_Execute(&owner));
+    CHECK(script_observations == 1 && observations[0].count == 3);
+    stale = observations[0].values[0].value;
+    for(index = 0; index < 3; ++index)
+    {
+        CHECK(ScriptVariant_ValidateEntityReference(&observations[0].values[index].value));
+        CHECK(observations[0].values[index].value.entity_ref.lifetime == stale.entity_ref.lifetime);
+    }
+    clear_observations();
+    CHECK(Interpreter_Checkpoint_Capture(&checkpoint));
+    CHECK(checkpoint->owner_count == 1);
+    take_vm_image(&original, owner.pinterpreter);
+    tagged = replace_entity_slots(owner.pinterpreter); CHECK(tagged >= 5);
+    CHECK(Interpreter_Checkpoint_Restore(checkpoint)); compare_vm_image(&original, 0);
+    CHECK(Script_Execute(&alias));
+    CHECK(script_observations == 1);
+    CHECK(observations[0].values[0].value.entity_ref.lifetime == stale.entity_ref.lifetime);
+    clear_observations();
+
+    /* Lifetime can change after preparation without changing any VM pointer
+     * or value. Final validation must recheck the saved target before commit. */
+    CHECK(Interpreter_Checkpoint_Prepare(checkpoint, &plan));
+    entity_pool_end_lifetime(2, &reference_entity);
+    CHECK(!Interpreter_Checkpoint_Validate(plan));
+    Interpreter_Checkpoint_Discard(&plan); CHECK(!plan);
+    /* The second invocation can also leave the retained pointer in a load
+     * temporary used by isempty(), which was empty on the first invocation. */
+    CHECK(replace_entity_slots(owner.pinterpreter) >= tagged);
+    take_vm_image(&changed, owner.pinterpreter);
+    CHECK(!Interpreter_Checkpoint_Restore(checkpoint)); compare_vm_image(&changed, 1);
+    reference_entity_begin(73);
+    CHECK(!Interpreter_Checkpoint_Restore(checkpoint)); compare_vm_image(&changed, 1);
+    CHECK(Interpreter_Checkpoint_Capture(&scalars));
+
+    /* Current stale values must reject even when the saved image is entirely
+     * scalar. A copied old reference must never become an unguarded raw one. */
+    CHECK(find_data_slots(owner.pinterpreter, data, 4) >= 2);
+    ScriptVariant_Copy(data[0], &stale);
+    CHECK(!Interpreter_Checkpoint_Capture(&scalars));
+    CHECK(!Interpreter_Checkpoint_Restore(scalars));
+    CHECK(data[0]->entity_ref.lifetime == stale.entity_ref.lifetime);
+    data[0]->vt = VT_INTEGER; data[0]->lVal = 99;
+    CHECK(!Interpreter_Checkpoint_Capture(&scalars));
+    CHECK(!Interpreter_Checkpoint_Restore(scalars));
+    ScriptVariant_Clear(data[0]);
+    CHECK(Interpreter_Checkpoint_Restore(scalars)); compare_vm_image(&changed, 0);
+    release_vm_image(&original); release_vm_image(&changed);
+    Script_Clear(&alias, 2); Script_Clear(&owner, 2);
+    entity_pool_reset();
+    Interpreter_Checkpoint_Free(&checkpoint); Interpreter_Checkpoint_Free(&scalars);
+}
+
+static void entity_native_dispatch_contract(void)
+{
+    Script script;
+    Instruction **call;
+    ScriptVariant *argument, stale;
+    unsigned expected = 0;
+    int generic;
+
+    reference_entity_begin(91); entity_native_calls = 0;
+    compile_script(&script,
+        "void main() { void value; value = entity_source(); entity_use(value); }");
+    CHECK(Script_Execute(&script)); CHECK(entity_native_calls == ++expected);
+    call = find_native_call(script.pinterpreter, fixture_entity_use);
+    CHECK((*call)->OpCode == CALL_NATIVE);
+    argument = ((ScriptVariant **)(*call)->theRefList->solidlist)[0];
+    CHECK(ScriptVariant_IsEntityReference(argument)); stale = *argument;
+    for(generic = 0; generic < 2; ++generic)
+    {
+        Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+        CHECK(SUCCEEDED(generic ? Interpreter_Call(script.pinterpreter)
+            : Interpreter_EvalInstruction(script.pinterpreter)));
+        CHECK(entity_native_calls == ++expected);
+    }
+    entity_pool_end_lifetime(2, &reference_entity);
+    for(generic = 0; generic < 2; ++generic)
+    {
+        Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+        CHECK(FAILED(generic ? Interpreter_Call(script.pinterpreter)
+            : Interpreter_EvalInstruction(script.pinterpreter)));
+        CHECK(entity_native_calls == expected && !interpreter_checkpoint_depth);
+    }
+    reference_entity_begin(92);
+    ScriptVariant_Copy(argument, &stale);
+    for(generic = 0; generic < 2; ++generic)
+    {
+        Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+        CHECK(FAILED(generic ? Interpreter_Call(script.pinterpreter)
+            : Interpreter_EvalInstruction(script.pinterpreter)));
+        CHECK(entity_native_calls == expected);
+    }
+    CHECK(SUCCEEDED(ScriptVariant_SetEntity(argument, &reference_entity)));
+    argument->vt = VT_INTEGER; argument->lVal = 5;
+    Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+    CHECK(FAILED(Interpreter_EvalInstruction(script.pinterpreter)));
+    CHECK(entity_native_calls == expected);
+    CHECK(SUCCEEDED(ScriptVariant_SetEntity(argument, &reference_entity)));
+    for(generic = 0; generic < 2; ++generic)
+    {
+        Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+        CHECK(SUCCEEDED(generic ? Interpreter_Call(script.pinterpreter)
+            : Interpreter_EvalInstruction(script.pinterpreter)));
+        CHECK(entity_native_calls == ++expected);
+    }
+    ScriptVariant_ChangeType(argument, VT_PTR); argument->ptrVal = &reference_entity;
+    Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+    CHECK(SUCCEEDED(Interpreter_EvalInstruction(script.pinterpreter)));
+    CHECK(entity_native_calls == ++expected); /* Existing raw native API. */
+    CHECK(SUCCEEDED(ScriptVariant_SetEntity(argument, &reference_entity)));
+    entity_pool_reset();
+    Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+    CHECK(FAILED(Interpreter_EvalInstruction(script.pinterpreter)));
+    CHECK(entity_native_calls == expected);
+    Script_Clear(&script, 2);
+}
+
 static void execution_boundary_contract(void)
 {
     Script script;
@@ -1177,6 +1460,8 @@ static void register_functions(void)
     List_InsertAfter(&theFunctionList, (void *)fixture_observe, "observe");
     List_InsertAfter(&theFunctionList, (void *)fixture_probe, "probe");
     List_InsertAfter(&theFunctionList, (void *)fixture_nested, "nested");
+    List_InsertAfter(&theFunctionList, (void *)fixture_entity_source, "entity_source");
+    List_InsertAfter(&theFunctionList, (void *)fixture_entity_use, "entity_use");
     ImportCache_Init(&theFunctionList); Varlist_Init(&global_var_list, 0);
 }
 
@@ -1192,6 +1477,9 @@ int main(void)
     exact_value_and_reference_contract();
     prepared_restore_contract();
     component_commit_order_contract();
+    entity_variant_contract();
+    entity_checkpoint_contract();
+    entity_native_dispatch_contract();
     capture_failure_contract();
     restore_failure_contract();
     lifecycle_contract();
