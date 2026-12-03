@@ -21,6 +21,7 @@
 /* Private observations exercise reference/lifetime exhaustion without adding
  * production test hooks. Include while production allocation macros apply. */
 #include "../engine/source/scriptlib/ScriptVariant.c"
+#include "../engine/source/openborscript/varlist_registry.c"
 #include "../engine/source/openborscript/varlist_checkpoint.c"
 #undef printf
 #undef malloc
@@ -196,6 +197,9 @@ static void value_compare(const s_value_image *image, const ScriptVariant *value
 {
     ScriptVariantStringView view;
     CHECK(image->value.vt == value->vt);
+    CHECK(image->value.reference_kind == value->reference_kind);
+    CHECK(memcmp(&image->value.entity_ref, &value->entity_ref,
+        sizeof(value->entity_ref)) == 0);
     switch(value->vt)
     {
         case VT_EMPTY: break;
@@ -204,8 +208,6 @@ static void value_compare(const s_value_image *image, const ScriptVariant *value
         case VT_UINTEGER64: CHECK(image->value.ullVal == value->ullVal); break;
         case VT_PTR:
             CHECK(image->value.ptrVal == value->ptrVal);
-            CHECK(memcmp(&image->value.entity_ref, &value->entity_ref,
-                sizeof(value->entity_ref)) == 0);
             break;
         case VT_DECIMAL: CHECK(memcmp(&image->value.dblVal, &value->dblVal, sizeof(value->dblVal)) == 0); break;
         case VT_STR:
@@ -913,6 +915,272 @@ static void entity_reference_contract(void)
     ScriptVariant_Clear(&reference); ScriptVariant_Clear(&replacement);
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Native owner lookup must never inspect an unregistered candidate. Preserve
+ * creation identity through copying, retirement and deliberate address reuse;
+ * only explicit producers may give a legacy handle checkpoint provenance. */
+static void varlist_reference_contract(void)
+{
+    Varlist owner, other, foreign = {0}, copied;
+    Varlist *heap = malloc(sizeof(*heap));
+    ScriptVariant reference = {0}, clone = {0}, fresh = {0}, raw = {0};
+    ScriptVariant malformed = {0}, destination = {0}, unchanged;
+    s_varlist_reference identity = {0}, rejected = {UINT64_C(91)};
+    ScriptVariantStringView view;
+    entity object = {0};
+    char before[128], after[128], expected[128];
+    uint64_t lifetime;
+
+    CHECK(heap && sizeof(ScriptVariant) == 40);
+    Varlist_Init(&owner, 1); Varlist_Init(&other, 0); Varlist_Init(heap, 0);
+    copied = owner;
+    Varlist_Checkpoint_BeginLifetime(&foreign);
+    CHECK(foreign.checkpoint_lifetime && !Varlist_ReferenceFind(&foreign));
+    CHECK(!Varlist_ReferenceFind(&copied));
+    CHECK(!Varlist_ReferenceFind((const unsigned char *)&owner + 1));
+    CHECK(!Varlist_ReferenceFind((const void *)(uintptr_t)1));
+    CHECK(!Varlist_ReferenceCapture((const void *)(uintptr_t)1, &rejected));
+    CHECK(rejected.lifetime == 91);
+    CHECK(!Varlist_ReferenceCapture(&owner, NULL));
+    CHECK(!Varlist_ReferenceCapture(NULL, &rejected));
+    CHECK(!Varlist_ReferenceResolve(NULL) && !Varlist_ReferenceResolve(&identity));
+
+    allocation_begin(1);
+    CHECK(ScriptVariant_SetVarlist(&reference, &owner) == S_OK);
+    CHECK(Varlist_ReferenceCapture(&owner, &identity));
+    CHECK(Varlist_ReferenceResolve(&identity) == &owner);
+    CHECK(ScriptVariant_GetVarlist(&reference) == &owner);
+    CHECK(ScriptVariant_ValidateReference(&reference));
+    CHECK(ScriptVariant_ValidateEntityReference(&reference));
+    CHECK(ScriptVariant_IsCheckpointSafeReference(&reference));
+    CHECK(allocation_end() == 0);
+    CHECK(reference.reference_kind == SCRIPT_REFERENCE_VARLIST);
+    CHECK(ScriptVariant_IsVarlistReference(&reference));
+    CHECK(!ScriptVariant_IsEntityReference(&reference));
+    CHECK(reference.varlist_ref.lifetime == owner.checkpoint_lifetime);
+    CHECK(ScriptVariant_IsTrue(&reference));
+    raw.vt = VT_PTR; raw.ptrVal = &owner;
+    CHECK(ScriptVariant_GetVarlist(&raw) == &owner);
+    CHECK(raw.reference_kind == SCRIPT_REFERENCE_NONE);
+    CHECK(ScriptVariant_ValidateReference(&raw));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&raw));
+    ScriptVariant_Copy(&clone, &reference); ScriptVariant_Copy(&clone, &clone);
+    CHECK(ScriptVariant_Eq(&reference, &clone)->lVal);
+    CHECK(!ScriptVariant_Eq(&reference, &raw)->lVal);
+    CHECK(ScriptVariant_Ne(&raw, &reference)->lVal);
+    CHECK(ScriptVariant_GetStringView(&reference, before, sizeof(before), &view) == S_OK);
+    snprintf(expected, sizeof(expected), "#varlist:%" PRIu64, identity.lifetime);
+    CHECK(strcmp(before, expected) == 0);
+
+    CHECK(ScriptVariant_TrySetString(&destination, "keep this text", 14));
+    unchanged = destination;
+    CHECK(ScriptVariant_SetVarlist(&destination, &foreign) == E_FAIL);
+    CHECK(memcmp(&destination, &unchanged, sizeof(destination)) == 0);
+    CHECK(strcmp(StrCache_Get(destination.strVal), "keep this text") == 0);
+    CHECK(ScriptVariant_SetVarlist(&destination, &copied) == E_FAIL);
+    CHECK(memcmp(&destination, &unchanged, sizeof(destination)) == 0);
+    CHECK(ScriptVariant_SetVarlist(NULL, &owner) == E_FAIL);
+
+    malformed = reference; malformed.ptrVal = &other;
+    CHECK(!ScriptVariant_ValidateReference(&malformed));
+    CHECK(!ScriptVariant_GetVarlist(&malformed));
+    malformed = reference; malformed.vt = VT_INTEGER; malformed.lVal = 7;
+    CHECK(!ScriptVariant_ValidateReference(&malformed));
+    ScriptVariant_Copy(&clone, &malformed);
+    CHECK(clone.vt == VT_INTEGER && clone.reference_kind == SCRIPT_REFERENCE_VARLIST);
+    CHECK(!ScriptVariant_ValidateReference(&clone));
+    malformed = reference; malformed.reference_kind = UINT32_MAX;
+    ScriptVariant_Copy(&clone, &malformed);
+    CHECK(clone.reference_kind == UINT32_MAX);
+    CHECK(clone.varlist_ref.lifetime == identity.lifetime);
+    CHECK(!ScriptVariant_ValidateReference(&clone));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&clone));
+    CHECK(!ScriptVariant_GetVarlist(&clone));
+    CHECK(!ScriptVariant_Eq(&clone, &raw)->lVal);
+    malformed = clone; malformed.ptrVal = NULL;
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&malformed));
+    CHECK(!ScriptVariant_GetVarlist(&malformed));
+    malformed = reference; malformed.reference_kind = SCRIPT_REFERENCE_NONE;
+    CHECK(!ScriptVariant_ValidateReference(&malformed));
+    CHECK(!ScriptVariant_GetVarlist(&malformed));
+    malformed = reference; malformed.entity_ref.lifetime = 1;
+    CHECK(!ScriptVariant_ValidateReference(&malformed));
+    malformed = reference; malformed.varlist_ref.lifetime = 0;
+    CHECK(!ScriptVariant_ValidateReference(&malformed));
+
+    CHECK(entity_pool_reserve(1) && entity_pool_set(0, &object));
+    CHECK(entity_pool_begin_lifetime(0, &object, 19));
+    CHECK(ScriptVariant_SetEntity(&clone, &object) == S_OK);
+    CHECK(clone.reference_kind == SCRIPT_REFERENCE_ENTITY);
+    CHECK(ScriptVariant_ValidateReference(&clone));
+    CHECK(!ScriptVariant_IsVarlistReference(&clone));
+    CHECK(!ScriptVariant_GetVarlist(&clone));
+    CHECK(!ScriptVariant_Eq(&clone, &reference)->lVal);
+    CHECK(ScriptVariant_SetVarlist(&clone, &owner) == S_OK);
+    CHECK(ScriptVariant_IsCheckpointSafeReference(&clone));
+    CHECK(ScriptVariant_SetEntity(&clone, &object) == S_OK);
+    CHECK(ScriptVariant_IsCheckpointSafeReference(&clone));
+    entity_pool_reset();
+    CHECK(!ScriptVariant_ValidateReference(&clone));
+
+    lifetime = owner.checkpoint_lifetime;
+    Varlist_Cleanup(&owner);
+    CHECK(owner.checkpoint_lifetime == lifetime && ScriptVariant_GetVarlist(&reference) == &owner);
+    Varlist_Clear(&owner);
+    CHECK(!Varlist_ReferenceResolve(&identity));
+    CHECK(!ScriptVariant_ValidateReference(&reference));
+    CHECK(!ScriptVariant_ValidateEntityReference(&reference));
+    CHECK(!ScriptVariant_GetVarlist(&reference));
+    CHECK(!ScriptVariant_GetVarlist(&raw));
+    ScriptVariant_Copy(&clone, &reference);
+    CHECK(clone.varlist_ref.lifetime == lifetime);
+    CHECK(ScriptVariant_Eq(&clone, &reference)->lVal && ScriptVariant_IsTrue(&clone));
+    CHECK(ScriptVariant_GetStringView(&clone, after, sizeof(after), &view) == S_OK);
+    CHECK(strcmp(before, after) == 0);
+    ScriptVariant_Boolean_Not(&clone);
+    CHECK(clone.vt == VT_INTEGER && !clone.lVal);
+    CHECK(clone.reference_kind == SCRIPT_REFERENCE_NONE && ScriptVariant_ValidateReference(&clone));
+
+    Varlist_Init(&owner, 1);
+    CHECK(ScriptVariant_SetVarlist(&fresh, &owner) == S_OK);
+    CHECK(fresh.ptrVal == reference.ptrVal && fresh.varlist_ref.lifetime != lifetime);
+    CHECK(!ScriptVariant_Eq(&fresh, &reference)->lVal);
+    CHECK(!ScriptVariant_ValidateReference(&reference));
+    CHECK(ScriptVariant_GetVarlist(&fresh) == &owner);
+    CHECK(ScriptVariant_GetVarlist(&raw) == &owner && !ScriptVariant_IsCheckpointSafeReference(&raw));
+    Varlist_Checkpoint_BeginLifetime(&owner);
+    CHECK(!ScriptVariant_GetVarlist(&fresh));
+    CHECK(ScriptVariant_SetVarlist(&fresh, &owner) == S_OK);
+    CHECK(ScriptVariant_GetVarlist(&fresh) == &owner);
+
+    CHECK(ScriptVariant_SetVarlist(&clone, heap) == S_OK);
+    CHECK(ScriptVariant_GetStringView(&clone, before, sizeof(before), &view) == S_OK);
+    Varlist_Clear(heap); free(heap);
+    CHECK(!ScriptVariant_ValidateReference(&clone));
+    CHECK(!ScriptVariant_GetVarlist(&clone));
+    CHECK(ScriptVariant_IsTrue(&clone));
+    CHECK(ScriptVariant_GetStringView(&clone, after, sizeof(after), &view) == S_OK);
+    CHECK(strcmp(before, after) == 0);
+
+    ScriptVariant_ChangeType(&clone, VT_PTR);
+    CHECK(clone.reference_kind == SCRIPT_REFERENCE_NONE);
+    CHECK(ScriptVariant_ValidateReference(&clone));
+    CHECK(!ScriptVariant_IsCheckpointSafeReference(&clone));
+    CHECK(ScriptVariant_SetVarlist(&clone, NULL) == S_OK);
+    CHECK(clone.vt == VT_PTR && !clone.ptrVal && !ScriptVariant_IsVarlistReference(&clone));
+    CHECK(ScriptVariant_IsCheckpointSafeReference(&clone));
+    CHECK(!ScriptVariant_GetVarlist(&clone) && !ScriptVariant_IsTrue(&clone));
+    memset(&malformed, 0xff, sizeof(malformed)); ScriptVariant_Init(&malformed);
+    CHECK(malformed.vt == VT_EMPTY && ScriptVariant_ValidateReference(&malformed));
+    CHECK(!ScriptVariant_ValidateReference(NULL) && !ScriptVariant_GetVarlist(NULL));
+    CHECK(!ScriptVariant_IsVarlistReference(NULL));
+    Varlist_Clear(&owner); Varlist_Clear(&other);
+    ScriptVariant_Clear(&reference); ScriptVariant_Clear(&clone); ScriptVariant_Clear(&fresh);
+    ScriptVariant_Clear(&raw); ScriptVariant_Clear(&destination); ScriptVariant_Clear(&malformed);
+    StrCache_Clear();
+}
+
+/* Damon V. Caskey - 2026-12-02
+ * Shared edges and cycles retain owner identity while each component restores
+ * its own values. Fixed outer owners never need recursive graph allocation.
+ * Saved and prepared edges must reject retirement even after all current
+ * slots have been replaced by scalars. */
+static void varlist_graph_checkpoint_contract(void)
+{
+    Varlist graph[3];
+    ScriptVariant references[3] = {0}, value = integer_value(17), bad;
+    s_varlist_checkpoint *checkpoints[3] = {0}, *previous;
+    s_varlist_checkpoint_restore *plans[3] = {0};
+    s_varlist_image before[3];
+    unsigned index;
+
+    for(index = 0; index < 3; ++index)
+    {
+        Varlist_Init(graph + index, 2);
+        CHECK(ScriptVariant_SetVarlist(references + index, graph + index) == S_OK);
+    }
+    CHECK(Varlist_SetByIndex(graph, 0, references + 1));
+    CHECK(Varlist_SetByIndex(graph, 1, references + 1));
+    CHECK(Varlist_SetByName(graph, "self", references));
+    CHECK(Varlist_SetByName(graph, "last", references + 2));
+    CHECK(Varlist_SetByIndex(graph + 1, 0, references + 2));
+    CHECK(Varlist_SetByIndex(graph + 1, 1, &value));
+    CHECK(Varlist_SetByIndex(graph + 2, 0, references));
+    for(index = 0; index < 3; ++index)
+    {
+        take_image(before + index, graph + index);
+        CHECK(Varlist_Checkpoint_Capture(checkpoints + index, graph + index));
+        Varlist_Cleanup(graph + index);
+        CHECK(Varlist_SetByIndex(graph + index, 0, &value));
+        CHECK(Varlist_Checkpoint_Prepare(checkpoints[index], graph + index, plans + index));
+    }
+    for(index = 0; index < 3; ++index) CHECK(Varlist_Checkpoint_Validate(plans[index]));
+    for(index = 0; index < 3; ++index) Varlist_Checkpoint_Commit(plans + index);
+    for(index = 0; index < 3; ++index)
+    {
+        compare_image(before + index, graph + index, 0);
+        release_image(before + index);
+    }
+    CHECK(ScriptVariant_GetVarlist(graph[0].vars + 1) == graph + 1);
+    CHECK(ScriptVariant_Eq(graph[0].vars + 1, graph[0].vars + 2)->lVal);
+    CHECK(ScriptVariant_GetVarlist(Varlist_GetByName(graph, "self")) == graph);
+    CHECK(ScriptVariant_GetVarlist(graph[2].vars + 1) == graph);
+
+    value.lVal = 73;
+    CHECK(Varlist_SetByIndex(graph + 1, 1, &value));
+    CHECK(Varlist_Checkpoint_Restore(checkpoints[0], graph));
+    CHECK(graph[1].vars[2].lVal == 73);
+    CHECK(Varlist_Checkpoint_Prepare(checkpoints[0], graph, plans));
+    for(index = 0; index < 3; ++index) Varlist_Cleanup(graph + index);
+    take_image(before, graph);
+    Varlist_Checkpoint_BeginLifetime(graph + 1);
+    CHECK(!Varlist_Checkpoint_Validate(plans[0]));
+    Varlist_Checkpoint_Discard(plans);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoints[0], graph));
+    compare_image(before, graph, 1); release_image(before);
+
+    CHECK(ScriptVariant_SetVarlist(references + 1, graph + 1) == S_OK);
+    CHECK(Varlist_SetByIndex(graph, 0, references + 1));
+    CHECK(Varlist_Checkpoint_Capture(checkpoints, graph));
+    previous = checkpoints[0];
+    bad = references[1]; bad.reference_kind = UINT32_MAX;
+    CHECK(Varlist_SetByIndex(graph, 1, &bad));
+    take_image(before, graph);
+    CHECK(!Varlist_Checkpoint_Capture(checkpoints, graph) && checkpoints[0] == previous);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoints[0], graph));
+    compare_image(before, graph, 1); release_image(before);
+    CHECK(Varlist_SetByIndex(graph, 1, &value));
+    Varlist_Cleanup(graph);
+    take_image(before, graph);
+    checkpoints[0]->indexed[0].value.reference_kind = UINT32_MAX;
+    CHECK(!Varlist_Checkpoint_Prepare(checkpoints[0], graph, plans) && !plans[0]);
+    CHECK(!Varlist_Checkpoint_Restore(checkpoints[0], graph));
+    compare_image(before, graph, 1); release_image(before);
+    checkpoints[0]->indexed[0].value.reference_kind = SCRIPT_REFERENCE_VARLIST;
+    CHECK(Varlist_Checkpoint_Prepare(checkpoints[0], graph, plans));
+    plans[0]->staged.vars[1].reference_kind = UINT32_MAX;
+    CHECK(!Varlist_Checkpoint_Validate(plans[0]));
+    plans[0]->staged.vars[1].reference_kind = SCRIPT_REFERENCE_VARLIST;
+    plans[0]->staged.vars[1].vt = VT_INTEGER;
+    CHECK(!Varlist_Checkpoint_Validate(plans[0]));
+    plans[0]->staged.vars[1].vt = VT_PTR;
+    CHECK(Varlist_Checkpoint_Validate(plans[0]));
+    Varlist_Clear(graph + 1); Varlist_Init(graph + 1, 2);
+    take_image(before, graph);
+    CHECK(!Varlist_Checkpoint_Validate(plans[0]));
+    CHECK(!Varlist_Checkpoint_Restore(checkpoints[0], graph));
+    Varlist_Checkpoint_Discard(plans);
+    compare_image(before, graph, 1); release_image(before);
+
+    for(index = 0; index < 3; ++index)
+    {
+        Varlist_Checkpoint_Free(checkpoints + index);
+        Varlist_Clear(graph + index);
+        ScriptVariant_Clear(references + index);
+    }
+    StrCache_Clear();
+}
+
 static void string_failure_case(int full_cache, unsigned fail_at)
 {
     ScriptVariant values[64] = {0}, destination = integer_value(77);
@@ -1039,16 +1307,24 @@ static void lifetime_exhaustion_contract(void)
     Varlist last, exhausted;
     Varlist *owners[2];
     s_varlist_checkpoint *checkpoint = NULL, *saved_checkpoint;
-    ScriptVariant value = integer_value(17);
+    ScriptVariant value = integer_value(17), reference = {0}, unchanged;
     varlist_checkpoint_next_lifetime = UINT64_MAX;
     Varlist_Init(&last, 1);
     CHECK(last.checkpoint_lifetime == UINT64_MAX && !varlist_checkpoint_next_lifetime);
+    CHECK(ScriptVariant_SetVarlist(&reference, &last) == S_OK);
+    CHECK(reference.varlist_ref.lifetime == UINT64_MAX);
+    CHECK(Varlist_Checkpoint_LifetimesAvailable());
     CHECK(Varlist_Checkpoint_Capture(&checkpoint, &last));
     CHECK(Varlist_SetByIndex(&last, 0, &value));
     CHECK(Varlist_Checkpoint_Restore(checkpoint, &last));
     CHECK(last.vars[1].vt == VT_EMPTY);
     Varlist_Init(&exhausted, 1);
     CHECK(!exhausted.checkpoint_lifetime && varlist_checkpoint_lifetime_exhausted);
+    CHECK(!Varlist_Checkpoint_LifetimesAvailable());
+    unchanged = reference;
+    CHECK(ScriptVariant_SetVarlist(&reference, &exhausted) == E_FAIL);
+    CHECK(memcmp(&reference, &unchanged, sizeof(reference)) == 0);
+    CHECK(ScriptVariant_GetVarlist(&reference) == &last);
     CHECK(!Varlist_Checkpoint_RegistryEpoch());
     CHECK(Varlist_Checkpoint_RegistryCount() == 2);
     CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 2, varlist_checkpoint_registry_epoch));
@@ -1061,6 +1337,8 @@ static void lifetime_exhaustion_contract(void)
     Varlist_Clear(&exhausted); Varlist_Init(&exhausted, 0);
     CHECK(!exhausted.checkpoint_lifetime && varlist_checkpoint_lifetime_exhausted);
     Varlist_Clear(&last); Varlist_Clear(&exhausted); Varlist_Checkpoint_Free(&checkpoint);
+    CHECK(!ScriptVariant_ValidateReference(&reference));
+    ScriptVariant_Clear(&reference);
     /* Restore private fixture counters only after every synthetic owner is
      * gone, so later independent tests can run in this same process. */
     varlist_checkpoint_next_lifetime = saved_next;
@@ -1364,6 +1642,8 @@ int main(void)
     restore_allocation_contract();
     lifecycle_and_rejection_contract();
     entity_reference_contract();
+    varlist_reference_contract();
+    varlist_graph_checkpoint_contract();
     string_construction_contract();
     lifetime_exhaustion_contract();
     CHECK(tracked_count == baseline);

@@ -304,7 +304,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_ENTVAR_COLLECTION,
 	.id_string = "ENTITY_PROPERTY_ENTVAR_COLLECTION",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_VARLIST_REFERENCE,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, varlist),
 	.type = VT_PTR },
 
@@ -1053,9 +1053,15 @@ HRESULT openbor_get_entity_property(const ScriptVariant* const* varlist, ScriptV
 	* Should at least be a pointer to the
 	* acting object and a property id.
 	*/
+
+    /* Damon V. Caskey - 2026-12-02
+     * Validate retained identity and reject container kinds before reading
+     * object_type through a candidate entity pointer. */
 	if (paramCount < 2 || !varlist
         || !varlist[ARG_OBJECT] || !varlist[ARG_PROPERTY]
         || varlist[ARG_OBJECT]->vt != VT_PTR || !varlist[ARG_OBJECT]->ptrVal
+        || !ScriptVariant_ValidateReference(varlist[ARG_OBJECT])
+        || ScriptVariant_IsVarlistReference(varlist[ARG_OBJECT])
 		|| varlist[ARG_PROPERTY]->vt != VT_INTEGER) {
 		printf("\n\n Script error: %s. You must provide a valid object pointer and property id.\n\n", SELF_NAME);
 		return E_FAIL;
@@ -1148,6 +1154,8 @@ HRESULT openbor_set_entity_property(ScriptVariant** varlist, ScriptVariant** con
 	if (paramCount < ARG_MINIMUM || !varlist
         || !varlist[ARG_OBJECT] || !varlist[ARG_PROPERTY] || !varlist[ARG_VALUE]
         || varlist[ARG_OBJECT]->vt != VT_PTR || !varlist[ARG_OBJECT]->ptrVal
+        || !ScriptVariant_ValidateReference(varlist[ARG_OBJECT])
+        || ScriptVariant_IsVarlistReference(varlist[ARG_OBJECT])
 		|| varlist[ARG_PROPERTY]->vt != VT_INTEGER) {
 		printf("\n\n Script error: %s. You must provide a valid object pointer, property id, and new value.\n\n", SELF_NAME);
 		*pretvar = NULL;
@@ -1248,6 +1256,18 @@ HRESULT openbor_set_entity_property(ScriptVariant** varlist, ScriptVariant** con
 
     if(property_id == ENTITY_PROPERTY_ENTVAR_COLLECTION)
     {
+        /* Damon V. Caskey - 2026-12-02
+         * Resolve a registered container before changing either owner. Stale
+         * typed handles cannot rebind a replacement at the same address, and
+         * foreign pointers never reach lifetime bookkeeping. Raw registered
+         * legacy handles remain usable without gaining checkpoint identity. */
+        if(varlist[ARG_VALUE]->vt != VT_PTR ||
+           !ScriptVariant_ValidateReference(varlist[ARG_VALUE]) ||
+           (varlist[ARG_VALUE]->ptrVal &&
+            !ScriptVariant_GetVarlist(varlist[ARG_VALUE])))
+        {
+            return E_FAIL;
+        }
         Varlist *previous = acting_object->varlist;
         HRESULT result = property_access_set_member(acting_object, &property_map,
             varlist[ARG_VALUE]);

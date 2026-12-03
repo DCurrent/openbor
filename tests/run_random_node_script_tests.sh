@@ -98,7 +98,7 @@ test_sources=(tests/test_random_node_script.c engine/source/openborscript/random
     engine/source/scriptlib/Parser.c engine/source/scriptlib/ParserSet.c
     engine/source/scriptlib/Lexer.c engine/source/scriptlib/List.c
     engine/source/scriptlib/Stack.c engine/source/scriptlib/StackedSymbolTable.c
-    engine/source/scriptlib/SymbolTable.c engine/source/gamelib/entity_pool.c engine/source/scriptlib/ScriptVariant.c
+    engine/source/scriptlib/SymbolTable.c engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c
     engine/source/scriptlib/ScriptVariantInteger.c engine/source/scriptlib/ImportCache.c
     engine/source/preprocessorlib/pp_parser.c engine/source/preprocessorlib/pp_lexer.c
     engine/source/preprocessorlib/pp_expr.c)

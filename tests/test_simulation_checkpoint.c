@@ -31,8 +31,8 @@
 #undef realloc
 #undef strdup
 
-enum { TRACKED_ALLOCATIONS = 65536, OBSERVATIONS = 64, OBSERVATION_VALUES = 12,
-       IMAGE_LIMIT = 32, MANIFEST_COUNT = 4, AUTOMATIC_EXTRA_COUNT = 3 };
+enum { TRACKED_ALLOCATIONS = 65536, OBSERVATIONS = 64, OBSERVATION_VALUES = 13,
+       IMAGE_LIMIT = 32, MANIFEST_COUNT = 4, AUTOMATIC_EXTRA_COUNT = 4 };
 static unsigned checks, failure_cases, script_observations;
 static const char *check_case = "setup", *check_component = "fixture";
 static int check_round = -1, check_tick = -1, check_owner = -1, check_slot = -1;
@@ -310,6 +310,9 @@ entity *knife_spawn(entity *parent, s_projectile *projectile)
 { (void)parent; (void)projectile; CHECK(0); return NULL; }
 entity *bomb_spawn(entity *parent, s_projectile *projectile)
 { (void)parent; (void)projectile; CHECK(0); return NULL; }
+void anigif_close(anigif_info *info) { (void)info; CHECK(0); }
+void freesprite(s_sprite *sprite) { (void)sprite; CHECK(0); }
+void freescreen(s_screen **screen) { (void)screen; CHECK(0); }
 
 #include "simulation_checkpoint_entities.inc"
 
@@ -637,6 +640,9 @@ static void value_compare(const s_value_image *image, const ScriptVariant *value
 {
     ScriptVariantStringView view;
     CHECK(image->value.vt == value->vt);
+    CHECK(image->value.reference_kind == value->reference_kind);
+    CHECK(memcmp(&image->value.entity_ref, &value->entity_ref,
+        sizeof(value->entity_ref)) == 0);
     switch(value->vt)
     {
         case VT_EMPTY: break;
@@ -645,8 +651,6 @@ static void value_compare(const s_value_image *image, const ScriptVariant *value
         case VT_UINTEGER64: CHECK(image->value.ullVal == value->ullVal); break;
         case VT_PTR:
             CHECK(image->value.ptrVal == value->ptrVal);
-            CHECK(memcmp(&image->value.entity_ref, &value->entity_ref,
-                sizeof(value->entity_ref)) == 0);
             break;
         case VT_DECIMAL: CHECK(memcmp(&image->value.dblVal, &value->dblVal, sizeof(value->dblVal)) == 0); break;
         case VT_STR:
@@ -1500,8 +1504,10 @@ static void update_internal(int ingame, int usevwait)
 }
 
 static const char input_source[] =
-    "void main() { void retained; void text; void gate; void left; void right; void p; void q; "
+    "void main() { void retained; void text; void gate; void left; void right; void p; void q; void graph; "
     "if(isempty(retained)) { retained = 0; text = \"input\"; } "
+    "if(isempty(graph)) graph = getglobalvar(\"graph\"); "
+    "if(!isempty(graph)) { setlocalvar(\"graph_alias\", graph); set(graph, \"tick\", get(graph, \"tick\") + 1); } "
     "retained++; text = text + \"i\"; gate = fixture_gate(); "
     "left = gate && fixture_draw(); right = gate || fixture_draw(); "
     "0 && fixture_draw(); 1 || fixture_draw(); p = fixture_null(); q = fixture_entity(); "
@@ -1509,7 +1515,7 @@ static const char input_source[] =
     "setglobalvar(\"total\", getglobalvar(\"total\") + 1); "
     "observe(1, fixture_signal(), retained, text, getlocalvar(\"count\"), "
     "random_node_next(getglobalvar(\"rng\")), gate, left, right, "
-    "q, -9223372036854775808L, p); probe(); }";
+    "q, -9223372036854775808L, p, graph); probe(); }";
 
 static const char event_source[] =
     "void main() { void events; void text; if(isempty(events)) { events = 0; text = \"event\"; } "
@@ -1540,7 +1546,7 @@ static void seed_variables(Varlist *list, int count)
 
 static void setup_automatic_variables(void)
 {
-    ScriptVariant size = integer_value(8), result;
+    ScriptVariant size = integer_value(8), result, parent = {0}, child = {0};
     ScriptVariant *arguments[] = {&size}, *returned = &result;
     size_t index;
     ScriptVariant_Init(&result);
@@ -1548,10 +1554,14 @@ static void setup_automatic_variables(void)
     fixture_entities[1].varlist = &automatic_entity_variables;
     automatic_owners[0] = &automatic_entity_variables;
     CHECK(openbor_array(arguments, &returned, 1) == S_OK);
-    CHECK(returned == &result && result.vt == VT_PTR && result.ptrVal);
+    CHECK(returned == &result && ScriptVariant_IsVarlistReference(&result));
     automatic_owners[1] = result.ptrVal;
-    /* Keeping the array in the native fixture avoids an unsupported raw
-     * handle in saved script values; its contents are still real heap data. */
+    CHECK(ScriptVariant_GetVarlist(&result) == automatic_owners[1]);
+    ScriptVariant_Copy(&parent, &result);
+    CHECK(openbor_array(arguments, &returned, 1) == S_OK);
+    CHECK(returned == &result && ScriptVariant_IsVarlistReference(&result));
+    automatic_owners[3] = result.ptrVal;
+    ScriptVariant_Copy(&child, &result);
     ScriptVariant_Clear(&result);
     Script_Init(&automatic_alias, NULL, NULL, 1);
     Script_Copy(&automatic_alias, &input_script, 0);
@@ -1560,6 +1570,22 @@ static void setup_automatic_variables(void)
     CHECK(!automatic_alias.interpreterowner);
     for(index = 0; index < AUTOMATIC_EXTRA_COUNT; ++index)
         seed_variables(automatic_owners[index], 2000 + (int)index * 1000);
+
+    /* Real script-visible handles form nested, shared and cyclic graphs.
+     * Container edges borrow identity; their values never own the target. */
+    CHECK(Varlist_SetByName(&global_var_list, "graph", &parent));
+    CHECK(Varlist_SetByName(&global_var_list, "graph_alias", &parent));
+    CHECK(Varlist_SetByName(&global_var_list, "graph_child", &child));
+    CHECK(Varlist_SetByName(automatic_owners[0], "graph", &parent));
+    CHECK(Varlist_SetByName(automatic_owners[2], "graph", &child));
+    CHECK(Varlist_SetByName(automatic_owners[1], "self", &parent));
+    CHECK(Varlist_SetByName(automatic_owners[1], "child", &child));
+    CHECK(Varlist_SetByName(automatic_owners[1], "shared", &child));
+    CHECK(Varlist_SetByName(automatic_owners[3], "parent", &parent));
+    CHECK(Varlist_SetByName(automatic_owners[3], "self", &child));
+    result = integer_value(0);
+    CHECK(Varlist_SetByName(automatic_owners[1], "tick", &result));
+    ScriptVariant_Clear(&parent); ScriptVariant_Clear(&child);
     CHECK(Varlist_Checkpoint_RegistryCount() == MANIFEST_COUNT + AUTOMATIC_EXTRA_COUNT);
 }
 
@@ -1569,19 +1595,29 @@ static void advance_automatic_variables(int step)
     unsigned before = draw_count;
     CHECK(Script_Execute(&automatic_alias));
     CHECK(draw_count == before + 1);
-    for(index = 0; index < 2; ++index)
+    for(index = 0; index < AUTOMATIC_EXTRA_COUNT; ++index)
     {
+        if(index == 2) continue; /* Executed locals use the compiled script. */
         ScriptVariant *previous = Varlist_GetByName(automatic_owners[index], "count");
         ScriptVariant value;
         CHECK(previous && previous->vt == VT_INTEGER);
         value = integer_value(previous->lVal + step + 1);
         CHECK(Varlist_SetByName(automatic_owners[index], "count", &value));
         CHECK(Varlist_SetByIndex(automatic_owners[index], 6, &value));
-        CHECK(ScriptVariant_SetEntity(&value, &fixture_entities[index]) == S_OK);
+        CHECK(ScriptVariant_SetEntity(&value, &fixture_entities[index % MAX_PLAYERS]) == S_OK);
         CHECK(Varlist_SetByIndex(automatic_owners[index], 7, &value));
         CHECK(ScriptVariant_TrySetString(&value, "advanced automatic owner", 24));
         CHECK(Varlist_SetByName(automatic_owners[index], "advanced", &value));
         ScriptVariant_Clear(&value);
+    }
+    {
+        ScriptVariant edge = {0};
+        /* Rewrite existing graph edges without creating or retiring owners. */
+        CHECK(ScriptVariant_SetVarlist(&edge, automatic_owners[step % 2 ? 1 : 3]) == S_OK);
+        CHECK(Varlist_SetByName(automatic_owners[1], "shared", &edge));
+        CHECK(Varlist_SetByName(automatic_owners[3], "parent", &edge));
+        CHECK(Varlist_SetByName(&global_var_list, "graph_alias", &edge));
+        ScriptVariant_Clear(&edge);
     }
 }
 
@@ -2054,13 +2090,130 @@ static int invalid_automatic_repeat_operation(void *context)
     return 1;
 }
 
+static void array_consumers_reject(ScriptVariant *handle,
+    ScriptVariant *key, ScriptVariant *value)
+{
+    static const SCRIPTFUNCTION consumers[] = {
+        openbor_size, openbor_get, openbor_set, openbor_delete, openbor_add,
+        openbor_reset, openbor_next, openbor_previous, openbor_islast,
+        openbor_isfirst, openbor_key, openbor_value
+    };
+    ScriptVariant result = {0}, *returned, *arguments[] = {handle, key, value};
+    size_t index;
+    for(index = 0; index < sizeof(consumers) / sizeof(consumers[0]); ++index)
+    {
+        returned = &result;
+        CHECK(consumers[index](arguments, &returned, 3) == E_FAIL);
+        CHECK(returned == NULL);
+    }
+    returned = &result;
+    CHECK(openbor_isarray(arguments, &returned, 1) == S_OK);
+    CHECK(returned == &result && result.vt == VT_INTEGER && !result.lVal);
+    returned = &result;
+    CHECK(system_free(arguments, &returned, 1) == E_FAIL && returned == NULL);
+    ScriptVariant_Clear(&result);
+}
+
+/* Test the production native APIs directly as well as through the compiled
+ * continuation. The same allocation is deliberately reused while its heap
+ * entry survives, so stale free cannot succeed through address coincidence. */
+static void array_native_contract(void)
+{
+    ScriptVariant parent = {0}, child = {0}, result = {0}, raw = {0}, stale;
+    ScriptVariant size = integer_value(2), key = integer_value(0), value = integer_value(123);
+    ScriptVariant *arguments[] = {&size, &key, &value}, *returned;
+    Varlist *owner;
+    s_varlist_image before;
+    size_t owners = Varlist_Checkpoint_RegistryCount();
+    int heap_count = scriptheap.size;
+    uint64_t lifetime;
+
+    returned = &parent;
+    CHECK(openbor_array(arguments, &returned, 1) == S_OK && returned == &parent);
+    returned = &child;
+    CHECK(openbor_array(arguments, &returned, 1) == S_OK && returned == &child);
+    CHECK(ScriptVariant_IsVarlistReference(&parent) && ScriptVariant_IsVarlistReference(&child));
+    owner = ScriptVariant_GetVarlist(&parent);
+    CHECK(owner && owner != ScriptVariant_GetVarlist(&child));
+    CHECK(Varlist_Checkpoint_RegistryCount() == owners + 2 && scriptheap.size == heap_count + 2);
+    arguments[0] = &parent; arguments[2] = &child; returned = &result;
+    CHECK(openbor_set(arguments, &returned, 3) == S_OK && !returned);
+    returned = &result;
+    CHECK(openbor_get(arguments, &returned, 2) == S_OK && returned == &result);
+    CHECK(ScriptVariant_GetVarlist(&result) == ScriptVariant_GetVarlist(&child));
+    CHECK(result.varlist_ref.lifetime == child.varlist_ref.lifetime);
+
+    take_var_image(&before, owner);
+    returned = &result;
+    CHECK(openbor_add(arguments, &returned, 2) == E_FAIL && !returned);
+    compare_var_image(&before, owner, 1); release_var_image(&before);
+    arguments[2] = &parent; returned = &result;
+    CHECK(openbor_add(arguments, &returned, 3) == S_OK && !returned);
+    CHECK(ScriptVariant_GetVarlist(Varlist_GetByIndex(owner, 0)) == owner);
+    returned = &result;
+    CHECK(openbor_delete(arguments, &returned, 2) == S_OK && !returned);
+    CHECK(ScriptVariant_GetVarlist(Varlist_GetByIndex(owner, 0)) == ScriptVariant_GetVarlist(&child));
+    CHECK(ScriptVariant_TrySetString(&key, "edge", 4));
+    arguments[2] = &child; returned = &result;
+    CHECK(openbor_set(arguments, &returned, 3) == S_OK && !returned);
+    returned = &result;
+    CHECK(openbor_reset(arguments, &returned, 1) == S_OK && result.lVal == 1);
+    CHECK(openbor_key(arguments, &returned, 1) == S_OK && result.vt == VT_STR);
+    CHECK(strcmp(StrCache_Get(result.strVal), "edge") == 0);
+    CHECK(openbor_value(arguments, &returned, 1) == S_OK);
+    CHECK(ScriptVariant_GetVarlist(&result) == ScriptVariant_GetVarlist(&child));
+    CHECK(openbor_size(arguments, &returned, 1) == S_OK && result.lVal == 1);
+    CHECK(openbor_isfirst(arguments, &returned, 1) == S_OK && result.lVal == 1);
+    CHECK(openbor_islast(arguments, &returned, 1) == S_OK && result.lVal == 1);
+    CHECK(openbor_next(arguments, &returned, 1) == S_OK);
+    CHECK(openbor_previous(arguments, &returned, 1) == S_OK);
+    CHECK(openbor_isarray(arguments, &returned, 1) == S_OK && result.lVal == 1);
+
+    ScriptVariant_ChangeType(&raw, VT_PTR); raw.ptrVal = owner;
+    arguments[0] = &raw;
+    CHECK(openbor_get(arguments, &returned, 2) == S_OK);
+    CHECK(ScriptVariant_GetVarlist(&result) == ScriptVariant_GetVarlist(&child));
+    CHECK(raw.reference_kind == SCRIPT_REFERENCE_NONE);
+    CHECK(openbor_isarray(arguments, &returned, 1) == S_OK && result.lVal == 1);
+
+    stale = parent; lifetime = owner->checkpoint_lifetime;
+    Varlist_Clear(owner); Varlist_Init(owner, 2);
+    CHECK(owner->checkpoint_lifetime != lifetime);
+    CHECK(Varlist_SetByIndex(owner, 0, &value));
+    CHECK(ScriptVariant_SetVarlist(&parent, owner) == S_OK);
+    take_var_image(&before, owner);
+    array_consumers_reject(&stale, &key, &child);
+    compare_var_image(&before, owner, 1);
+    CHECK(scriptheap.size == heap_count + 2 && Varlist_Checkpoint_RegistryCount() == owners + 2);
+    stale = parent; stale.reference_kind = UINT32_MAX;
+    array_consumers_reject(&stale, &key, &child); compare_var_image(&before, owner, 1);
+    stale = parent; stale.vt = VT_INTEGER; stale.lVal = 7;
+    array_consumers_reject(&stale, &key, &child); compare_var_image(&before, owner, 1);
+    ScriptVariant_ChangeType(&raw, VT_PTR); raw.ptrVal = (void *)(uintptr_t)1;
+    array_consumers_reject(&raw, &key, &child); compare_var_image(&before, owner, 1);
+    release_var_image(&before);
+
+    /* The argument itself may live inside the array being destroyed. */
+    CHECK(Varlist_SetByIndex(owner, 1, &parent));
+    stale = parent; arguments[0] = Varlist_GetByIndex(owner, 1); returned = &result;
+    CHECK(system_free(arguments, &returned, 1) == S_OK && !returned);
+    CHECK(scriptheap.size == heap_count + 1 && Varlist_Checkpoint_RegistryCount() == owners + 1);
+    array_consumers_reject(&stale, &key, &child);
+    ScriptVariant_ChangeType(&raw, VT_PTR); raw.ptrVal = child.ptrVal;
+    arguments[0] = &raw; returned = &result;
+    CHECK(system_free(arguments, &returned, 1) == S_OK && !returned);
+    CHECK(scriptheap.size == heap_count && Varlist_Checkpoint_RegistryCount() == owners);
+    ScriptVariant_Clear(&parent); ScriptVariant_Clear(&child); ScriptVariant_Clear(&result);
+    ScriptVariant_Clear(&raw); ScriptVariant_Clear(&key);
+}
+
 static void automatic_guards_contract(void)
 {
     static s_state_image origin;
     s_varlist_image retained;
     Varlist transient, *removed;
     s_simulation_checkpoint *manual = NULL;
-    ScriptVariant *slot, saved;
+    ScriptVariant *slot, saved, edge = {0};
     uint64_t epoch = Varlist_Checkpoint_RegistryEpoch(), lifetime;
     size_t count = Varlist_Checkpoint_RegistryCount();
     int index;
@@ -2110,13 +2263,21 @@ static void automatic_guards_contract(void)
     forward_matches(&saved_forward);
     release_state_image(&origin);
 
-    /* A registered array's contents are enrolled, but its ordinary raw handle
+    /* Registered array contents are enrolled, but an ordinary raw handle
      * is not thereby a supported checkpoint reference. Failed replacement
      * and failed restoration preserve the previous owner and all domains. */
     slot = global_var_list.vars + 7;
     saved = *slot;
-    slot->vt = VT_PTR;
+    ScriptVariant_ChangeType(slot, VT_PTR);
     slot->ptrVal = automatic_owners[1];
+    recapture_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    *slot = saved;
+
+    slot = Varlist_GetByName(automatic_owners[1], "child");
+    CHECK(slot && ScriptVariant_IsVarlistReference(slot));
+    saved = *slot;
+    slot->reference_kind = UINT32_MAX;
     recapture_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
     restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
     *slot = saved;
@@ -2140,7 +2301,11 @@ static void automatic_guards_contract(void)
     CHECK(removed);
     Varlist_Init(removed, 8);
     seed_variables(removed, 8000);
+    CHECK(ScriptVariant_SetVarlist(&edge, removed) == S_OK);
+    CHECK(Varlist_SetByName(automatic_owners[1], "retired", &edge));
     CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+    edge = integer_value(41);
+    CHECK(Varlist_SetByName(automatic_owners[1], "retired", &edge));
     Varlist_Clear(removed);
     free(removed);
     mutate_all();
@@ -2151,7 +2316,11 @@ static void automatic_guards_contract(void)
      * but it cannot be mistaken for the captured container lifetime. */
     Varlist_Init(&transient, 8);
     seed_variables(&transient, 9000);
+    CHECK(ScriptVariant_SetVarlist(&edge, &transient) == S_OK);
+    CHECK(Varlist_SetByName(automatic_owners[1], "retired", &edge));
     CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+    edge = integer_value(42);
+    CHECK(Varlist_SetByName(automatic_owners[1], "retired", &edge));
     lifetime = transient.checkpoint_lifetime;
     Varlist_Clear(&transient);
     Varlist_Init(&transient, 8);
@@ -2163,6 +2332,11 @@ static void automatic_guards_contract(void)
 
     /* Native ownership rebinding retires a lifetime without moving storage.
      * Complete enrollment rejects before the entity component follows it. */
+    CHECK(ScriptVariant_SetVarlist(&edge, &automatic_entity_variables) == S_OK);
+    CHECK(Varlist_SetByName(automatic_owners[1], "retired", &edge));
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+    edge = integer_value(43);
+    CHECK(Varlist_SetByName(automatic_owners[1], "retired", &edge));
     lifetime = automatic_entity_variables.checkpoint_lifetime;
     Varlist_Checkpoint_BeginLifetime(&automatic_entity_variables);
     CHECK(automatic_entity_variables.checkpoint_lifetime != lifetime);
@@ -2461,6 +2635,8 @@ static void cleanup(void)
         Script_Clear(&automatic_alias, 2);
         Varlist_Clear(automatic_owners[1]);
         free(automatic_owners[1]);
+        Varlist_Clear(automatic_owners[3]);
+        free(automatic_owners[3]);
         Varlist_Clear(&automatic_entity_variables);
         memset(automatic_owners, 0, sizeof(automatic_owners));
     }
@@ -2484,6 +2660,7 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "restore_failures") == 0 || strcmp(argv[1], "all_restore_failures") == 0) restore_failures_contract();
     else if(strcmp(argv[1], "guards") == 0) guards_contract();
     else if(strcmp(argv[1], "all_guards") == 0) automatic_guards_contract();
+    else if(strcmp(argv[1], "all_arrays") == 0) array_native_contract();
     else if(strcmp(argv[1], "entity_plans") == 0) entity_plans_contract();
     else if(strcmp(argv[1], "world_plans") == 0) world_plans_contract();
     else if(strcmp(argv[1], "entities") == 0) entity_references_contract();

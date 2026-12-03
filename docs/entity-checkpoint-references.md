@@ -45,11 +45,13 @@ reference simply by containing plausible entity fields.
 ## Script representation
 
 `ScriptVariant.vt` remains `VT_PTR`, preserving existing native signatures and
-type queries. Its additional `s_entity_reference entity_ref` records the three
-identity fields. Nonzero `entity_ref.lifetime` identifies a tagged entity
-reference; ordinary values have cleared metadata. The packed variant is now
-36 bytes, previously 12, so retained VM slots and variable arrays require
-additional memory. Native extensions must rebuild against the updated header.
+type queries. Its `reference_kind` selects entity or
+[Varlist provenance](varlist-checkpoint-references.md); `entity_ref` records the
+three entity identity fields. `SCRIPT_REFERENCE_ENTITY` identifies the entity
+kind, whose lifetime must be nonzero and valid. Ordinary values have cleared
+metadata. The packed variant is now 40 bytes, up from the previous 36-byte
+entity-only form and original 12-byte untagged form. Native extensions must
+rebuild against the updated header.
 
 Known live entity producers use:
 
@@ -66,8 +68,9 @@ with a diagnostic if their claimed-live entity cannot be registered.
 Covered producers include live engine callback locals, `self`, player/entity
 lookup, spawn/projectile/platform/target results, entity relationship getters,
 mapped entity properties, binding targets, recursive-effect owners and live
-meshmap callback `self`. Property maps mark only entity-valued members;
-pointers to other object kinds keep their existing representation.
+meshmap callback `self`. Property maps mark entity-valued members separately
+from Varlist-valued collections; other pointer kinds keep their existing
+representation.
 
 Producing a new reference scans the registered allocation directory; validating
 an existing stamp resolves its slot directly without allocation. The added
@@ -96,8 +99,8 @@ invalidates its own borrowed pointers during a nested callback.
 
 ## Checkpoint restoration
 
-Capture accepts valid tagged references and typed null pointers. Other
-non-null pointer kinds remain unsupported. Restore checks current values and
+Capture accepts valid tagged entity/Varlist references and typed null pointers.
+Other non-null pointer kinds remain unsupported. Restore checks current values and
 saved references before staging replacements, then revalidates prepared
 references before any coordinated commit. Retiring a saved entity cannot be
 hidden by replacing every current variable with a scalar.
@@ -135,9 +138,10 @@ Several legacy values deliberately remain borrowed, untagged pointers:
   and the corresponding inactive `openborvariant("self")` remain untagged.
 
 These compatibility values cannot enter a supported checkpoint as non-null
-references. Arrays, scripts, screens, files, input objects and callback event
-tokens still need their own ownership policies. Numeric resource handles keep
-their bits without recreating the resources they identify.
+references. [Tagged arrays and variable collections](varlist-checkpoint-references.md)
+now have a fixed-owner identity policy. Scripts, screens, files, input objects
+and callback event tokens still need their own ownership policies. Numeric
+resource handles keep their bits without recreating the resources they identify.
 
 Native entity relationship fields remain raw pointers. A getter establishes
 script provenance when it returns a live relationship; it cannot reconstruct

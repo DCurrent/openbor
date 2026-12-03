@@ -79,8 +79,11 @@ container reject the whole operation; no owner is silently skipped. For
 example, dormant entity variables may retain retired entity references until
 the next spawn cleans them. Such values remain unsupported. Registering an
 array's contents does not make a raw non-null `VT_PTR` array handle valid in
-another saved variable. General script-heap graphs, array lifetime restoration
-and entity creation/destruction remain separate work.
+another saved variable. [Tagged array references](varlist-checkpoint-references.md)
+now support nested arrays, shared aliases and cycles whose original owners
+remain live. Every container is enumerated once; references preserve graph
+edges without recursive cloning. Array lifetime restoration and entity
+creation/destruction remain separate work.
 
 Native extensions must use Init/Clear for outer Varlist ownership and the
 existing BeginLifetime hook for repurposing it. Moving or copying an initialized
@@ -116,6 +119,10 @@ not silently add owners to an explicit manifest, and unrelated registry changes
 alone do not invalidate an explicit snapshot. Zero entries still mean that no
 variable containers participate. Use the automatic API to require complete
 enrollment and registry lifetime validation.
+
+References do not expand an explicit manifest. Saving a valid tagged array
+handle preserves its identity but does not enroll the target's contents.
+The caller must include every target whose values belong to the continuation.
 
 The manifest is also an ownership contract. The caller must retain the actual
 outer owners throughout the supported window and supply live objects at
@@ -189,10 +196,12 @@ even if the request has invalid arguments or its caller ignores the rejection.
 
 [Tagged entity references](entity-checkpoint-references.md) are supported while
 their production-time pool slot, spawn incarnation and active lifetime remain
-valid. Saved, staged and current references all participate in validation,
-including retained interpreter temporaries and call results. Other non-null
-`VT_PTR` values remain unsupported, including raw entity addresses, arrays,
-scripts, screens, input objects and callback-only tokens. `VT_EMPTY` and typed
+valid. [Tagged Varlist references](varlist-checkpoint-references.md) require
+their original registered owner lifetime. Saved, staged and current references
+all participate in validation, including retained interpreter temporaries and
+call results. Other non-null `VT_PTR` values remain unsupported, including raw
+entity/array addresses, scripts, screens, input objects and callback-only
+tokens. Unknown kinds and malformed metadata are rejected. `VT_EMPTY` and typed
 null pointers retain their distinct types. Numeric handles retain their exact
 bits without gaining ownership of their resources.
 
@@ -295,14 +304,18 @@ remain necessary for their detailed storage and lifecycle contracts.
 
 The `all_continuation`, `all_capture_failures`, `all_restore_failures` and
 `all_guards` modes use automatic enrollment. Their additional owners are absent
-from the explicit manifest: entity variables, a production-created array and
-a separately copied Script context sharing compiled code. The same state and
+from the explicit manifest: entity variables, production-created arrays and
+a separately copied Script context sharing compiled code. Their graph includes
+nested children, shared aliases, self/mutual cycles and a retained VM handle.
+The same state and
 callback comparisons verify complete restoration. Failure injection covers
 every automatic capture/restore allocation, including the temporary owner
 inventory. Guard cases cover actual owner free, same-address reuse, temporary
 membership, context rebinding with retained locals, cleanup, unsupported raw
 array handles, mixed API modes and active execution rejection. The existing
-seven explicit modes still run in the default regression command.
+seven explicit modes still run in the default regression command. The
+`all_arrays` mode exercises production array APIs and native free validation,
+including stale handles, address reuse and wrong reference kinds.
 
 The focused Varlist suite also verifies registration from uninitialized heap
 storage, allocation-free lifecycle hooks, exact enumeration, registry

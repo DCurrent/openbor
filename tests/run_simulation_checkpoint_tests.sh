@@ -58,9 +58,13 @@ source = pathlib.Path('engine/openborscript.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
 functions = ('clear_named_var_list', 'Varlist_Init', 'Varlist_Clear', 'Varlist_Cleanup',
     'Varlist_GetByName', 'Varlist_SetByName', 'Varlist_GetByIndex', 'Varlist_SetByIndex',
+    'Varlist_AddByIndex', 'Varlist_DeleteByIndex', 'Varlist_DeleteByName', '_freeheapnode',
     'Script_Init', 'execute_init_method', 'Script_Copy', 'Script_Clear', 'Script_Execute',
     'system_isempty', 'system_getglobalvar', 'system_setglobalvar',
-    'system_getlocalvar', 'system_setlocalvar', 'openbor_array')
+    'system_getlocalvar', 'system_setlocalvar', 'system_free', 'openbor_array',
+    'openbor_size', 'openbor_get', 'openbor_set', 'openbor_delete', 'openbor_add',
+    'openbor_reset', 'openbor_next', 'openbor_previous', 'openbor_islast',
+    'openbor_isfirst', 'openbor_isarray', 'openbor_key', 'openbor_value')
 parts = []
 for name in functions:
     matches = list(re.finditer(r'(?m)^(?:static )?(?:void|int|bool|HRESULT|ScriptVariant\s*\*)\s*'
@@ -172,6 +176,7 @@ pathlib.Path(sys.argv[2]).write_text('\n'.join(parts))
 PY
 
 test_sources=(tests/test_simulation_checkpoint.c
+    engine/source/openborscript/varlist_registry.c
     engine/source/simulation_checkpoint.c
     engine/source/native_entity_checkpoint.c
     engine/source/native_world_checkpoint.c
@@ -210,7 +215,7 @@ for test_source in "${test_sources[@]}"; do
 done
 "$test_compiler" "${test_objects[@]}" "${test_sdl_libs[@]}" "${test_links[@]}" -o "$test_build_dir/test_simulation_checkpoint"
 test_cases=(continuation capture_failures restore_failures guards entity_plans world_plans entities
-    all_continuation all_capture_failures all_restore_failures all_guards)
+    all_continuation all_capture_failures all_restore_failures all_guards all_arrays)
 if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
 ulimit -c 0
 for test_case in "${test_cases[@]}"; do

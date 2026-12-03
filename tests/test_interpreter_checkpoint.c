@@ -193,6 +193,7 @@ List theFunctionList;
 Script *pcurrentscript;
 int max_script_vars = 4, no_nested_script, no_cmd_compatible;
 static List scriptheap;
+static Varlist *reference_varlist;
 #include "interpreter_checkpoint_engine.inc"
 
 typedef struct s_value_image
@@ -246,6 +247,7 @@ static void value_compare(const s_value_image *image, const ScriptVariant *value
 {
     ScriptVariantStringView view;
     CHECK(image->value.vt == value->vt);
+    CHECK(image->value.reference_kind == value->reference_kind);
     CHECK(image->value.entity_ref.pool_id == value->entity_ref.pool_id);
     CHECK(image->value.entity_ref.unique_id == value->entity_ref.unique_id);
     CHECK(image->value.entity_ref.lifetime == value->entity_ref.lifetime);
@@ -411,6 +413,11 @@ static const char retained_source[] =
     "void main() { void counter; void text; "
     "if(isempty(counter)) counter = 0; if(isempty(text)) text = \"seed\"; "
     "counter++; text = text + \"x\"; observe(counter, text); }";
+
+static const char reference_retained_source[] =
+    "void main() { void counter; void text; void graph; void alias; "
+    "if(isempty(counter)) { counter = 0; text = \"seed\"; graph = varlist_source(); } "
+    "alias = graph; counter++; text = text + \"x\"; observe(counter, text, graph, alias); }";
 
 static void retained_continuation_contract(void)
 {
@@ -747,11 +754,13 @@ static void exact_value_and_reference_contract(void)
 static void capture_failure_contract(void)
 {
     Script first, second;
+    Varlist variables;
     s_interpreter_checkpoint *checkpoint = NULL, *prior;
     s_vm_image original[2], changed[2];
     unsigned total, failure;
     size_t allocations, references;
-    compile_script(&first, retained_source); compile_script(&second, retained_source);
+    Varlist_Init(&variables, 1); reference_varlist = &variables;
+    compile_script(&first, reference_retained_source); compile_script(&second, reference_retained_source);
     CHECK(Script_Execute(&first) && Script_Execute(&second)); clear_observations();
     take_vm_image(&original[0], first.pinterpreter); take_vm_image(&original[1], second.pinterpreter);
     allocation_begin(0); CHECK(Interpreter_Checkpoint_Capture(&checkpoint)); total = allocation_end();
@@ -783,6 +792,7 @@ static void capture_failure_contract(void)
     release_vm_image(&original[0]); release_vm_image(&original[1]);
     release_vm_image(&changed[0]); release_vm_image(&changed[1]);
     Script_Clear(&second, 2); Script_Clear(&first, 2);
+    Varlist_Clear(&variables); reference_varlist = NULL;
 }
 
 /* Damon V. Caskey - 2026-12-02
@@ -923,6 +933,7 @@ static void restore_failure_contract(void)
     for(failure = 0; !failure || failure <= total; ++failure)
     {
         Script first, second;
+        Varlist variables;
         ScriptVariant held[HELD_STRINGS] = {0};
         s_interpreter_checkpoint *checkpoint = NULL;
         s_vm_image original[2], changed[2];
@@ -931,7 +942,8 @@ static void restore_failure_contract(void)
         int held_count = 0, index;
         bool result;
         clear_string_cache(); baseline = tracked_count;
-        compile_script(&first, retained_source); compile_script(&second, retained_source);
+        Varlist_Init(&variables, 1); reference_varlist = &variables;
+        compile_script(&first, reference_retained_source); compile_script(&second, reference_retained_source);
         CHECK(Script_Execute(&first) && Script_Execute(&second)); clear_observations();
         take_vm_image(&original[0], first.pinterpreter); take_vm_image(&original[1], second.pinterpreter);
         CHECK(Interpreter_Checkpoint_Capture(&checkpoint));
@@ -964,7 +976,8 @@ static void restore_failure_contract(void)
         Interpreter_Checkpoint_Free(&checkpoint);
         release_vm_image(&original[0]); release_vm_image(&original[1]);
         release_vm_image(&changed[0]); release_vm_image(&changed[1]);
-        Script_Clear(&second, 2); Script_Clear(&first, 2); clear_string_cache();
+        Script_Clear(&second, 2); Script_Clear(&first, 2);
+        Varlist_Clear(&variables); reference_varlist = NULL; clear_string_cache();
         CHECK(tracked_count == baseline);
     }
 }
@@ -1330,6 +1343,196 @@ static void entity_native_dispatch_contract(void)
     Script_Clear(&script, 2);
 }
 
+static unsigned varlist_native_calls;
+
+static HRESULT fixture_varlist_source(ScriptVariant **arguments,
+    ScriptVariant **result, int count)
+{
+    (void)arguments; CHECK(count == 0 && reference_varlist);
+    return ScriptVariant_SetVarlist(*result, reference_varlist);
+}
+
+static HRESULT fixture_varlist_use(ScriptVariant **arguments,
+    ScriptVariant **result, int count)
+{
+    ++varlist_native_calls;
+    CHECK(count == 1 && ScriptVariant_GetVarlist(arguments[0]) == reference_varlist);
+    ScriptVariant_ChangeType(*result, VT_INTEGER); (*result)->lVal = 1;
+    return S_OK;
+}
+
+static size_t replace_varlist_slots(Interpreter *interpreter)
+{
+    size_t changed = 0;
+    int index;
+    for(index = 0; index < interpreter->theInstructionList.size; ++index)
+    {
+        Instruction *instruction = interpreter->theInstructionList.solidlist[index];
+        if(ScriptVariant_IsVarlistReference(instruction->theVal))
+        {
+            ScriptVariant_ChangeType(instruction->theVal, VT_INTEGER);
+            instruction->theVal->lVal = 900 + (LONG)changed++;
+        }
+    }
+    return changed;
+}
+
+/* Retained VM references borrow the owner lifetime. Replacing every current
+ * slot with a scalar must not conceal an invalid target in the saved image. */
+static void varlist_checkpoint_contract(void)
+{
+    Script owner, alias;
+    s_interpreter_checkpoint *checkpoint = NULL, *scalars = NULL, *prior;
+    s_interpreter_checkpoint_restore *plan = NULL;
+    s_vm_image original, changed;
+    ScriptVariant stale, *data[4];
+    size_t tagged, index, allocations;
+    uint64_t lifetime;
+
+    reference_varlist = malloc(sizeof(*reference_varlist)); CHECK(reference_varlist);
+    Varlist_Init(reference_varlist, 2);
+    compile_script(&owner,
+        "void relay(void value) { return value; } "
+        "void main() { void retained; void copied; "
+        "if(isempty(retained)) retained = varlist_source(); copied = retained; "
+        "observe(retained, copied, relay(copied)); }");
+    Script_Init(&alias, NULL, NULL, 1); Script_Copy(&alias, &owner, 0);
+    CHECK(Script_Execute(&owner));
+    CHECK(script_observations == 1 && observations[0].count == 3);
+    stale = observations[0].values[0].value;
+    for(index = 0; index < 3; ++index)
+    {
+        CHECK(ScriptVariant_IsVarlistReference(&observations[0].values[index].value));
+        CHECK(ScriptVariant_GetVarlist(&observations[0].values[index].value) == reference_varlist);
+        CHECK(observations[0].values[index].value.varlist_ref.lifetime == stale.varlist_ref.lifetime);
+    }
+    clear_observations();
+    CHECK(Interpreter_Checkpoint_Capture(&checkpoint));
+    CHECK(checkpoint->owner_count == 1);
+    take_vm_image(&original, owner.pinterpreter);
+    tagged = replace_varlist_slots(owner.pinterpreter); CHECK(tagged >= 5);
+    CHECK(Interpreter_Checkpoint_Restore(checkpoint)); compare_vm_image(&original, 0);
+    CHECK(Script_Execute(&alias));
+    CHECK(script_observations == 1);
+    CHECK(observations[0].values[0].value.varlist_ref.lifetime == stale.varlist_ref.lifetime);
+    clear_observations();
+
+    CHECK(Interpreter_Checkpoint_Prepare(checkpoint, &plan));
+    lifetime = reference_varlist->checkpoint_lifetime;
+    Varlist_Checkpoint_BeginLifetime(reference_varlist);
+    CHECK(reference_varlist->checkpoint_lifetime != lifetime);
+    allocation_begin(1);
+    CHECK(!Interpreter_Checkpoint_Validate(plan));
+    Interpreter_Checkpoint_Discard(&plan);
+    CHECK(allocation_end() == 0 && !plan);
+    CHECK(replace_varlist_slots(owner.pinterpreter) >= tagged);
+    take_vm_image(&changed, owner.pinterpreter);
+    CHECK(!Interpreter_Checkpoint_Restore(checkpoint)); compare_vm_image(&changed, 1);
+    CHECK(Interpreter_Checkpoint_Capture(&scalars));
+
+    CHECK(find_data_slots(owner.pinterpreter, data, 4) >= 2);
+    ScriptVariant_Copy(data[0], &stale);
+    prior = scalars; allocations = tracked_count;
+    allocation_begin(1);
+    CHECK(!Interpreter_Checkpoint_Capture(&scalars));
+    CHECK(!Interpreter_Checkpoint_Restore(scalars));
+    CHECK(allocation_end() == 0 && scalars == prior && tracked_count == allocations);
+    CHECK(data[0]->varlist_ref.lifetime == stale.varlist_ref.lifetime);
+    data[0]->vt = VT_INTEGER; data[0]->lVal = 99;
+    CHECK(!Interpreter_Checkpoint_Capture(&scalars));
+    CHECK(!Interpreter_Checkpoint_Restore(scalars));
+    ScriptVariant_Clear(data[0]);
+    data[0]->reference_kind = UINT32_MAX;
+    CHECK(!Interpreter_Checkpoint_Capture(&scalars));
+    CHECK(!Interpreter_Checkpoint_Restore(scalars));
+    ScriptVariant_Clear(data[0]);
+    CHECK(Interpreter_Checkpoint_Restore(scalars)); compare_vm_image(&changed, 0);
+    release_vm_image(&original); release_vm_image(&changed);
+
+    /* Reinitializing the same allocation cannot revive saved references. */
+    CHECK(ScriptVariant_SetVarlist(data[0], reference_varlist) == S_OK);
+    CHECK(Interpreter_Checkpoint_Capture(&checkpoint));
+    CHECK(replace_varlist_slots(owner.pinterpreter) == 1);
+    take_vm_image(&changed, owner.pinterpreter);
+    lifetime = reference_varlist->checkpoint_lifetime;
+    Varlist_Clear(reference_varlist); Varlist_Init(reference_varlist, 2);
+    CHECK(reference_varlist->checkpoint_lifetime != lifetime);
+    CHECK(!Interpreter_Checkpoint_Restore(checkpoint)); compare_vm_image(&changed, 1);
+    release_vm_image(&changed);
+
+    /* Validate staged references after the actual pointed-to allocation is
+     * freed. Discard and checkpoint destruction must also avoid that address. */
+    CHECK(ScriptVariant_SetVarlist(data[0], reference_varlist) == S_OK);
+    CHECK(Interpreter_Checkpoint_Capture(&checkpoint));
+    CHECK(Interpreter_Checkpoint_Prepare(checkpoint, &plan));
+    Varlist_Clear(reference_varlist); free(reference_varlist); reference_varlist = NULL;
+    CHECK(replace_varlist_slots(owner.pinterpreter) == 1);
+    take_vm_image(&changed, owner.pinterpreter);
+    allocation_begin(1);
+    CHECK(!Interpreter_Checkpoint_Validate(plan));
+    Interpreter_Checkpoint_Discard(&plan);
+    CHECK(!Interpreter_Checkpoint_Restore(checkpoint));
+    CHECK(allocation_end() == 0 && !plan);
+    compare_vm_image(&changed, 1); release_vm_image(&changed);
+    Script_Clear(&alias, 2); Script_Clear(&owner, 2);
+    Interpreter_Checkpoint_Free(&checkpoint); Interpreter_Checkpoint_Free(&scalars);
+}
+
+static void varlist_native_dispatch_contract(void)
+{
+    Script script;
+    Varlist variables;
+    Instruction **call;
+    ScriptVariant *argument, stale;
+    unsigned expected = 0;
+    int generic, invalid;
+
+    Varlist_Init(&variables, 2); reference_varlist = &variables; varlist_native_calls = 0;
+    compile_script(&script,
+        "void main() { void value; value = varlist_source(); varlist_use(value); }");
+    CHECK(Script_Execute(&script)); CHECK(varlist_native_calls == ++expected);
+    call = find_native_call(script.pinterpreter, fixture_varlist_use);
+    CHECK((*call)->OpCode == CALL_NATIVE);
+    argument = ((ScriptVariant **)(*call)->theRefList->solidlist)[0];
+    CHECK(ScriptVariant_IsVarlistReference(argument)); stale = *argument;
+    for(generic = 0; generic < 2; ++generic)
+    {
+        Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+        CHECK(SUCCEEDED(generic ? Interpreter_Call(script.pinterpreter)
+            : Interpreter_EvalInstruction(script.pinterpreter)));
+        CHECK(varlist_native_calls == ++expected);
+    }
+    Varlist_Clear(&variables);
+    for(invalid = 0; invalid < 4; ++invalid)
+    {
+        if(invalid == 1) Varlist_Init(&variables, 2);
+        ScriptVariant_Copy(argument, &stale);
+        if(invalid == 2) { argument->vt = VT_INTEGER; argument->lVal = 5; }
+        if(invalid == 3) argument->reference_kind = UINT32_MAX;
+        for(generic = 0; generic < 2; ++generic)
+        {
+            Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+            CHECK(FAILED(generic ? Interpreter_Call(script.pinterpreter)
+                : Interpreter_EvalInstruction(script.pinterpreter)));
+            CHECK(varlist_native_calls == expected && !interpreter_checkpoint_depth);
+        }
+    }
+    CHECK(ScriptVariant_SetVarlist(argument, &variables) == S_OK);
+    for(generic = 0; generic < 2; ++generic)
+    {
+        Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+        CHECK(SUCCEEDED(generic ? Interpreter_Call(script.pinterpreter)
+            : Interpreter_EvalInstruction(script.pinterpreter)));
+        CHECK(varlist_native_calls == ++expected);
+    }
+    ScriptVariant_ChangeType(argument, VT_PTR); argument->ptrVal = &variables;
+    Interpreter_Reset(script.pinterpreter); script.pinterpreter->pCurrentInstruction = call;
+    CHECK(SUCCEEDED(Interpreter_EvalInstruction(script.pinterpreter)));
+    CHECK(varlist_native_calls == ++expected); /* Existing live raw native API. */
+    CHECK(argument->reference_kind == SCRIPT_REFERENCE_NONE);
+    Script_Clear(&script, 2); Varlist_Clear(&variables); reference_varlist = NULL;
+}
+
 static void execution_boundary_contract(void)
 {
     Script script;
@@ -1462,6 +1665,8 @@ static void register_functions(void)
     List_InsertAfter(&theFunctionList, (void *)fixture_nested, "nested");
     List_InsertAfter(&theFunctionList, (void *)fixture_entity_source, "entity_source");
     List_InsertAfter(&theFunctionList, (void *)fixture_entity_use, "entity_use");
+    List_InsertAfter(&theFunctionList, (void *)fixture_varlist_source, "varlist_source");
+    List_InsertAfter(&theFunctionList, (void *)fixture_varlist_use, "varlist_use");
     ImportCache_Init(&theFunctionList); Varlist_Init(&global_var_list, 0);
 }
 
@@ -1480,6 +1685,8 @@ int main(void)
     entity_variant_contract();
     entity_checkpoint_contract();
     entity_native_dispatch_contract();
+    varlist_checkpoint_contract();
+    varlist_native_dispatch_contract();
     capture_failure_contract();
     restore_failure_contract();
     lifecycle_contract();

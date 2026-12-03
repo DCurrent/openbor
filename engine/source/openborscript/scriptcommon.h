@@ -147,6 +147,10 @@ typedef enum e_property_access_config_flags
      * Mark actual entity-valued fields so getters preserve incarnation and
      * lifetime identity. Other pointer kinds retain their existing contract. */
     PROPERTY_ACCESS_CONFIG_ENTITY_REFERENCE = (1 << 6),
+    /* Damon V. Caskey - 2026-12-02
+     * Container-valued producers preserve the registered owner's lifetime,
+     * including when the same address is later reused for another container. */
+    PROPERTY_ACCESS_CONFIG_VARLIST_REFERENCE = (1 << 7),
 
     PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT = (PROPERTY_ACCESS_CONFIG_READ | PROPERTY_ACCESS_CONFIG_WRITE)
 }e_property_access_config_flags;

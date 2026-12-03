@@ -99,7 +99,7 @@ PY
     engine/openborscript.c engine/source/openborscript/varlist_checkpoint.c \
     engine/source/gamelib/bitmap.c engine/source/gamelib/loadimg.c \
     engine/source/gamelib/sprite.c engine/source/gamelib/screen.c engine/source/gamelib/font.c \
-    engine/source/gamelib/depthmap.c engine/source/gamelib/entity_pool.c engine/source/scriptlib/ScriptVariant.c \
+    engine/source/gamelib/depthmap.c engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c \
     engine/source/scriptlib/ScriptVariantInteger.c engine/source/scriptlib/List.c \
     engine/source/utils.c -Wl,--gc-sections -Wl,--wrap=checkAlloc \
     -Wl,--wrap=allocbitmap -Wl,--wrap=freebitmap \

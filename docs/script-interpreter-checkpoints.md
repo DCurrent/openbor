@@ -53,6 +53,7 @@ depending on the temporary import list discarded after compilation.
 | Strings | Own independent text bytes rather than string-cache references. Restore constructs cache-backed strings with the captured text. |
 | Empty and null values | Preserve `VT_EMPTY` and typed null `VT_PTR` as distinct values. |
 | Tagged entity references | Preserve the production-time pool slot, spawn incarnation and lifetime; require each saved and current reference to remain valid. |
+| Tagged Varlist references | Preserve the original registered owner lifetime for retained array and variable-collection handles; pointed-to contents need separate container enrollment. |
 | Call argument cursors | Preserve each argument list's stored index, including positions beyond the supplied argument count. |
 | Execution control | Preserve the owner's runtime instruction/call/return pointers and execution flags at the accepted idle boundary. |
 
@@ -76,8 +77,9 @@ strings are not implicitly converted to numbers. Comparisons between numeric
 values follow the [numeric contract](script-numeric-contract.md), and
 comparisons between strings keep their text rules. Empty-value rules are
 unchanged. Opaque pointers support identity equality; ordering two references
-is a numeric error. Tagged entity equality compares incarnation/lifetime as
-well as the slot; other non-null pointers still prevent checkpoint capture.
+is a numeric error. Tagged equality compares the reference kind and recorded
+identity: entity slot/incarnation/lifetime or Varlist owner lifetime. Other
+non-null pointers still prevent checkpoint capture.
 
 This intentionally replaces allocator-dependent mixed-type ordering. Script
 logic that needs a numeric interpretation of text must convert the value
@@ -166,17 +168,21 @@ resume API.
 
 ## Object-reference boundary
 
-[Tagged entity references](entity-checkpoint-references.md) are supported in
+[Tagged entity references](entity-checkpoint-references.md) and
+[tagged Varlist references](varlist-checkpoint-references.md) are supported in
 every retained slot, including native results, parameters, locals and load
 temporaries. Capture and restore require valid production-time identity.
 Prepare and final validation check saved references as well as current values,
 so clearing a current slot cannot revive a dead saved reference.
 
 Other non-null `VT_PTR` values remain unsupported. Scripts can remain
-checkpoint-ineligible after leaving an array, script, screen, file or borrowed
-callback pointer in a temporary, even if named variables are scalar. Raw
-pointer use remains compatible. Tagged stale entity arguments fail before
-native dispatch can dereference them; entity fields themselves are not restored.
+checkpoint-ineligible after leaving a raw array address, script, screen, file
+or borrowed callback pointer in a temporary, even if named variables are
+scalar. Unknown kinds and malformed metadata are also rejected. Both native
+dispatch paths reject stale tagged entity/Varlist arguments before calling
+the target. Entity fields and array contents themselves are not restored by
+the interpreter component; their corresponding owners must participate in
+the coordinated checkpoint.
 
 Numeric handles preserve their bits without gaining ownership of the resources
 they identify. Restoring an RNG node ID, for example, does not recreate that

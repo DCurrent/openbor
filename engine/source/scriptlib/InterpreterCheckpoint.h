@@ -16,8 +16,11 @@ typedef struct s_interpreter_checkpoint_restore s_interpreter_checkpoint_restore
 
 /* Capture every live compiled storage owner once, including imports and
  * interpreters shared by Script_Copy(). Initialize the owner to NULL. Tagged
- * entity values must retain their original active incarnation/lifetime in
- * saved and current slots. Other non-NULL pointer values remain unsupported. */
+ * entity values must retain their original active incarnation/lifetime;
+ * tagged Varlist values must retain their original registered owner lifetime.
+ * Saved, current and staged references are validated. Referenced entity fields
+ * and container contents require separate component enrollment. Other non-NULL
+ * pointer values remain unsupported. */
 bool Interpreter_Checkpoint_Capture(s_interpreter_checkpoint **owner);
 bool Interpreter_Checkpoint_Restore(const s_interpreter_checkpoint *checkpoint);
 void Interpreter_Checkpoint_Free(s_interpreter_checkpoint **owner);

@@ -49,117 +49,11 @@ struct s_varlist_checkpoint_restore
     Varlist staged;
 };
 
-static uint64_t varlist_checkpoint_next_lifetime = UINT64_C(1);
-static bool varlist_checkpoint_lifetime_exhausted;
-static Varlist *varlist_checkpoint_registry;
-static size_t varlist_checkpoint_registry_count;
-static uint64_t varlist_checkpoint_registry_epoch = UINT64_C(1);
-
-/*
- * Damon V. Caskey
- * 2026-12-02
- * Only initialized live owners join this intrusive inventory. Find an owner
- * by comparing addresses from the trusted chain before examining its link:
- * Varlist_Init also accepts freshly malloc'd, uninitialized outer storage.
- * Saved checkpoint addresses never become registry traversal starting points.
- */
-static Varlist **varlist_checkpoint_registry_find(const Varlist *owner)
-{
-    Varlist **link = &varlist_checkpoint_registry;
-    while(*link && *link != owner) link = &(*link)->checkpoint_next;
-    return link;
-}
-
-static void varlist_checkpoint_registry_advance(void)
-{
-    if(varlist_checkpoint_registry_epoch)
-        varlist_checkpoint_registry_epoch = varlist_checkpoint_registry_epoch == UINT64_MAX
-            ? 0 : varlist_checkpoint_registry_epoch + UINT64_C(1);
-}
-
-uint64_t Varlist_Checkpoint_RegistryEpoch(void)
-{
-    return varlist_checkpoint_lifetime_exhausted ? 0 : varlist_checkpoint_registry_epoch;
-}
-
-size_t Varlist_Checkpoint_RegistryCount(void)
-{
-    return varlist_checkpoint_registry_count;
-}
-
-bool Varlist_Checkpoint_RegistryCopy(Varlist **owners, size_t count, uint64_t epoch)
-{
-    Varlist *owner;
-    size_t index = 0;
-    if(!epoch || epoch != Varlist_Checkpoint_RegistryEpoch() ||
-       count != varlist_checkpoint_registry_count || (count && !owners))
-        return false;
-    for(owner = varlist_checkpoint_registry; owner; owner = owner->checkpoint_next)
-    {
-        if(index == count) return false;
-        owners[index++] = owner;
-    }
-    return index == count;
-}
-
-void Varlist_Checkpoint_Register(Varlist *owner)
-{
-    if(!owner || *varlist_checkpoint_registry_find(owner)) return;
-    if(varlist_checkpoint_registry_count == SIZE_MAX)
-    {
-        /* Do not publish an incomplete inventory as a complete checkpoint.
-         * Ordinary owner use and teardown remain available after exhaustion. */
-        varlist_checkpoint_registry_epoch = 0;
-        return;
-    }
-    varlist_checkpoint_registry_advance();
-    owner->checkpoint_next = varlist_checkpoint_registry;
-    varlist_checkpoint_registry = owner;
-    ++varlist_checkpoint_registry_count;
-}
-
-void Varlist_Checkpoint_Unregister(Varlist *owner)
-{
-    Varlist **link;
-    if(!owner || !*(link = varlist_checkpoint_registry_find(owner))) return;
-    varlist_checkpoint_registry_advance();
-    *link = owner->checkpoint_next;
-    owner->checkpoint_next = NULL;
-    --varlist_checkpoint_registry_count;
-}
-
-/*
- * Damon V. Caskey
- * 2026-12-02
- * Cleanup changes contents within one owner lifetime. Clear followed by Init
- * starts another, even if an allocator returns the same address. Do not wrap
- * identity after exhaustion: ordinary variables still work, but checkpoint
- * work must fail closed rather than accept an old owner's state.
- */
-void Varlist_Checkpoint_BeginLifetime(Varlist *varlist)
-{
-    if(!varlist)
-    {
-        return;
-    }
-    if(*varlist_checkpoint_registry_find(varlist))
-        varlist_checkpoint_registry_advance();
-    if(!varlist_checkpoint_next_lifetime)
-    {
-        varlist_checkpoint_lifetime_exhausted = true;
-        varlist->checkpoint_lifetime = 0;
-        return;
-    }
-    varlist->checkpoint_lifetime = varlist_checkpoint_next_lifetime;
-    varlist_checkpoint_next_lifetime = varlist_checkpoint_next_lifetime == UINT64_MAX
-        ? 0 : varlist_checkpoint_next_lifetime + 1;
-}
-
 static bool varlist_checkpoint_value_supported(const ScriptVariant *value)
 {
     ScriptVariantStringView view;
 
-    if(!value || !ScriptVariant_ValidateEntityReference(value))
+    if(!value || !ScriptVariant_ValidateReference(value))
     {
         return false;
     }
@@ -308,7 +202,7 @@ bool Varlist_Checkpoint_Capture(s_varlist_checkpoint **owner, const Varlist *sou
     size_t name_length;
     const uint64_t string_lifetime = StrCache_GetLifetime();
 
-    if(!owner || varlist_checkpoint_lifetime_exhausted || !string_lifetime ||
+    if(!owner || !Varlist_Checkpoint_LifetimesAvailable() || !string_lifetime ||
        !varlist_checkpoint_inspect(source, &indexed_count, &named_count, &current_index))
     {
         return false;
@@ -381,8 +275,9 @@ static bool varlist_checkpoint_restore_value(ScriptVariant *destination,
 {
     /* Damon V. Caskey - 2026-12-02
      * Saved references retain their creation stamp. Looking up an address
-     * here would silently turn a dead entity into its pooled replacement. */
-    if(!ScriptVariant_ValidateEntityReference(&source->value) ||
+     * here would silently adopt a replacement entity or variable owner that
+     * happens to occupy the retired owner's address. */
+    if(!ScriptVariant_ValidateReference(&source->value) ||
        (source->value.vt == VT_PTR &&
         !ScriptVariant_IsCheckpointSafeReference(&source->value)))
     {
@@ -435,7 +330,7 @@ static bool varlist_checkpoint_validate_destination(const Varlist *destination,
     size_t named_count;
     ptrdiff_t current_index;
 
-    return destination && !varlist_checkpoint_lifetime_exhausted &&
+    return destination && Varlist_Checkpoint_LifetimesAvailable() &&
         varlist_lifetime && string_lifetime && string_lifetime == StrCache_GetLifetime() &&
         varlist_lifetime == destination->checkpoint_lifetime &&
         varlist_checkpoint_inspect(destination, &indexed_count, &named_count, &current_index);

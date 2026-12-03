@@ -209,7 +209,7 @@ static bool interpreter_checkpoint_idle(void)
 static bool interpreter_checkpoint_value_supported(const ScriptVariant *value)
 {
     ScriptVariantStringView view;
-    if(!ScriptVariant_ValidateEntityReference(value))
+    if(!ScriptVariant_ValidateReference(value))
     {
         return false;
     }
@@ -525,12 +525,12 @@ static bool interpreter_checkpoint_validate(const s_interpreter_checkpoint *chec
                 return false;
             }
             /* Damon V. Caskey - 2026-12-02
-             * Current slots and saved slots may refer to different entities.
+             * Current slots and saved slots may refer to different owners.
              * Validate the saved creation stamp before preparing or committing
              * replacements, including when a current slot has become scalar. */
             if(instruction->theVal &&
                (!interpreter_checkpoint_value_supported(instruction->theVal) ||
-                !ScriptVariant_ValidateEntityReference(&entry->value.value) ||
+                !ScriptVariant_ValidateReference(&entry->value.value) ||
                 (entry->value.value.vt == VT_PTR &&
                  !ScriptVariant_IsCheckpointSafeReference(&entry->value.value))))
             {

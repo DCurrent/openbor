@@ -278,13 +278,13 @@ static INTERPRETER_NOINLINE void Interpreter_ReportNativeFailure(Interpreter *pi
  * Damon V. Caskey
  * 2026-12-02
  * Existing native signatures accept VT_PTR and often dereference it directly.
- * Validate explicit entity provenance at both dispatch paths before any native
+ * Validate explicit owner provenance at both dispatch paths before any native
  * function can mistake a replacement in the same allocation for its argument.
  * Untagged legacy pointers retain their ordinary API behavior; they do not gain
  * checkpoint eligibility through this guard. Argument copying never renews a
  * lifetime, and the diagnostic uses only the saved identity, not its address.
  */
-static INTERPRETER_NOINLINE HRESULT Interpreter_ValidateEntityArguments(
+static INTERPRETER_NOINLINE HRESULT Interpreter_ValidateReferenceArguments(
     ScriptVariant **parameters, int parameter_count)
 {
     int index;
@@ -292,13 +292,20 @@ static INTERPRETER_NOINLINE HRESULT Interpreter_ValidateEntityArguments(
     for(index = 0; index < parameter_count; ++index)
     {
         const ScriptVariant *parameter = parameters[index];
-        if(ScriptVariant_IsEntityReference(parameter) &&
-           !ScriptVariant_ValidateEntityReference(parameter))
+        if(!ScriptVariant_ValidateReference(parameter))
         {
-            printf("Script runtime error: native argument %d has a stale or invalid entity reference "
-                "(pool=%" PRIu64 ", incarnation=%" PRIu64 ", lifetime=%" PRIu64 ").\n",
-                index + 1, parameter->entity_ref.pool_id,
-                parameter->entity_ref.unique_id, parameter->entity_ref.lifetime);
+            if(ScriptVariant_IsEntityReference(parameter))
+                printf("Script runtime error: native argument %d has a stale or invalid entity reference "
+                    "(pool=%" PRIu64 ", incarnation=%" PRIu64 ", lifetime=%" PRIu64 ").\n",
+                    index + 1, parameter->entity_ref.pool_id,
+                    parameter->entity_ref.unique_id, parameter->entity_ref.lifetime);
+            else if(ScriptVariant_IsVarlistReference(parameter))
+                printf("Script runtime error: native argument %d has a stale or invalid variable reference "
+                    "(lifetime=%" PRIu64 ").\n", index + 1, parameter->varlist_ref.lifetime);
+            else
+                printf("Script runtime error: native argument %d has invalid reference metadata "
+                    "(kind=%" PRIu32 ").\n", index + 1,
+                    parameter ? parameter->reference_kind : UINT32_MAX);
             return E_FAIL;
         }
     }
@@ -338,7 +345,7 @@ static INTERPRETER_NOINLINE HRESULT Interpreter_CallNative(Interpreter *pinterpr
     * Never pass the descriptor's result field by address: the compiled result
     * slot must survive void-returning calls and later reuse unchanged.
     */
-    hr = Interpreter_ValidateEntityArguments(native_call->parameters,
+    hr = Interpreter_ValidateReferenceArguments(native_call->parameters,
         native_call->parameter_count);
     if(SUCCEEDED(hr))
     {
@@ -489,7 +496,7 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter) {
         * exception reporting remain interpreter work. The frame gate
         * avoids clocks and collector calls on unmeasured frames.
         */
-        hr = Interpreter_ValidateEntityArguments(parameters, paramCount);
+        hr = Interpreter_ValidateReferenceArguments(parameters, paramCount);
         if(SUCCEEDED(hr))
         {
             if(engine_profile_script_active)

@@ -84,15 +84,17 @@ typedef struct s_varlist
  * lifetime. It stages all replacement storage before changing live values.
  *
  * Indexed length, exact variant types, named order/cursor/index and string
- * contents are restored. Tagged entity references require their original
- * active incarnation and lifetime; other non-NULL pointers and invalid variant
+ * contents are restored. Tagged entity and Varlist references require their
+ * original live owner lifetime; other non-NULL pointers and invalid variant
  * types are rejected. Saved, staged and current references are all validated.
- * Referenced entity state still needs a separate coordinated world owner.
+ * Referenced entity state needs a separate coordinated world owner. Each
+ * referenced Varlist's contents also need their own enrolled checkpoint:
+ * retaining an edge does not recursively capture its target's contents.
  *
  * The caller must provide a valid live Varlist at a quiescent engine-thread
  * boundary. This component does not enforce world/script idleness, preserve
  * borrowed pointers into variable storage, or checkpoint interpreter stacks,
- * script heap objects, RNG, entity state or host effects. Ordinary Cleanup
+ * script heap membership/allocation, RNG, entity state or host effects. Cleanup
  * preserves owner identity. Entity removal/reuse and script-context changes
  * explicitly renew it; Clear/reinitialization and string-cache Clear retire it.
  */
@@ -119,6 +121,7 @@ void Varlist_Checkpoint_Discard(s_varlist_checkpoint_restore **owner);
 /* Internal initialization/owner-rebinding hook. Exhaustion disables checkpoint
  * work while ordinary variable allocation and use remain available. */
 void Varlist_Checkpoint_BeginLifetime(Varlist *varlist);
+bool Varlist_Checkpoint_LifetimesAvailable(void);
 
 /* Damon V. Caskey - 2026-12-02
  * Internal live-owner inventory for automatic simulation checkpoints. Init

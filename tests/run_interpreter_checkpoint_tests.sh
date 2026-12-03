@@ -96,6 +96,7 @@ registrations.extend(matches)
 PY
 
 test_sources=(tests/test_interpreter_checkpoint.c
+    engine/source/openborscript/varlist_registry.c
     engine/source/gamelib/entity_pool.c
     engine/source/openborscript/random.c
     engine/source/randlib/rand32.c engine/source/gamelib/engine_profile.c

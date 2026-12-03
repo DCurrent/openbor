@@ -20,6 +20,7 @@ playback, input repetition, or a simulation tick.
 | Numeric types | Preserve legacy integer, signed 64-bit integer, unsigned 64-bit integer, and decimal types without converting between them. |
 | Empty and null values | Preserve `VT_EMPTY` and a typed null `VT_PTR` as distinct values. |
 | Tagged entity references | Preserve the original slot, spawn incarnation and lifetime, requiring the referenced entity to remain active. |
+| Tagged Varlist references | Preserve the original registered owner lifetime, including array aliases and cycles; target contents participate only when that owner is separately enrolled. |
 
 Named lookup caches are rebuilt for the replacement storage. Internal node,
 value, string-cache slot, and backing-array addresses are not stable across
@@ -122,11 +123,19 @@ Capture never upgrades a raw address. Restore validates current references and
 the saved references it stages, then rechecks the staged values before commit.
 The entity's fields are not captured or restored by this component.
 
-Other non-null `VT_PTR` values remain rejected, including arrays, scripts,
-screens, files, callback-only borrowed objects and untagged entity addresses.
-Existing raw-pointer APIs retain their ordinary behavior. Capturing an array's
-eligible `Varlist` does not capture other variables holding its raw array
-pointer. Invalid variant types and invalid string representations are rejected.
+[Tagged Varlist references](varlist-checkpoint-references.md) are also accepted
+while their original initialized owner remains registered with the same
+lifetime. Copies preserve identity, including references to self, shared
+children and cyclic arrays. This component captures only its own container;
+references do not implicitly capture the target's contents. Automatic
+simulation capture enrolls every live target separately.
+
+Other non-null `VT_PTR` values remain rejected, including raw array addresses,
+scripts, screens, files, callback-only borrowed objects and untagged entity
+addresses. Checkpoint capture never upgrades a raw pointer. Ordinary array
+APIs can resolve a currently registered raw address without granting it
+checkpoint provenance. Invalid variant types, unknown reference kinds,
+malformed metadata and invalid string representations are rejected.
 
 Numeric handles retain their exact bits without acquiring ownership of the
 resource they identify. For example, restoring a saved RNG node ID still

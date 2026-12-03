@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../gamelib/entity_pool.h"
+#include "../openborscript/varlist_reference.h"
 
 typedef enum VariantType {
 
@@ -25,6 +26,16 @@ typedef enum VariantType {
     VT_PTR         = (1U << 4),   // void*.
     VT_STR         = (1U << 5)    // char*.
 } VARTYPE;
+
+/* Damon V. Caskey - 2026-12-02
+ * Keep pointer provenance separate from the script-visible VT_PTR type and
+ * from identity fields whose zero values can be valid in other registries. */
+enum
+{
+    SCRIPT_REFERENCE_NONE = 0,
+    SCRIPT_REFERENCE_ENTITY = 1,
+    SCRIPT_REFERENCE_VARLIST = 2
+};
 
 /*
 * Script strings are dynamically allocated. This is a policy
@@ -57,11 +68,15 @@ typedef struct ScriptVariant {
     VARTYPE vt;
 
     /* Damon V. Caskey - 2026-12-02
-     * Entity pointers retain their production-time identity independently of
-     * the reusable allocation address. A nonzero lifetime is the explicit
-     * entity-reference tag; all-zero metadata remains an ordinary value.
-     * Keep VT_PTR unchanged for existing script and native API signatures. */
-    s_entity_reference entity_ref;
+     * Pointer producers preserve their original owner identity independently
+     * of reusable allocation addresses. Share stamp storage so adding a new
+     * owner kind costs four bytes, not another identity in every variant. */
+    uint32_t reference_kind;
+    union
+    {
+        s_entity_reference entity_ref;
+        s_varlist_reference varlist_ref;
+    };
 } ScriptVariant;
 
 typedef struct ScriptVariantStringView {
@@ -101,16 +116,23 @@ void ScriptVariant_Clear(ScriptVariant *var);
 void ScriptVariant_Init(ScriptVariant *var);
 void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild ); // faster in some situations
 void ScriptVariant_ChangeType(ScriptVariant *var, VARTYPE cvt);
-/* Explicit entity producers stamp the current registered incarnation before
+/* Explicit producers stamp the current registered owner lifetime before
  * replacing an initialized value. NULL creates an ordinary typed null; a
  * rejected non-NULL pointer leaves the destination unchanged. Copies retain
  * the original stamp, including a stale one, and never renew its lifetime.
  * Validation resolves registry metadata before inspecting the saved pointer;
  * ordinary untagged values remain valid for legacy native calls. Checkpoint
- * eligibility is narrower: only typed null or a valid stamped entity pointer.
+ * eligibility is narrower: only typed null or a valid stamped owner pointer.
  */
 HRESULT ScriptVariant_SetEntity(ScriptVariant *value, struct entity *entity);
 bool ScriptVariant_IsEntityReference(const ScriptVariant *value);
+HRESULT ScriptVariant_SetVarlist(ScriptVariant *value, struct s_varlist *varlist);
+bool ScriptVariant_IsVarlistReference(const ScriptVariant *value);
+/* Tagged values must retain their exact live lifetime. Untagged legacy
+ * handles may find a live registered address without gaining a stamp. */
+struct s_varlist *ScriptVariant_GetVarlist(const ScriptVariant *value);
+bool ScriptVariant_ValidateReference(const ScriptVariant *value);
+/* Compatibility entry point also validates every supported reference kind. */
 bool ScriptVariant_ValidateEntityReference(const ScriptVariant *value);
 bool ScriptVariant_IsCheckpointSafeReference(const ScriptVariant *value);
 /*

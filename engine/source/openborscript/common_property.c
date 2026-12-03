@@ -314,6 +314,13 @@ HRESULT property_access_get_member(const s_property_access_map* property_map, Sc
     {
         return ScriptVariant_SetEntity(pretvar, *(entity **)property_map->field);
     }
+    /* Damon V. Caskey - 2026-12-02
+     * Establish container identity only at the typed property producer. */
+    if(property_map->type == VT_PTR &&
+       (property_map->config_flags & PROPERTY_ACCESS_CONFIG_VARLIST_REFERENCE))
+    {
+        return ScriptVariant_SetVarlist(pretvar, *(Varlist **)property_map->field);
+    }
 
     ScriptVariant_ChangeType(pretvar, property_map->type);
 

@@ -1124,18 +1124,23 @@ HRESULT system_clearglobalvar(ScriptVariant **varlist , ScriptVariant **pretvar,
 //free();
 HRESULT system_free(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
+    void *object;
     *pretvar = NULL;
-    if(paramCount < 1)
+    /* Damon V. Caskey - 2026-12-02
+     * Validate retained identity before even comparing heap addresses. An old
+     * typed container handle must never free a replacement at its address. */
+    if(paramCount < 1 || !varlist || !varlist[0] ||
+       varlist[0]->vt != VT_PTR || !ScriptVariant_ValidateReference(varlist[0]))
     {
         return E_FAIL;
     }
-    if(List_Includes(&scriptheap, varlist[0]->ptrVal))
+    object = varlist[0]->ptrVal;
+    if(List_Includes(&scriptheap, object))
     {
         _freeheapnode(List_Retrieve(&scriptheap));
-        // a script's ondestroy() may free something else and change the list
-        // position, so set the position to this variant again
-        List_Includes(&scriptheap, varlist[0]->ptrVal);
-        List_Remove(&scriptheap);
+        /* Destruction may change the heap position or invalidate the argument
+         * storage. Use the saved address without reading the argument again. */
+        if(List_Includes(&scriptheap, object)) List_Remove(&scriptheap);
         return S_OK;
     }
     return E_FAIL;
@@ -14661,23 +14666,32 @@ HRESULT openbor_array(ScriptVariant **varlist , ScriptVariant **pretvar, int par
     LONG size;
     Varlist *array;
 
-    if(paramCount < 1 || FAILED(ScriptVariant_IntegerValue(varlist[0], &size)) || size < 0)
+    if(paramCount < 1 || !varlist || !varlist[0] ||
+       FAILED(ScriptVariant_IntegerValue(varlist[0], &size)) || size < 0)
     {
         printf("Function requires 1 positive int value: array(int size)\n");
         goto array_error;
     }
 
-    ScriptVariant_ChangeType(*pretvar, VT_PTR);
     array = malloc(sizeof(*array));
-    (*pretvar)->ptrVal = (VOID *)array;
 
-    if((*pretvar)->ptrVal == NULL)
+    if(array == NULL)
     {
         printf("Not enough memory: array(%d)\n", (int)size);
         goto array_error;
     }
 
     Varlist_Init(array, size);
+
+    /* Damon V. Caskey - 2026-12-02
+     * Publish the handle only after initialization enrolls its live owner.
+     * Failed identity capture leaves no untracked allocation in scriptheap. */
+    if(FAILED(ScriptVariant_SetVarlist(*pretvar, array)))
+    {
+        Varlist_Clear(array);
+        free(array);
+        goto array_error;
+    }
 
     List_InsertAfter(&scriptheap, (void *)(array), "openbor_array");
     return S_OK;
@@ -14691,7 +14705,7 @@ array_error:
 HRESULT openbor_size(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     Varlist *array;
-    if(paramCount < 1 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 1 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto size_error;
     }
@@ -14721,7 +14735,7 @@ HRESULT openbor_get(ScriptVariant **varlist , ScriptVariant **pretvar, int param
     Varlist *array;
     LONG ltemp;
 
-    if(paramCount < 2 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 2 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto get_error;
     }
@@ -14762,7 +14776,7 @@ HRESULT openbor_set(ScriptVariant **varlist , ScriptVariant **pretvar, int param
     LONG ltemp;
 
     *pretvar = NULL;
-    if(paramCount < 3 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 3 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto set_error;
     }
@@ -14794,7 +14808,7 @@ HRESULT openbor_delete(ScriptVariant **varlist , ScriptVariant **pretvar, int pa
     LONG index;
 
     *pretvar = NULL;
-    if(paramCount < 2 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 2 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto set_error;
     }
@@ -14819,14 +14833,14 @@ set_error:
     return E_FAIL;
 }
 
-//add(array, index); // By White Dragon
+//add(array, index, value); // By White Dragon
 HRESULT openbor_add(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     Varlist *array;
     LONG index;
 
     *pretvar = NULL;
-    if(paramCount < 2 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 3 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto add_error;
     }
@@ -14847,7 +14861,7 @@ HRESULT openbor_add(ScriptVariant **varlist , ScriptVariant **pretvar, int param
     return S_OK;
 
 add_error:
-    printf("Function requires 1 array handle and 1 int value (index): add(array, index)\n");
+    printf("Function requires 1 array handle, 1 int value and 1 value: add(array, index, value)\n");
     return E_FAIL;
 }
 
@@ -14855,7 +14869,7 @@ add_error:
 HRESULT openbor_reset(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     Varlist *array;
-    if(paramCount < 1 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 1 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto reset_error;
     }
@@ -14875,7 +14889,7 @@ reset_error:
 HRESULT openbor_next(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     Varlist *array;
-    if(paramCount < 1 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 1 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto next_error;
     }
@@ -14894,7 +14908,7 @@ next_error:
 HRESULT openbor_previous(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     Varlist *array;
-    if(paramCount < 1 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 1 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto previous_error;
     }
@@ -14913,7 +14927,7 @@ previous_error:
 HRESULT openbor_islast(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     Varlist *array;
-    if(paramCount < 1 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 1 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto islast_error;
     }
@@ -14932,7 +14946,7 @@ islast_error:
 HRESULT openbor_isfirst(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     Varlist *array;
-    if(paramCount < 1 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 1 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto isfirst_error;
     }
@@ -14958,21 +14972,16 @@ isfirst_error:
 */ 
 HRESULT openbor_isarray(ScriptVariant** varlist, ScriptVariant** pretvar, int paramCount)
 {
-    int temp_int = 0;
-
-    Varlist* array;
-
-    if (paramCount < 1)
+    int is_array;
+    if(paramCount < 1 || !varlist || !varlist[0])
     {
         goto isarray_error;
     }
-    else if (varlist[0]->vt == VT_PTR) 
-    {
-        temp_int = ((array = (Varlist*)varlist[0]->ptrVal) && array->magic == varlist_magic);
-    }   
-    
+
+    /* Resolve from the trusted live registry before inspecting any owner. */
+    is_array = ScriptVariant_GetVarlist(varlist[0]) != NULL;
     ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
-    (*pretvar)->lVal = (LONG)temp_int;
+    (*pretvar)->lVal = (LONG)is_array;
 
     return S_OK;
 isarray_error:
@@ -14986,7 +14995,7 @@ HRESULT openbor_key(ScriptVariant **varlist , ScriptVariant **pretvar, int param
 {
     char *name;
     Varlist *array;
-    if(paramCount < 1 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 1 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto key_error;
     }
@@ -15014,7 +15023,7 @@ HRESULT openbor_value(ScriptVariant **varlist , ScriptVariant **pretvar, int par
 {
     ScriptVariant *var;
     Varlist *array;
-    if(paramCount < 1 || varlist[0]->vt != VT_PTR || !(array = (Varlist *)varlist[0]->ptrVal) || array->magic != varlist_magic)
+    if(paramCount < 1 || !varlist || !(array = ScriptVariant_GetVarlist(varlist[0])))
     {
         goto value_error;
     }
