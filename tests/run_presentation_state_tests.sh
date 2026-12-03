@@ -81,5 +81,6 @@ pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_presentation_state.c \
+    engine/source/gamelib/entity_pool.c \
     "${test_links[@]}" -lm -o "$test_build_dir/test_presentation_state"
 "$test_build_dir/test_presentation_state"

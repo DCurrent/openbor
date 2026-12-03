@@ -13580,6 +13580,10 @@ static HRESULT openbor_textobj_set_text(
     memcpy(text, string_view.string, string_view.length);
     text[string_view.length] = '\0';
 
+    /* Damon V. Caskey - 2026-12-02
+     * Text storage is not part of the fixed-resource gameplay image. Retire
+     * saved owners before releasing or replacing a borrowed allocation. */
+    entity_checkpoint_resources_changed();
     free(textobj->text);
     textobj->text = text;
 
@@ -13618,6 +13622,7 @@ HRESULT openbor_changetextobjproperty(ScriptVariant **varlist , ScriptVariant **
     }
     else if (ind >= level->numtextobjs)
     {
+        entity_checkpoint_resources_changed();
         __reallocto(level->textobjs, level->numtextobjs, ind + 1);
         level->numtextobjs = ind + 1;
     }
@@ -13636,6 +13641,7 @@ HRESULT openbor_changetextobjproperty(ScriptVariant **varlist , ScriptVariant **
     {
         if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
         {
+            entity_checkpoint_resources_changed();
             level->textobjs[ind].font = (LONG)ltemp;
         }
         else
@@ -13659,6 +13665,7 @@ HRESULT openbor_changetextobjproperty(ScriptVariant **varlist , ScriptVariant **
     {
         if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
         {
+            entity_checkpoint_resources_changed();
             level->textobjs[ind].time = (LONG)ltemp;
         }
         else
@@ -13671,6 +13678,7 @@ HRESULT openbor_changetextobjproperty(ScriptVariant **varlist , ScriptVariant **
     {
         if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
         {
+            entity_checkpoint_resources_changed();
             level->textobjs[ind].position.x = (LONG)ltemp;
         }
         else
@@ -13684,6 +13692,7 @@ HRESULT openbor_changetextobjproperty(ScriptVariant **varlist , ScriptVariant **
     {
         if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
         {
+            entity_checkpoint_resources_changed();
             level->textobjs[ind].position.y = (LONG)ltemp;
         }
         else
@@ -13696,6 +13705,7 @@ HRESULT openbor_changetextobjproperty(ScriptVariant **varlist , ScriptVariant **
     {
         if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
         {
+            entity_checkpoint_resources_changed();
             level->textobjs[ind].position.z = (LONG)ltemp;
         }
         else
@@ -13762,6 +13772,7 @@ HRESULT openbor_settextobj(ScriptVariant **varlist , ScriptVariant **pretvar, in
     }
     else if(ind >= level->numtextobjs)
     {
+        entity_checkpoint_resources_changed();
         __reallocto(level->textobjs, level->numtextobjs, ind + 1);
         level->numtextobjs = ind + 1;
     }
@@ -13832,6 +13843,7 @@ HRESULT openbor_cleartextobj(ScriptVariant **varlist , ScriptVariant **pretvar, 
         return S_OK;
     }
 
+    entity_checkpoint_resources_changed();
     level->textobjs[ind].time = 0;
     level->textobjs[ind].position.x = 0;
     level->textobjs[ind].position.y = 0;
@@ -14079,6 +14091,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->drawmethod.alpha = temp;
         break;
     }
@@ -14088,6 +14101,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->drawmethod.water.amplitude = temp;
         break;
     }
@@ -14097,6 +14111,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->bgspeedratio = temp2;
         break;
     }
@@ -14106,6 +14121,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->enabled = temp;
         break;
     }
@@ -14115,6 +14131,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->neon = temp;
         break;
     }
@@ -14124,6 +14141,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->quake = temp;
         break;
     }
@@ -14133,6 +14151,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->drawmethod.config = temp ? (drawmethod.config | DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY) : (drawmethod.config & ~DRAWMETHOD_CONFIG_BACKGROUND_TRANSPARENCY);
 
         break;
@@ -14143,6 +14162,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->drawmethod.water.watermode = temp3;
         break;
     }
@@ -14153,6 +14173,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->drawmethod.water.wavelength = temp2;
         break;
     }
@@ -14162,6 +14183,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->drawmethod.water.wavespeed = temp2;
         break;
     }
@@ -14171,6 +14193,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->offset.x = temp;
         break;
     }
@@ -14180,6 +14203,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->ratio.x = temp2;
         break;
     }
@@ -14189,6 +14213,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->drawmethod.xrepeat = temp;
         break;
     }
@@ -14198,6 +14223,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->spacing.x = temp;
         break;
     }
@@ -14207,6 +14233,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->z = temp;
         break;
     }
@@ -14216,6 +14243,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->offset.z = temp;
         break;
     }
@@ -14225,6 +14253,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->ratio.z = temp2;
         break;
     }
@@ -14234,6 +14263,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->drawmethod.yrepeat = temp;
         break;
     }
@@ -14243,6 +14273,7 @@ HRESULT _changelayerproperty(s_layer *layer, int propind, ScriptVariant *var)
         {
             return E_FAIL;
         }
+        entity_checkpoint_resources_changed();
         layer->spacing.z = temp;
         break;
     }

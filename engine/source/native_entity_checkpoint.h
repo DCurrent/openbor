@@ -34,9 +34,10 @@ typedef struct s_native_entity_checkpoint_restore s_native_entity_checkpoint_res
  * same through entity_checkpoint_resources_changed(). Script containers remain
  * borrowed: enroll their values with the script checkpoint owners separately.
  *
- * The caller owns the world clock, level/player state, camera, audio, render and
- * host effects. This component does not create a complete world rollback or
- * make arbitrary game ticks safe to execute repeatedly.
+ * Standalone use requires caller coordination with world values. The simulation
+ * coordinator includes native_world_checkpoint for the clock and bounded
+ * level/player/camera state. Audio, rendering and other host effects still
+ * require separate policies. Arbitrary game ticks are not safe to repeat yet.
  */
 int native_entity_checkpoint_capture(s_native_entity_checkpoint **owner);
 int native_entity_checkpoint_restore(const s_native_entity_checkpoint *checkpoint);

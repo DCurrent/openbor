@@ -158,15 +158,16 @@ Incompatible population/resources or entity staging allocation failures report
 
 ## Remaining world responsibility
 
-The world clock remains outside this owner. The caller must establish the
-captured `_time` before coordinated restore because native input still checks
-it. Rewinding entity timers without the matching external clock is not a
-deterministic world restoration.
+The world clock remains outside this individual entity owner. The
+[native gameplay component](native-world-checkpoints.md) now restores it
+atomically with player values, camera/scroller/timer state, level quake and
+other explicit inline values when using the simulation coordinator. No caller
+clock/score/lives reset is needed before coordinated restore. Standalone entity
+restoration still requires coordination with the appropriate world values.
 
-Level state, player score/lives, camera, level quake, text/effects, audio, file
-operations and other host effects remain separately owned. Restoring the
-shared animation quake counter does not undo a level shake or an already
-submitted sound. The caller must enroll every required entity and script
+Text/resource graphs, audio, file operations and other host effects remain
+separately owned. Restoring an animation or level quake does not undo an
+already submitted sound. The caller must enroll every required entity and script
 Varlist explicitly; native entities do not silently add their containers to
 the manifest. Forward input collection and queued future packets retain their
 existing ownership.
@@ -192,8 +193,9 @@ resource hooks, nonwrapping generations and attack identity exhaustion.
 
 The coordinated continuation fixture executes production movement, animation,
 damage, action and binding functions alongside real input, compiled scripts,
-Varlist storage and RNG. Its external-world helper restores only the clock and
-player-owned values; it never manually rewinds entity fields. Capture/restore
+Varlist storage and RNG. Native gameplay and entity components perform every
+participating rewind; the fixture no longer manually resets the clock or
+player counters before coordinator restoration. Capture/restore
 allocation sweeps and late component rejection compare every participating
 domain and preserve forward input state. These fixtures do not constitute a
 complete interactive module, network session or cross-platform game test.

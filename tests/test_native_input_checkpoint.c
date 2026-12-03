@@ -158,6 +158,12 @@ int native_entity_checkpoint_player_matches(const s_native_entity_checkpoint_res
     (void)plan; (void)reference; (void)playerindex; (void)direction; (void)stalltime; (void)command_time;
     CHECK(0); return 0;
 }
+int native_world_checkpoint_input_matches(const s_native_world_checkpoint_restore *plan,
+    uint64_t time, const void *level_owner, int set)
+{
+    (void)plan; (void)time; (void)level_owner; (void)set;
+    CHECK(0); return 0;
+}
 void execute_input_scripts(int index)
 {
     ++inputall_calls;
@@ -1364,6 +1370,7 @@ typedef enum e_repeat_operation
     REPEAT_NATIVE_PLAN, REPEAT_NATIVE_VALIDATE, REPEAT_APPLIED_PLAN, REPEAT_APPLIED_VALIDATE,
     REPEAT_NATIVE_PLAN_NULL, REPEAT_NATIVE_VALIDATE_NULL,
     REPEAT_APPLIED_PLAN_NULL, REPEAT_APPLIED_VALIDATE_NULL,
+    REPEAT_NATIVE_SIMULATION_PLAN_NULL,
     REPEAT_OPERATION_COUNT
 } e_repeat_operation;
 
@@ -1476,6 +1483,9 @@ static int repeat_operation(void *context)
         case REPEAT_APPLIED_PLAN_NULL:
             CHECK(!control_input_checkpoint_prepare(NULL, NULL, 0, NULL)); break;
         case REPEAT_APPLIED_VALIDATE_NULL: CHECK(!control_input_checkpoint_validate(NULL)); break;
+        case REPEAT_NATIVE_SIMULATION_PLAN_NULL:
+            CHECK(!native_input_checkpoint_prepare_simulation(request->native, NULL, NULL,
+                &request->native_plan)); break;
         default: CHECK(0);
     }
     CHECK(control_input_execution_failed());

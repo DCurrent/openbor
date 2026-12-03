@@ -507,12 +507,14 @@ static void text_lifetime_contract(void)
 {
     s_native_snapshot before, after;
     char *expired, *future;
+    uint64_t resource_epoch;
     fixture_reset();
     set_text(0, 0, "persistent");
     set_text(1, 101, "future");
     set_text(2, 100, "expired");
     set_text(3, 101, NULL);
     expired = text_objects[2].text; future = text_objects[1].text;
+    resource_epoch = entity_checkpoint_resource_epoch();
     snapshot_native(&before);
     draw_textobjs();
     CHECK(queue.count == 2 && strcmp(queue.items[0].text, "persistent") == 0);
@@ -521,7 +523,9 @@ static void text_lifetime_contract(void)
     snapshot_native(&after);
     compare_native(&before, &after);
     CHECK(text_objects[2].text == expired && text_objects[1].text == future && text_frees == 0);
+    CHECK(entity_checkpoint_resource_epoch() == resource_epoch);
     expire_textobjs();
+    CHECK(entity_checkpoint_resource_epoch() != resource_epoch);
     CHECK(text_frees == 1 && !text_objects[2].text && !text_objects[2].time);
     CHECK(!text_objects[2].font && !text_objects[2].position.x && !text_objects[2].position.y && !text_objects[2].position.z);
     CHECK(text_objects[2].meta_tag == 92 && text_objects[2].meta_data == &text_metadata);
@@ -531,7 +535,9 @@ static void text_lifetime_contract(void)
     CHECK(text_frees == 2 && !text_objects[1].text && !text_objects[1].time);
     CHECK(!text_objects[3].time && !text_objects[3].font && !text_objects[3].position.x);
     CHECK(text_objects[3].meta_tag == 93 && text_objects[3].meta_data == &text_metadata);
+    resource_epoch = entity_checkpoint_resource_epoch();
     expire_textobjs();
+    CHECK(entity_checkpoint_resource_epoch() == resource_epoch);
     queue_reset(); draw_textobjs();
     CHECK(text_frees == 2 && queue.count == 1 && strcmp(queue.items[0].text, "persistent") == 0);
     level = NULL;

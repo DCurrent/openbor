@@ -287,6 +287,7 @@ HRESULT openbor_set_set_property(ScriptVariant **varlist, ScriptVariant **pretva
     {
         case SET_PROPERTY_LEVELSET_COLLECTION:
 
+            entity_checkpoint_resources_changed();
             handle->levelorder = (s_level_entry *)varlist[ARG_VALUE]->ptrVal;
 
             break;
@@ -951,6 +952,10 @@ HRESULT openbor_get_level_property(ScriptVariant **varlist, ScriptVariant **pret
 // Access level property by handle (pointer).
 //
 // set_level_property(void handle, int property, value)
+/* Damon V. Caskey - 2026-12-02
+ * Inline gameplay values can rewind. Collection shapes, borrowed names and
+ * script ownership must instead retire the retained resource window before
+ * mutation, including a temporary replacement later changed back. */
 HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
     #define SELF_NAME           "set_level_property(void handle, int property, value)"
@@ -1033,6 +1038,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->basemaps = (s_basemap *)arg_value->ptrVal;
             break;
 
@@ -1043,6 +1049,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numbasemaps = temp_int;
             break;
 
@@ -1172,6 +1179,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->holes = (s_terrain *)arg_value->ptrVal;
             break;
 
@@ -1182,6 +1190,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numholes = temp_int;
             break;
 
@@ -1192,6 +1201,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->background = (s_layer *)arg_value->ptrVal;
             break;
 
@@ -1202,6 +1212,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->bglayers = (s_layer **)varlist[ARG_VALUE]->ptrVal;
 
             break;
@@ -1213,6 +1224,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numbglayers = temp_int;
             break;
 
@@ -1223,6 +1235,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->layers = (s_layer *)arg_value->ptrVal;
             break;
 
@@ -1233,6 +1246,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numlayers = temp_int;
             break;
 
@@ -1243,6 +1257,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->fglayers = (s_layer **)arg_value->ptrVal;
             break;
 
@@ -1253,6 +1268,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numfglayers = temp_int;
             break;
 
@@ -1263,6 +1279,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->frontpanels = (s_layer **)arg_value->ptrVal;
             break;
 
@@ -1273,6 +1290,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numfrontpanels = temp_int;
             break;
 
@@ -1283,6 +1301,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->genericlayers = (s_layer **)arg_value->ptrVal;
             break;
 
@@ -1293,6 +1312,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numgenericlayers = temp_int;
             break;
 
@@ -1303,6 +1323,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->panels = (VOID *)arg_value->ptrVal;
             break;
 
@@ -1313,6 +1334,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numpanels = temp_int;
             break;
 
@@ -1323,6 +1345,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->layersref = (s_layer *)arg_value->ptrVal;
             break;
 
@@ -1333,6 +1356,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numlayersref = temp_int;
             break;
 
@@ -1343,6 +1367,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->waters = (s_layer **)arg_value->ptrVal;
             break;
 
@@ -1353,6 +1378,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numwaters = temp_int;
             break;
 
@@ -1392,6 +1418,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
             {
                 goto error_local;
             }
+            entity_checkpoint_resources_changed();
             strcpy(handle->name, (char *)StrCache_Get(arg_value->strVal));
             break;
 
@@ -1418,6 +1445,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->palettes = (VOID *)arg_value->ptrVal;
             break;
 
@@ -1428,6 +1456,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numpalettes = temp_int;
             break;
 
@@ -1478,6 +1507,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->endlevel_script = *(Script *)arg_value->ptrVal;
             break;
 
@@ -1487,6 +1517,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
             {
                 goto error_local;
             }
+            entity_checkpoint_resources_changed();
             handle->level_script = *(Script *)arg_value->ptrVal;
             break;
 
@@ -1497,6 +1528,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->key_script = *(Script *)arg_value->ptrVal;
             break;
 
@@ -1507,6 +1539,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->update_logic_script = *(Script *)arg_value->ptrVal;
             break;
 
@@ -1517,6 +1550,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->update_script = *(Script *)arg_value->ptrVal;
             break;
 
@@ -1527,6 +1561,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->updated_logic_script = *(Script *)arg_value->ptrVal;
             break;
 
@@ -1537,6 +1572,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->updated_script = *(Script *)arg_value->ptrVal;
             break;
 
@@ -1577,6 +1613,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->spawnpoints = (s_spawn_entry *)arg_value->ptrVal;
             break;
 
@@ -1587,6 +1624,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numspawns = temp_int;
             break;
 
@@ -1597,6 +1635,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->spawn = (s_axis_principal_float *)arg_value->ptrVal;
             break;
 
@@ -1617,6 +1656,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->textobjs = (s_textobj *)arg_value->ptrVal;
             break;
 
@@ -1627,6 +1667,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numtextobjs = temp_int;
             break;
 
@@ -1709,6 +1750,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
                 goto error_local;
             }
 
+            entity_checkpoint_resources_changed();
             handle->numwalls = temp_int;
             break;
 
@@ -2300,6 +2342,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
     case _lp_basemap:
         if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[1], &ltemp)) && ltemp >= 0)
         {
+            entity_checkpoint_resources_changed();
             if(ltemp >= level->numbasemaps)
             {
                 __reallocto(level->basemaps, level->numbasemaps, ltemp + 1);
@@ -2392,6 +2435,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
                 goto clperror;
             }
 
+            entity_checkpoint_resources_changed();
             if(ltemp >= level->numholes)
             {
                 __reallocto(level->holes, level->numholes, ltemp + 1);
@@ -2470,6 +2514,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
                 goto clperror;
             }
 
+            entity_checkpoint_resources_changed();
             if(ltemp >= level->numwalls)
             {
                 __reallocto(level->walls, level->numwalls, ltemp + 1);

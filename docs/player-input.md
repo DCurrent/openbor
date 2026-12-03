@@ -328,13 +328,16 @@ these checks do not run on an Android device or rewind a complete game world.
 
 The [simulation checkpoint coordinator](simulation-checkpoints.md) stages this
 input owner together with [native entity state](native-entity-checkpoints.md),
-explicitly enrolled variable containers, all compiled interpreters and RNG.
+[native gameplay values](native-world-checkpoints.md), explicitly enrolled
+variable containers, all compiled interpreters and RNG.
 It validates every component before committing any live state. Its entity-aware
 input preparation checks facing, `stalltime` and overlapping `command_time`
 against the prepared entity image without publishing it early. Separately
 captured images must agree on these values. Standalone input APIs retain their
-strict live-world checks. The captured clock, level/set and player association
-still belong to the caller's external world preparation.
+strict live-world checks. The combined projection checks the captured clock
+against the prepared gameplay image and restores it inside the transaction.
+Level/set/stage, fixed resources and player associations remain guards.
+Coordinated callers no longer reset the clock or player counters first.
 
 ### Scoped input repetition
 

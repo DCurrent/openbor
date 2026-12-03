@@ -336,6 +336,10 @@ float               advancey;
 
 float               scrolldx;                       // advancex changed previous loop
 float               scrolldy;                       // advancey .....................
+/* Damon V. Caskey - 2026-12-02
+ * Elevator scrolling alternates between ticks. Keep that phase with native
+ * gameplay state so a checkpoint can restore it without changing the camera. */
+int                 native_world_scroll_phase = 0;
 float               scrollminz;                     // Limit level z-scroll
 float               scrollmaxz;
 float               blockade;                    // Limit x scroll back
@@ -1329,6 +1333,7 @@ struct s_native_input_checkpoint_restore
 {
     const s_native_input_checkpoint *checkpoint;
     const s_native_entity_checkpoint_restore *entities;
+    const s_native_world_checkpoint_restore *world;
     s_input_applied_checkpoint_restore *applied;
     s_playercontrols *controls[MAX_PLAYERS];
 };
@@ -1514,7 +1519,8 @@ failed:
 }
 
 static int native_input_checkpoint_restore_matches(const s_native_input_checkpoint *checkpoint,
-    const s_native_entity_checkpoint_restore *entities)
+    const s_native_entity_checkpoint_restore *entities,
+    const s_native_world_checkpoint_restore *world)
 {
     int index;
     if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
@@ -1523,8 +1529,18 @@ static int native_input_checkpoint_restore_matches(const s_native_input_checkpoi
         return 0;
     }
     if(!checkpoint || !native_input_checkpoint_boundary() ||
-       checkpoint->time != _time || checkpoint->level != level ||
+       checkpoint->level != level ||
        checkpoint->current_set != current_set) return 0;
+    if(world)
+    {
+        /* Damon V. Caskey - 2026-12-02
+         * The prepared world supplies the replacement clock without changing
+         * any live state. Unrelated world snapshots cannot satisfy input's
+         * original boundary merely because their native owners are still live. */
+        if(!native_world_checkpoint_input_matches(world, checkpoint->time,
+            checkpoint->level, checkpoint->current_set)) return 0;
+    }
+    else if(checkpoint->time != _time) return 0;
     if(entities && !native_entity_checkpoint_validate(entities)) return 0;
     for(index = 0; index < MAX_PLAYERS; ++index)
         if(!native_input_checkpoint_world_matches(&checkpoint->players[index], index, entities))
@@ -1556,17 +1572,19 @@ void native_input_checkpoint_discard(s_native_input_checkpoint_restore **owner)
 
 static int native_input_checkpoint_prepare_world(const s_native_input_checkpoint *checkpoint,
     const s_native_entity_checkpoint_restore *entities,
+    const s_native_world_checkpoint_restore *world,
     s_native_input_checkpoint_restore **owner)
 {
     s_native_input_checkpoint_restore *plan;
     int index;
     /* Preserve the existing repeat-scope violation even for an invalid owner
      * argument; ignoring a rejected operation cannot make repetition valid. */
-    if(!native_input_checkpoint_restore_matches(checkpoint, entities) || !owner) return 0;
+    if(!native_input_checkpoint_restore_matches(checkpoint, entities, world) || !owner) return 0;
     plan = (calloc)(1, sizeof(*plan));
     if(!plan) return 0;
     plan->checkpoint = checkpoint;
     plan->entities = entities;
+    plan->world = world;
     for(index = 0; index < MAX_PLAYERS; ++index)
         plan->controls[index] = playercontrolpointers[index];
     if(!control_input_checkpoint_prepare(checkpoint->applied,
@@ -1583,7 +1601,7 @@ static int native_input_checkpoint_prepare_world(const s_native_input_checkpoint
 int native_input_checkpoint_prepare(const s_native_input_checkpoint *checkpoint,
     s_native_input_checkpoint_restore **owner)
 {
-    return native_input_checkpoint_prepare_world(checkpoint, NULL, owner);
+    return native_input_checkpoint_prepare_world(checkpoint, NULL, NULL, owner);
 }
 
 int native_input_checkpoint_prepare_entities(const s_native_input_checkpoint *checkpoint,
@@ -1596,14 +1614,27 @@ int native_input_checkpoint_prepare_entities(const s_native_input_checkpoint *ch
         (void)native_input_checkpoint_idle();
         return 0;
     }
-    return native_input_checkpoint_prepare_world(checkpoint, entities, owner);
+    return native_input_checkpoint_prepare_world(checkpoint, entities, NULL, owner);
+}
+
+int native_input_checkpoint_prepare_simulation(const s_native_input_checkpoint *checkpoint,
+    const s_native_entity_checkpoint_restore *entities,
+    const s_native_world_checkpoint_restore *world,
+    s_native_input_checkpoint_restore **owner)
+{
+    if(!entities || !world)
+    {
+        (void)native_input_checkpoint_idle();
+        return 0;
+    }
+    return native_input_checkpoint_prepare_world(checkpoint, entities, world, owner);
 }
 
 int native_input_checkpoint_validate(const s_native_input_checkpoint_restore *plan)
 {
     int index;
     if(!native_input_checkpoint_restore_matches(plan ? plan->checkpoint : NULL,
-        plan ? plan->entities : NULL)) return 0;
+        plan ? plan->entities : NULL, plan ? plan->world : NULL)) return 0;
     for(index = 0; index < MAX_PLAYERS; ++index)
         if(plan->controls[index] != playercontrolpointers[index]) return 0;
     return control_input_checkpoint_validate(plan->applied);
@@ -1620,7 +1651,7 @@ void native_input_checkpoint_commit(s_native_input_checkpoint_restore **owner)
 
 int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint)
 {
-    if(!native_input_checkpoint_restore_matches(checkpoint, NULL)) return 0;
+    if(!native_input_checkpoint_restore_matches(checkpoint, NULL, NULL)) return 0;
     /* The immediate wrapper uses the same backend prepare/validate/commit
      * implementation with its stack-backed plan. Keep the established zero-
      * allocation path when working queues fit; no callback or world mutation
@@ -23277,6 +23308,7 @@ void unload_levelorder()
 
     if(levelsets)
     {
+        entity_checkpoint_resources_changed();
         for(i = 0; i < num_difficulties; i++)
         {
             se = levelsets + i;
@@ -23327,6 +23359,7 @@ s_level_entry *add_level(char *filename, s_set_entry *set)
     s_level_entry *le = NULL;
     int Zs[3] = {0, 0, 0};
 
+    entity_checkpoint_resources_changed();
     if(z_coords[0] > 0)
     {
         Zs[0] = z_coords[0];
@@ -23376,6 +23409,7 @@ s_level_entry *add_scene(char *filename, s_set_entry *set)
 {
     s_level_entry *le = NULL;
 
+    entity_checkpoint_resources_changed();
     set->levelorder = realloc(set->levelorder, (++set->numlevels) * sizeof(*set->levelorder));
     le = set->levelorder + set->numlevels - 1;
     memset(le, 0, sizeof(*le));
@@ -23393,6 +23427,7 @@ s_level_entry *add_select(char *filename, s_set_entry *set)
 {
     s_level_entry *le = NULL;
 
+    entity_checkpoint_resources_changed();
     set->levelorder = realloc(set->levelorder, (++set->numlevels) * sizeof(*set->levelorder));
     le = set->levelorder + set->numlevels - 1;
     memset(le, 0, sizeof(*le));
@@ -23411,6 +23446,7 @@ s_level_entry *add_skipselect(ArgList arglist, s_set_entry *set)
     char *arg;
     int i = 0;
 
+    entity_checkpoint_resources_changed();
     set->levelorder = realloc(set->levelorder, (++set->numlevels) * sizeof(*set->levelorder));
     le = set->levelorder + set->numlevels - 1;
     memset(le, 0, sizeof(*le));
@@ -23555,6 +23591,7 @@ static void _readbarstatus(char *buf, s_barstatus *pstatus)
 s_set_entry *add_set()
 {
     s_set_entry *set = NULL;
+    entity_checkpoint_resources_changed();
     ++num_difficulties;
     if(levelsets)
     {
@@ -24950,6 +24987,7 @@ void unload_level()
 
         printf("Level Unloading: '%s'\n", level->name);
         getRamStatus(BYTES);
+        entity_checkpoint_resources_changed();
         free(level->name);
         level->name = NULL;
         free_level(level);
@@ -25030,6 +25068,7 @@ void unload_level()
 
 static void addhole(float x, float z, float x1, float x2, float x3, float x4, float depth, float alt, int type)
 {
+    entity_checkpoint_resources_changed();
     __realloc(level->holes, level->numholes);
     level->holes[level->numholes].x = x;
     level->holes[level->numholes].z = z;
@@ -25046,6 +25085,7 @@ static void addhole(float x, float z, float x1, float x2, float x3, float x4, fl
 
 static void addwall(float x, float z, float x1, float x2, float x3, float x4, float depth, float alt, int type)
 {
+    entity_checkpoint_resources_changed();
     __realloc(level->walls, level->numwalls);
     level->walls[level->numwalls].x = x;
     level->walls[level->numwalls].z = z;
@@ -25062,6 +25102,7 @@ static void addwall(float x, float z, float x1, float x2, float x3, float x4, fl
 
 static void addbasemap(float rx, float rz, float x_size, float z_size, float min_y, float max_y, int x_cont)
 {
+    entity_checkpoint_resources_changed();
     __realloc(level->basemaps, level->numbasemaps);
     level->numbasemaps++;
     generate_basemap(level->numbasemaps-1, rx, rz, x_size, z_size, min_y, max_y, x_cont);
@@ -25072,6 +25113,8 @@ void generate_basemap(int map_index, float rx, float rz, float x_size, float z_s
 	float delta, y, tmp;
 	int dir = 0;
 
+    /* Retained collision resources are outside native gameplay value images. */
+    entity_checkpoint_resources_changed();
     if(map_index >= level->numbasemaps)
     {
         __reallocto(level->basemaps, level->numbasemaps, map_index + 1);
@@ -51606,7 +51649,6 @@ void update_scroller()
     int numplay = 0; //4player
     float tx = advancex, ty = advancey;
     float rm = -9999, lm = 999999, bm = -9999, tm = 999999; //player boundary box
-    static int scrolladd = 0;
     scrolldx = scrolldy = 0;
     int p_alive = 0;
 
@@ -52060,14 +52102,14 @@ void update_scroller()
         else if(level->scrolldir & (SCROLL_UP | SCROLL_DOWN))
         {
             //advancey += 0.5;
-            if(scrolladd == 1)
+            if(native_world_scroll_phase == 1)
             {
-                scrolladd = 0;
+                native_world_scroll_phase = 0;
                 advancey++;
             }
             else
             {
-                scrolladd++;
+                native_world_scroll_phase++;
             }
             level->pos = (int)advancey;
         }
@@ -53146,6 +53188,7 @@ static void expire_textobjs(void)
 
         if(textobj->time && textobj->time <= _time)
         {
+            entity_checkpoint_resources_changed();
             textobj->time = 0;
             textobj->position.x = 0;
             textobj->position.y = 0;

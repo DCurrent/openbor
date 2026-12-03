@@ -4,8 +4,8 @@
  *
  * Damon V. Caskey
  * 2026-12-02
- * Coordinate native entity state, input, script-value and RNG checkpoint
- * owners at one idle engine boundary. Remaining world state is caller-owned.
+ * Coordinate native world/entity state, input, script-value and RNG checkpoint
+ * owners at one idle engine boundary within fixed resource lifetimes.
  */
 #ifndef SIMULATION_CHECKPOINT_H
 #define SIMULATION_CHECKPOINT_H
@@ -27,7 +27,8 @@ typedef enum e_simulation_checkpoint_result
     SIMULATION_CHECKPOINT_VARIABLES_REJECTED,
     SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED,
     SIMULATION_CHECKPOINT_RNG_REJECTED,
-    SIMULATION_CHECKPOINT_ENTITIES_REJECTED
+    SIMULATION_CHECKPOINT_ENTITIES_REJECTED,
+    SIMULATION_CHECKPOINT_WORLD_REJECTED
 } e_simulation_checkpoint_result;
 
 /*
@@ -60,10 +61,11 @@ typedef enum e_simulation_checkpoint_result
  * Call on the engine thread outside update(), script execution, callbacks and
  * borrowed string views. Existing native-input eligibility applies, including
  * controlled-live input and no active recording/playback session. Restore
- * requires the matching external world/clock to have been prepared by its
- * owner. This checkpoint restores eligible native entity state, including
- * input's facing and shared stalltime dependencies, but does not rewind
- * levels, clocks, player scores/lives or external effects.
+ * includes supported native clock, player and world values within the fixed
+ * level/resource contract in native_world_checkpoint.h. Entity and world
+ * plans satisfy input's clock, facing and shared stalltime dependencies
+ * without publishing them early. Creation/destruction, unsupported resources
+ * and external effects remain outside this transaction.
  *
  * Restore stages every fallible allocation and validates every component
  * before publishing any live value. Rejection leaves all participating logical

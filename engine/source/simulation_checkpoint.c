@@ -4,7 +4,7 @@
  *
  * Damon V. Caskey
  * 2026-12-02
- * One transaction for native entity, input, script and RNG checkpoint owners.
+ * One transaction for native world/entity, input, script and RNG owners.
  * Component restores cannot simply be called in sequence: a later allocation
  * or lifetime rejection would leave the earlier components already rewound.
  * Prepare everything first, validate the whole set, then publish without any
@@ -29,6 +29,7 @@ struct s_simulation_checkpoint
 {
     s_native_input_checkpoint *input;
     s_native_entity_checkpoint *entities;
+    s_native_world_checkpoint *world;
     s_interpreter_checkpoint *interpreters;
     s_random_node_checkpoint *random;
     size_t variable_count;
@@ -85,6 +86,7 @@ void simulation_checkpoint_free(s_simulation_checkpoint **owner)
     random_node_checkpoint_free(&checkpoint->random);
     native_input_checkpoint_free(&checkpoint->input);
     native_entity_checkpoint_free(&checkpoint->entities);
+    native_world_checkpoint_free(&checkpoint->world);
     free(checkpoint);
     *owner = NULL;
 }
@@ -114,6 +116,8 @@ e_simulation_checkpoint_result simulation_checkpoint_capture(
     if(!native_input_checkpoint_capture(&captured->input)) goto failed;
     result = SIMULATION_CHECKPOINT_ENTITIES_REJECTED;
     if(!native_entity_checkpoint_capture(&captured->entities)) goto failed;
+    result = SIMULATION_CHECKPOINT_WORLD_REJECTED;
+    if(!native_world_checkpoint_capture(&captured->world)) goto failed;
     result = SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
     for(index = 0; index < variable_count; ++index)
     {
@@ -141,6 +145,7 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
 {
     s_native_input_checkpoint_restore *input = NULL;
     s_native_entity_checkpoint_restore *entities = NULL;
+    s_native_world_checkpoint_restore *world = NULL;
     s_interpreter_checkpoint_restore *interpreters = NULL;
     s_varlist_checkpoint_restore **prepared = NULL;
     e_simulation_checkpoint_result result;
@@ -163,8 +168,10 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
     if(!native_input_checkpoint_idle()) goto finished;
     result = SIMULATION_CHECKPOINT_ENTITIES_REJECTED;
     if(!native_entity_checkpoint_prepare(checkpoint->entities, &entities)) goto finished;
+    result = SIMULATION_CHECKPOINT_WORLD_REJECTED;
+    if(!native_world_checkpoint_prepare(checkpoint->world, &world)) goto finished;
     result = SIMULATION_CHECKPOINT_INPUT_REJECTED;
-    if(!native_input_checkpoint_prepare_entities(checkpoint->input, entities, &input)) goto finished;
+    if(!native_input_checkpoint_prepare_simulation(checkpoint->input, entities, world, &input)) goto finished;
     if(variable_count)
     {
         prepared = (calloc)(variable_count, sizeof(*prepared));
@@ -195,6 +202,8 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
      */
     result = SIMULATION_CHECKPOINT_ENTITIES_REJECTED;
     if(!native_entity_checkpoint_validate(entities)) goto finished;
+    result = SIMULATION_CHECKPOINT_WORLD_REJECTED;
+    if(!native_world_checkpoint_validate(world)) goto finished;
     result = SIMULATION_CHECKPOINT_INPUT_REJECTED;
     if(!native_input_checkpoint_validate(input)) goto finished;
     result = SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
@@ -213,10 +222,11 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
     Interpreter_Checkpoint_Commit(&interpreters);
     random_node_checkpoint_commit(checkpoint->random);
     native_input_checkpoint_commit(&input);
-    /* Input borrows the entity plan through its final validation/commit.
-     * Publish entities last; their captured command_time agrees with input's
-     * value because both owners were captured at the same idle boundary. */
+    /* Input borrows both plans through its final validation/commit. Entity
+     * command_time agrees with input's captured expiration. Publish world
+     * values, including the clock, after consuming the input projection. */
     native_entity_checkpoint_commit(&entities);
+    native_world_checkpoint_commit(&world);
     result = SIMULATION_CHECKPOINT_OK;
 
 finished:
@@ -229,6 +239,7 @@ finished:
     Interpreter_Checkpoint_Discard(&interpreters);
     native_input_checkpoint_discard(&input);
     native_entity_checkpoint_discard(&entities);
+    native_world_checkpoint_discard(&world);
     return result;
 }
 
@@ -244,6 +255,7 @@ const char *simulation_checkpoint_result_name(e_simulation_checkpoint_result res
     case SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED: return "interpreter checkpoint rejected";
     case SIMULATION_CHECKPOINT_RNG_REJECTED: return "RNG checkpoint rejected";
     case SIMULATION_CHECKPOINT_ENTITIES_REJECTED: return "native entity checkpoint rejected";
+    case SIMULATION_CHECKPOINT_WORLD_REJECTED: return "native world checkpoint rejected";
     default: return "unknown checkpoint result";
     }
 }

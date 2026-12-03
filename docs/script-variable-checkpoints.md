@@ -161,8 +161,9 @@ provide an atomic world restore: a later component can reject after an earlier
 one succeeds. The [simulation checkpoint coordinator](simulation-checkpoints.md)
 now prepares and validates an explicit manifest of these containers together
 with input, [fixed-population native entity state](native-entity-checkpoints.md),
-every compiled interpreter and RNG, then commits all participating components
-without further failure points. Matching external world state and stable outer
+[fixed-level gameplay values](native-world-checkpoints.md), every compiled
+interpreter and RNG, then commits all participating components without further
+failure points. Matching external resources and stable outer
 owner lifetimes remain the caller's responsibility. Entity containers still
 require explicit enrollment in the Varlist manifest.
 

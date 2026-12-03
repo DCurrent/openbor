@@ -77,6 +77,12 @@ jobs:
       if: runner.os == 'Linux'
       shell: bash
       run: bash tests/run_native_entity_checkpoint_tests.sh
+    - name: Native fixed-level gameplay checkpoint regression tests
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        bash tests/run_native_world_checkpoint_tests.sh
+        bash tests/run_native_world_resource_guard_tests.sh
     - name: Native script variable checkpoint regression tests
       if: runner.os == 'Linux'
       shell: bash

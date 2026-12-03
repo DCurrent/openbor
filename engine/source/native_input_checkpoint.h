@@ -11,6 +11,7 @@
 #define OPENBOR_NATIVE_INPUT_CHECKPOINT_H
 
 #include "native_entity_checkpoint.h"
+#include "native_world_checkpoint.h"
 
 typedef struct s_native_input_checkpoint s_native_input_checkpoint;
 typedef struct s_native_input_checkpoint_restore s_native_input_checkpoint_restore;
@@ -68,6 +69,18 @@ int native_input_checkpoint_prepare(const s_native_input_checkpoint *checkpoint,
  * Standalone prepare/restore retain their strict matching-world behavior. */
 int native_input_checkpoint_prepare_entities(const s_native_input_checkpoint *checkpoint,
     const s_native_entity_checkpoint_restore *entities,
+    s_native_input_checkpoint_restore **owner);
+/* Damon V. Caskey - 2026-12-02
+ * Coordinate input with both prepared native entity and world state. The
+ * saved clock, level and set must match the validated world projection;
+ * preparing input never changes the live clock to make a guard succeed.
+ * Both plans are borrowed until input commit/discard. Commit input before
+ * consuming either plan, then publish their values in the same idle,
+ * callback-free transaction. Existing standalone/entity-only preparation
+ * retains its matching live-clock requirement. */
+int native_input_checkpoint_prepare_simulation(const s_native_input_checkpoint *checkpoint,
+    const s_native_entity_checkpoint_restore *entities,
+    const s_native_world_checkpoint_restore *world,
     s_native_input_checkpoint_restore **owner);
 int native_input_checkpoint_validate(const s_native_input_checkpoint_restore *plan);
 void native_input_checkpoint_commit(s_native_input_checkpoint_restore **owner);

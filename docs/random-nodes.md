@@ -194,10 +194,11 @@ cannot undo their structural effects. There is no script checkpoint command.
 
 The [simulation checkpoint coordinator](simulation-checkpoints.md) now includes
 this owner with native/applied input, [native entity state](native-entity-checkpoints.md),
-an explicit variable-container manifest and every compiled interpreter. It validates the RNG registry before any
+[fixed-level gameplay values](native-world-checkpoints.md), an explicit
+variable-container manifest and every compiled interpreter. It validates the RNG registry before any
 component commits. The saved RNG checkpoint already owns its replacement
 states, so this split validation/commit remains allocation-free. Matching
-world state and stable registry membership remain prerequisites.
+external resources and stable registry membership remain prerequisites.
 
 [Native script variable checkpoints](script-variable-checkpoints.md) provide
 the separate owned-container restore used alongside this RNG owner in the

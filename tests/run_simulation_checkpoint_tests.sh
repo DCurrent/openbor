@@ -174,6 +174,7 @@ PY
 test_sources=(tests/test_simulation_checkpoint.c
     engine/source/simulation_checkpoint.c
     engine/source/native_entity_checkpoint.c
+    engine/source/native_world_checkpoint.c
     engine/source/openborscript/varlist_checkpoint.c
     engine/source/scriptlib/InterpreterCheckpoint.c
     engine/sdl/joysticks.c engine/source/player_input.c engine/source/input_timeline.c
@@ -208,7 +209,7 @@ for test_source in "${test_sources[@]}"; do
     test_objects+=("$test_object")
 done
 "$test_compiler" "${test_objects[@]}" "${test_sdl_libs[@]}" "${test_links[@]}" -o "$test_build_dir/test_simulation_checkpoint"
-test_cases=(continuation capture_failures restore_failures guards entity_plans entities)
+test_cases=(continuation capture_failures restore_failures guards entity_plans world_plans entities)
 if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
 ulimit -c 0
 for test_case in "${test_cases[@]}"; do
