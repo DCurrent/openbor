@@ -32,7 +32,7 @@
 #undef strdup
 
 enum { TRACKED_ALLOCATIONS = 65536, OBSERVATIONS = 64, OBSERVATION_VALUES = 12,
-       IMAGE_LIMIT = 32, MANIFEST_COUNT = 4 };
+       IMAGE_LIMIT = 32, MANIFEST_COUNT = 4, AUTOMATIC_EXTRA_COUNT = 3 };
 static unsigned checks, failure_cases, script_observations;
 static const char *check_case = "setup", *check_component = "fixture";
 static int check_round = -1, check_tick = -1, check_owner = -1, check_slot = -1;
@@ -229,6 +229,10 @@ int max_script_vars = 8, no_nested_script, no_cmd_compatible;
 static List scriptheap;
 static Script input_script, input_alias, event_script;
 static Varlist *manifest[MANIFEST_COUNT];
+static int automatic_variables;
+static Varlist automatic_entity_variables;
+static Script automatic_alias;
+static Varlist *automatic_owners[AUTOMATIC_EXTRA_COUNT];
 static uint64_t fixture_rng, fixture_signal;
 static s_simulation_checkpoint *active_checkpoint;
 static unsigned draw_count, gate_outcomes;
@@ -1277,15 +1281,48 @@ typedef struct s_fixture_world
 typedef struct s_state_image
 {
     s_fixture_image input;
-    s_varlist_image variables[MANIFEST_COUNT];
+    s_varlist_image variables[MANIFEST_COUNT + AUTOMATIC_EXTRA_COUNT];
     s_vm_image interpreters[2];
     uint64_t random[3];
+    uint64_t variable_epoch;
+    size_t variable_count;
 } s_state_image;
 
 static s_fixture_world saved_world;
 static s_forward_image saved_forward;
 static s_input_frame suffix[SUFFIX_COUNT], original_suffix[SUFFIX_COUNT];
 static s_simulation_checkpoint *checkpoint;
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Reuse the same continuation and failure oracle for both enrollment modes.
+ * The extra owners never appear in the explicit manifest: their inclusion
+ * must come from production Varlist registration, including the heap array
+ * and the separately copied script context which shares an interpreter.
+ */
+static int fixture_variable_count(void)
+{
+    return MANIFEST_COUNT + (automatic_variables ? AUTOMATIC_EXTRA_COUNT : 0);
+}
+
+static Varlist *fixture_variable_owner(int index)
+{
+    CHECK(index >= 0 && index < fixture_variable_count());
+    return index < MANIFEST_COUNT ? manifest[index] : automatic_owners[index - MANIFEST_COUNT];
+}
+
+static e_simulation_checkpoint_result capture_fixture(s_simulation_checkpoint **owner)
+{
+    return automatic_variables ? simulation_checkpoint_capture_all(owner)
+        : simulation_checkpoint_capture(owner, manifest, MANIFEST_COUNT);
+}
+
+static e_simulation_checkpoint_result restore_fixture(const s_simulation_checkpoint *owner)
+{
+    return automatic_variables ? simulation_checkpoint_restore_all(owner)
+        : simulation_checkpoint_restore(owner, manifest, MANIFEST_COUNT);
+}
 
 static void world_capture(s_fixture_world *image)
 {
@@ -1303,8 +1340,13 @@ static void take_state_image(s_state_image *image, int identity)
 {
     int index;
     memset(image, 0, sizeof(*image)); image_capture(&image->input, !identity);
-    for(index = 0; index < MANIFEST_COUNT; ++index)
-        take_var_image(&image->variables[index], manifest[index]);
+    for(index = 0; index < fixture_variable_count(); ++index)
+        take_var_image(&image->variables[index], fixture_variable_owner(index));
+    if(automatic_variables)
+    {
+        image->variable_epoch = Varlist_Checkpoint_RegistryEpoch();
+        image->variable_count = Varlist_Checkpoint_RegistryCount();
+    }
     take_vm_image(&image->interpreters[0], input_script.pinterpreter);
     take_vm_image(&image->interpreters[1], event_script.pinterpreter);
     CHECK(random_node_get_state(RANDOM_NODE_GAMEPLAY, &image->random[0]));
@@ -1319,10 +1361,15 @@ static void compare_state_image(const s_state_image *image, int identity)
     check_component = "native/applied input"; check_owner = -1;
     image_matches(&image->input, !identity);
     check_component = "Varlist";
-    for(index = 0; index < MANIFEST_COUNT; ++index)
+    for(index = 0; index < fixture_variable_count(); ++index)
     {
         check_owner = index;
-        compare_var_image(&image->variables[index], manifest[index], identity);
+        compare_var_image(&image->variables[index], fixture_variable_owner(index), identity);
+    }
+    if(automatic_variables)
+    {
+        CHECK(image->variable_epoch == Varlist_Checkpoint_RegistryEpoch());
+        CHECK(image->variable_count == Varlist_Checkpoint_RegistryCount());
     }
     check_component = "interpreter"; check_owner = 0;
     compare_vm_image(&image->interpreters[0], identity);
@@ -1338,7 +1385,7 @@ static void compare_state_image(const s_state_image *image, int identity)
 static void release_state_image(s_state_image *image)
 {
     int index;
-    for(index = 0; index < MANIFEST_COUNT; ++index) release_var_image(&image->variables[index]);
+    for(index = 0; index < fixture_variable_count(); ++index) release_var_image(&image->variables[index]);
     for(index = 0; index < 2; ++index) release_vm_image(&image->interpreters[index]);
     memset(image, 0, sizeof(*image));
 }
@@ -1385,10 +1432,10 @@ static HRESULT fixture_probe(ScriptVariant **arguments, ScriptVariant **result, 
     if(active_checkpoint)
     {
         s_simulation_checkpoint *owner = active_checkpoint;
-        CHECK(simulation_checkpoint_capture(&active_checkpoint, manifest, MANIFEST_COUNT)
+        CHECK(capture_fixture(&active_checkpoint)
             == SIMULATION_CHECKPOINT_INPUT_REJECTED);
         CHECK(active_checkpoint == owner);
-        CHECK(simulation_checkpoint_restore(active_checkpoint, manifest, MANIFEST_COUNT)
+        CHECK(restore_fixture(active_checkpoint)
             == SIMULATION_CHECKPOINT_INPUT_REJECTED);
         ++active_probes;
     }
@@ -1448,7 +1495,7 @@ static void update_internal(int ingame, int usevwait)
 {
     (void)ingame; (void)usevwait; ++update_calls;
     CHECK(native_input_update_depth);
-    CHECK(simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT)
+    CHECK(restore_fixture(checkpoint)
         == SIMULATION_CHECKPOINT_INPUT_REJECTED);
 }
 
@@ -1489,6 +1536,53 @@ static void seed_variables(Varlist *list, int count)
     CHECK(ScriptVariant_TrySetString(&value, "retained variable", 17));
     CHECK(Varlist_SetByIndex(list, 5, &value));
     ScriptVariant_Clear(&value);
+}
+
+static void setup_automatic_variables(void)
+{
+    ScriptVariant size = integer_value(8), result;
+    ScriptVariant *arguments[] = {&size}, *returned = &result;
+    size_t index;
+    ScriptVariant_Init(&result);
+    Varlist_Init(&automatic_entity_variables, 8);
+    fixture_entities[1].varlist = &automatic_entity_variables;
+    automatic_owners[0] = &automatic_entity_variables;
+    CHECK(openbor_array(arguments, &returned, 1) == S_OK);
+    CHECK(returned == &result && result.vt == VT_PTR && result.ptrVal);
+    automatic_owners[1] = result.ptrVal;
+    /* Keeping the array in the native fixture avoids an unsupported raw
+     * handle in saved script values; its contents are still real heap data. */
+    ScriptVariant_Clear(&result);
+    Script_Init(&automatic_alias, NULL, NULL, 1);
+    Script_Copy(&automatic_alias, &input_script, 0);
+    automatic_owners[2] = automatic_alias.varlist;
+    CHECK(automatic_alias.pinterpreter == input_script.pinterpreter);
+    CHECK(!automatic_alias.interpreterowner);
+    for(index = 0; index < AUTOMATIC_EXTRA_COUNT; ++index)
+        seed_variables(automatic_owners[index], 2000 + (int)index * 1000);
+    CHECK(Varlist_Checkpoint_RegistryCount() == MANIFEST_COUNT + AUTOMATIC_EXTRA_COUNT);
+}
+
+static void advance_automatic_variables(int step)
+{
+    int index;
+    unsigned before = draw_count;
+    CHECK(Script_Execute(&automatic_alias));
+    CHECK(draw_count == before + 1);
+    for(index = 0; index < 2; ++index)
+    {
+        ScriptVariant *previous = Varlist_GetByName(automatic_owners[index], "count");
+        ScriptVariant value;
+        CHECK(previous && previous->vt == VT_INTEGER);
+        value = integer_value(previous->lVal + step + 1);
+        CHECK(Varlist_SetByName(automatic_owners[index], "count", &value));
+        CHECK(Varlist_SetByIndex(automatic_owners[index], 6, &value));
+        CHECK(ScriptVariant_SetEntity(&value, &fixture_entities[index]) == S_OK);
+        CHECK(Varlist_SetByIndex(automatic_owners[index], 7, &value));
+        CHECK(ScriptVariant_TrySetString(&value, "advanced automatic owner", 24));
+        CHECK(Varlist_SetByName(automatic_owners[index], "advanced", &value));
+        ScriptVariant_Clear(&value);
+    }
 }
 
 static void reset_trace(void)
@@ -1562,12 +1656,13 @@ static void setup(void)
     CHECK(Varlist_SetByName(&global_var_list, "rng", &value));
     value.ullVal = RANDOM_NODE_AUDIO;
     CHECK(Varlist_SetByName(&global_var_list, "audio_rng", &value));
+    if(automatic_variables) setup_automatic_variables();
     callbacks_enabled = 1; prime_native(); queue_each(100);
     CHECK(script_observations && draw_count);
     world_capture(&saved_world); build_suffix();
-    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
     seed_forward_input();
-    CHECK(simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(restore_fixture(checkpoint) == SIMULATION_CHECKPOINT_OK);
     forward_capture(&saved_forward); push_live_key(SDL_SCANCODE_Z);
     reset_trace();
 }
@@ -1575,7 +1670,7 @@ static void setup(void)
 static void restore_checkpoint(void)
 {
     s_host_counts host = host_counts();
-    CHECK(simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(restore_fixture(checkpoint) == SIMULATION_CHECKPOINT_OK);
     host_unchanged(host); forward_matches(&saved_forward);
     reset_trace();
 }
@@ -1649,6 +1744,7 @@ static void run_tick(int step)
     ++neontable[0];
     reached[0] = !reached[0];
     screen_status ^= IN_SCREEN_SHOW_GO_ARROW;
+    if(automatic_variables) advance_automatic_variables(step);
     ++_time;
 }
 
@@ -1705,7 +1801,7 @@ static void continuation_contract(void)
                 check_component = "fixture";
             }
         }
-        CHECK(gate_outcomes == 3 && draw_count == 2 * SUFFIX_COUNT);
+        CHECK(gate_outcomes == 3 && draw_count == (unsigned)(automatic_variables ? 3 : 2) * SUFFIX_COUNT);
         if(!round)
         {
             events = delivered_count; scripts = script_observations; draws = draw_count;
@@ -1734,7 +1830,7 @@ static void capture_failures_contract(void)
     s_host_counts host;
     take_state_image(&origin, 0); mutate_all(); take_state_image(&changed, 1);
     allocation_begin(0);
-    CHECK(simulation_checkpoint_capture(&temporary, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(capture_fixture(&temporary) == SIMULATION_CHECKPOINT_OK);
     total = allocation_end(); simulation_checkpoint_free(&temporary);
     CHECK(total > 10);
     for(failure = 1; failure <= total; ++failure)
@@ -1742,7 +1838,7 @@ static void capture_failures_contract(void)
         e_simulation_checkpoint_result result;
         references = string_references(); allocations = tracked_count; host = host_counts();
         allocation_begin(failure);
-        result = simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT);
+        result = capture_fixture(&checkpoint);
         CHECK(allocation_end() >= failure);
         CHECK(result > SIMULATION_CHECKPOINT_OK && result <= SIMULATION_CHECKPOINT_WORLD_REJECTED);
         ++rejected[result]; ++failure_cases;
@@ -1760,10 +1856,10 @@ static void capture_failures_contract(void)
     restore_checkpoint(); compare_state_image(&origin, 0);
     /* Replacement succeeds only after all new owners are complete. */
     mutate_all(); release_state_image(&changed); take_state_image(&changed, 0);
-    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
     CHECK(checkpoint != previous);
     CHECK(Script_Execute(&input_script));
-    CHECK(simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(restore_fixture(checkpoint) == SIMULATION_CHECKPOINT_OK);
     compare_state_image(&changed, 0);
     release_state_image(&origin); release_state_image(&changed);
 }
@@ -1779,7 +1875,7 @@ static void restore_failures_contract(void)
      * Existing component fixtures cover cache-growth failures separately. */
     mutate_all(); restore_checkpoint(); mutate_all();
     allocation_begin(0);
-    CHECK(simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(restore_fixture(checkpoint) == SIMULATION_CHECKPOINT_OK);
     total = allocation_end(); CHECK(total > 10);
     mutate_all(); take_state_image(&changed, 1);
     for(failure = 1; failure <= total; ++failure)
@@ -1787,7 +1883,7 @@ static void restore_failures_contract(void)
         e_simulation_checkpoint_result result;
         references = string_references(); host = host_counts();
         allocation_begin(failure);
-        result = simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT);
+        result = restore_fixture(checkpoint);
         CHECK(allocation_end() >= failure);
         CHECK(result > SIMULATION_CHECKPOINT_OK && result <= SIMULATION_CHECKPOINT_WORLD_REJECTED);
         ++rejected[result]; ++failure_cases;
@@ -1810,7 +1906,7 @@ static void restore_refused(e_simulation_checkpoint_result expected)
     s_host_counts host = host_counts();
     size_t references = string_references();
     take_state_image(&image, 1);
-    CHECK(simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT) == expected);
+    CHECK(restore_fixture(checkpoint) == expected);
     compare_state_image(&image, 1); CHECK(string_references() == references);
     host_unchanged(host); forward_matches(&saved_forward); release_state_image(&image);
 }
@@ -1822,7 +1918,7 @@ static void recapture_refused(e_simulation_checkpoint_result expected)
     s_host_counts host = host_counts();
     size_t references = string_references();
     take_state_image(&image, 1);
-    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT) == expected);
+    CHECK(capture_fixture(&checkpoint) == expected);
     CHECK(checkpoint == previous); compare_state_image(&image, 1);
     CHECK(string_references() == references); host_unchanged(host);
     forward_matches(&saved_forward); release_state_image(&image);
@@ -1873,7 +1969,7 @@ static void guards_contract(void)
     mutate_all();
     ++_time;
     CHECK(!native_input_checkpoint_restore(strict_input));
-    CHECK(simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(restore_fixture(checkpoint) == SIMULATION_CHECKPOINT_OK);
     CHECK(_time == saved_world.time);
     mutate_all();
     fixture_entities[0].direction = DIRECTION_LEFT;
@@ -1934,18 +2030,165 @@ static void guards_contract(void)
      * values together, preserving the current state rather than the capture. */
     mutate_all(); transient_rng = random_node_create(123); CHECK(transient_rng != RANDOM_NODE_NONE);
     CHECK(random_node_destroy(transient_rng)); restore_refused(SIMULATION_CHECKPOINT_RNG_REJECTED);
-    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
     Interpreter_Init(&transient, "transient-checkpoint-owner", &theFunctionList);
     recapture_refused(SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED);
     Interpreter_Clear(&transient);
     restore_refused(SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED);
-    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_OK);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
     Varlist_Clear(manifest[MANIFEST_COUNT - 1]); Varlist_Init(manifest[MANIFEST_COUNT - 1], 8);
     seed_variables(manifest[MANIFEST_COUNT - 1], 2000);
     restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
     for(index = SIMULATION_CHECKPOINT_OK; index <= SIMULATION_CHECKPOINT_WORLD_REJECTED; ++index)
         CHECK(simulation_checkpoint_result_name((e_simulation_checkpoint_result)index)[0]);
     CHECK(strcmp(simulation_checkpoint_result_name((e_simulation_checkpoint_result)999), "unknown checkpoint result") == 0);
+}
+
+static int invalid_automatic_repeat_operation(void *context)
+{
+    if(context)
+        CHECK(simulation_checkpoint_capture_all(NULL) == SIMULATION_CHECKPOINT_INPUT_REJECTED);
+    else
+        CHECK(simulation_checkpoint_restore_all(NULL) == SIMULATION_CHECKPOINT_INPUT_REJECTED);
+    CHECK(control_input_execution_failed());
+    return 1;
+}
+
+static void automatic_guards_contract(void)
+{
+    static s_state_image origin;
+    s_varlist_image retained;
+    Varlist transient, *removed;
+    s_simulation_checkpoint *manual = NULL;
+    ScriptVariant *slot, saved;
+    uint64_t epoch = Varlist_Checkpoint_RegistryEpoch(), lifetime;
+    size_t count = Varlist_Checkpoint_RegistryCount();
+    int index;
+
+    CHECK(automatic_variables && epoch && count == MANIFEST_COUNT + AUTOMATIC_EXTRA_COUNT);
+    take_state_image(&origin, 1);
+    CHECK(simulation_checkpoint_capture_all(NULL) == SIMULATION_CHECKPOINT_INVALID_ARGUMENT);
+    CHECK(simulation_checkpoint_restore_all(NULL) == SIMULATION_CHECKPOINT_INVALID_ARGUMENT);
+    CHECK(simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT)
+        == SIMULATION_CHECKPOINT_INVALID_ARGUMENT);
+    CHECK(simulation_checkpoint_restore(checkpoint, NULL, 0)
+        == SIMULATION_CHECKPOINT_INVALID_ARGUMENT);
+    CHECK(simulation_checkpoint_capture(&manual, NULL, 0) == SIMULATION_CHECKPOINT_OK);
+    CHECK(simulation_checkpoint_restore_all(manual) == SIMULATION_CHECKPOINT_INVALID_ARGUMENT);
+    CHECK(simulation_checkpoint_restore(manual, NULL, 0) == SIMULATION_CHECKPOINT_OK);
+    simulation_checkpoint_free(&manual);
+    compare_state_image(&origin, 0);
+    CHECK(Varlist_Checkpoint_RegistryEpoch() == epoch && Varlist_Checkpoint_RegistryCount() == count);
+    release_state_image(&origin);
+
+    /* Value cleanup retains owner identity. Every live container, including
+     * the omitted entity and heap owners, must return in the same transaction. */
+    take_state_image(&origin, 0);
+    mutate_all();
+    for(index = 0; index < fixture_variable_count(); ++index)
+        Varlist_Cleanup(fixture_variable_owner(index));
+    CHECK(Varlist_Checkpoint_RegistryEpoch() == epoch && Varlist_Checkpoint_RegistryCount() == count);
+    restore_checkpoint();
+    compare_state_image(&origin, 0);
+    release_state_image(&origin);
+
+    /* Automatic enrollment retains the same idle/repeated execution rules,
+     * including malformed calls made from an active compiled callback. */
+    update(1, 0);
+    CHECK(update_calls == 1);
+    active_checkpoint = checkpoint;
+    CHECK(Script_Execute(&input_script));
+    active_checkpoint = NULL;
+    CHECK(active_probes == 1);
+    restore_checkpoint();
+    take_state_image(&origin, 1);
+    CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS,
+        invalid_automatic_repeat_operation, NULL));
+    CHECK(!control_input_run_repeat(playercontrolpointers, MAX_PLAYERS,
+        invalid_automatic_repeat_operation, &transient));
+    compare_state_image(&origin, 1);
+    forward_matches(&saved_forward);
+    release_state_image(&origin);
+
+    /* A registered array's contents are enrolled, but its ordinary raw handle
+     * is not thereby a supported checkpoint reference. Failed replacement
+     * and failed restoration preserve the previous owner and all domains. */
+    slot = global_var_list.vars + 7;
+    saved = *slot;
+    slot->vt = VT_PTR;
+    slot->ptrVal = automatic_owners[1];
+    recapture_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    *slot = saved;
+
+    mutate_all();
+    Varlist_Init(&transient, 8);
+    seed_variables(&transient, 7000);
+    take_var_image(&retained, &transient);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    compare_var_image(&retained, &transient, 1);
+    release_var_image(&retained);
+    Varlist_Clear(&transient);
+    CHECK(Varlist_Checkpoint_RegistryCount() == count);
+    /* Returning to the previous set must not hide the intervening owner. */
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+
+    /* The checkpoint now contains this address. Free it before restore; an
+     * ASan run verifies rejection precedes every retained-owner dereference. */
+    removed = malloc(sizeof(*removed));
+    CHECK(removed);
+    Varlist_Init(removed, 8);
+    seed_variables(removed, 8000);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+    Varlist_Clear(removed);
+    free(removed);
+    mutate_all();
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+
+    /* Reinitialization at the same address has the same directory shape,
+     * but it cannot be mistaken for the captured container lifetime. */
+    Varlist_Init(&transient, 8);
+    seed_variables(&transient, 9000);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+    lifetime = transient.checkpoint_lifetime;
+    Varlist_Clear(&transient);
+    Varlist_Init(&transient, 8);
+    seed_variables(&transient, 10000);
+    CHECK(transient.checkpoint_lifetime != lifetime);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    Varlist_Clear(&transient);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+
+    /* Native ownership rebinding retires a lifetime without moving storage.
+     * Complete enrollment rejects before the entity component follows it. */
+    lifetime = automatic_entity_variables.checkpoint_lifetime;
+    Varlist_Checkpoint_BeginLifetime(&automatic_entity_variables);
+    CHECK(automatic_entity_variables.checkpoint_lifetime != lifetime);
+    CHECK(Varlist_Checkpoint_RegistryCount() == count);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+
+    /* Production Script_Copy preserves locals when localclear is zero and
+     * may keep the same shared VM, yet changes the context which owns them. */
+    take_var_image(&retained, automatic_alias.varlist);
+    lifetime = automatic_alias.varlist->checkpoint_lifetime;
+    Script_Copy(&automatic_alias, &input_script, 0);
+    CHECK(automatic_alias.varlist->checkpoint_lifetime != lifetime);
+    CHECK(automatic_alias.pinterpreter == input_script.pinterpreter);
+    retained.lifetime = automatic_alias.varlist->checkpoint_lifetime;
+    compare_var_image(&retained, automatic_alias.varlist, 1);
+    release_var_image(&retained);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+
+    Script_Clear(&automatic_alias, 0);
+    CHECK(!automatic_alias.initialized && automatic_alias.varlist == automatic_owners[2]);
+    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    CHECK(capture_fixture(&checkpoint) == SIMULATION_CHECKPOINT_OK);
+    CHECK(restore_fixture(checkpoint) == SIMULATION_CHECKPOINT_OK);
+    CHECK(Varlist_Checkpoint_RegistryCount() == count);
 }
 
 /* Input's proposed-world path must depend on an actual validated entity plan.
@@ -2173,7 +2416,7 @@ static void entity_references_contract(void)
      * incarnation; containers deliberately keep their scalar replacements. */
     CHECK(Script_Execute(&input_script));
     CHECK(ScriptVariant_SetEntity(&saved, &fixture_reference_entity) == S_OK);
-    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT)
+    CHECK(capture_fixture(&checkpoint)
         == SIMULATION_CHECKPOINT_OK);
     mutate_all();
     entity_pool_end_lifetime(MAX_PLAYERS, &fixture_reference_entity);
@@ -2181,7 +2424,7 @@ static void entity_references_contract(void)
     ent_max = ent_count = MAX_PLAYERS;
     clear_entity_values();
     restore_refused(SIMULATION_CHECKPOINT_ENTITIES_REJECTED);
-    CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT)
+    CHECK(capture_fixture(&checkpoint)
         == SIMULATION_CHECKPOINT_OK);
 
     CHECK(Varlist_SetByIndex(manifest[MANIFEST_COUNT - 1], 7, &saved));
@@ -2213,6 +2456,14 @@ static void cleanup(void)
         input_frame_free(&suffix[step]); input_frame_free(&original_suffix[step]);
     }
     forward_free(&saved_forward);
+    if(automatic_variables)
+    {
+        Script_Clear(&automatic_alias, 2);
+        Varlist_Clear(automatic_owners[1]);
+        free(automatic_owners[1]);
+        Varlist_Clear(&automatic_entity_variables);
+        memset(automatic_owners, 0, sizeof(automatic_owners));
+    }
     Script_Clear(&input_alias, 2); Script_Clear(&event_script, 2); Script_Clear(&input_script, 2);
     ImportCache_Clear(); List_Clear(&scriptheap); List_Clear(&theFunctionList);
     Varlist_Clear(&global_var_list); random_node_clear_dynamic(); clear_string_cache();
@@ -2225,11 +2476,14 @@ static void cleanup(void)
 int main(int argc, char **argv)
 {
     size_t baseline = tracked_count;
-    CHECK(argc == 2); check_case = argv[1]; setup();
-    if(strcmp(argv[1], "continuation") == 0) continuation_contract();
-    else if(strcmp(argv[1], "capture_failures") == 0) capture_failures_contract();
-    else if(strcmp(argv[1], "restore_failures") == 0) restore_failures_contract();
+    CHECK(argc == 2); check_case = argv[1];
+    automatic_variables = strncmp(argv[1], "all_", 4) == 0;
+    setup();
+    if(strcmp(argv[1], "continuation") == 0 || strcmp(argv[1], "all_continuation") == 0) continuation_contract();
+    else if(strcmp(argv[1], "capture_failures") == 0 || strcmp(argv[1], "all_capture_failures") == 0) capture_failures_contract();
+    else if(strcmp(argv[1], "restore_failures") == 0 || strcmp(argv[1], "all_restore_failures") == 0) restore_failures_contract();
     else if(strcmp(argv[1], "guards") == 0) guards_contract();
+    else if(strcmp(argv[1], "all_guards") == 0) automatic_guards_contract();
     else if(strcmp(argv[1], "entity_plans") == 0) entity_plans_contract();
     else if(strcmp(argv[1], "world_plans") == 0) world_plans_contract();
     else if(strcmp(argv[1], "entities") == 0) entity_references_contract();

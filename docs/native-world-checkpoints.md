@@ -44,8 +44,9 @@ applies to logical graphics values and already submitted rendering work.
 
 Capture and restore require the existing controlled-live, idle engine-thread
 boundary. No update, script evaluation, callback, repeated-input scope or
-active recording/playback session may be in progress. The coordinator retains
-the existing explicit Varlist enrollment requirement.
+active recording/playback session may be in progress. The coordinator can
+enroll all initialized Varlists through `simulation_checkpoint_capture_all()`
+or use the existing explicit manifest for a caller-selected scope.
 
 The following conditions must hold throughout the supported window:
 
@@ -131,7 +132,7 @@ world preparation needs undoing after rejection.
 Host frame scheduling retains `newtime`, wall-clock timers, `interval` and
 slow-motion scheduling. Device collection, queued future input packets,
 timeline identities and recording ownership remain forward-owned. Script
-containers not enrolled in the manifest and mutable resources outside the
+containers omitted from an explicit manifest and mutable resources outside the
 documented manifests remain the caller's responsibility.
 
 Normal spawn/removal, level transitions, text effects and other resource

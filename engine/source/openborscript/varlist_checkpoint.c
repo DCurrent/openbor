@@ -51,6 +51,82 @@ struct s_varlist_checkpoint_restore
 
 static uint64_t varlist_checkpoint_next_lifetime = UINT64_C(1);
 static bool varlist_checkpoint_lifetime_exhausted;
+static Varlist *varlist_checkpoint_registry;
+static size_t varlist_checkpoint_registry_count;
+static uint64_t varlist_checkpoint_registry_epoch = UINT64_C(1);
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Only initialized live owners join this intrusive inventory. Find an owner
+ * by comparing addresses from the trusted chain before examining its link:
+ * Varlist_Init also accepts freshly malloc'd, uninitialized outer storage.
+ * Saved checkpoint addresses never become registry traversal starting points.
+ */
+static Varlist **varlist_checkpoint_registry_find(const Varlist *owner)
+{
+    Varlist **link = &varlist_checkpoint_registry;
+    while(*link && *link != owner) link = &(*link)->checkpoint_next;
+    return link;
+}
+
+static void varlist_checkpoint_registry_advance(void)
+{
+    if(varlist_checkpoint_registry_epoch)
+        varlist_checkpoint_registry_epoch = varlist_checkpoint_registry_epoch == UINT64_MAX
+            ? 0 : varlist_checkpoint_registry_epoch + UINT64_C(1);
+}
+
+uint64_t Varlist_Checkpoint_RegistryEpoch(void)
+{
+    return varlist_checkpoint_lifetime_exhausted ? 0 : varlist_checkpoint_registry_epoch;
+}
+
+size_t Varlist_Checkpoint_RegistryCount(void)
+{
+    return varlist_checkpoint_registry_count;
+}
+
+bool Varlist_Checkpoint_RegistryCopy(Varlist **owners, size_t count, uint64_t epoch)
+{
+    Varlist *owner;
+    size_t index = 0;
+    if(!epoch || epoch != Varlist_Checkpoint_RegistryEpoch() ||
+       count != varlist_checkpoint_registry_count || (count && !owners))
+        return false;
+    for(owner = varlist_checkpoint_registry; owner; owner = owner->checkpoint_next)
+    {
+        if(index == count) return false;
+        owners[index++] = owner;
+    }
+    return index == count;
+}
+
+void Varlist_Checkpoint_Register(Varlist *owner)
+{
+    if(!owner || *varlist_checkpoint_registry_find(owner)) return;
+    if(varlist_checkpoint_registry_count == SIZE_MAX)
+    {
+        /* Do not publish an incomplete inventory as a complete checkpoint.
+         * Ordinary owner use and teardown remain available after exhaustion. */
+        varlist_checkpoint_registry_epoch = 0;
+        return;
+    }
+    varlist_checkpoint_registry_advance();
+    owner->checkpoint_next = varlist_checkpoint_registry;
+    varlist_checkpoint_registry = owner;
+    ++varlist_checkpoint_registry_count;
+}
+
+void Varlist_Checkpoint_Unregister(Varlist *owner)
+{
+    Varlist **link;
+    if(!owner || !*(link = varlist_checkpoint_registry_find(owner))) return;
+    varlist_checkpoint_registry_advance();
+    *link = owner->checkpoint_next;
+    owner->checkpoint_next = NULL;
+    --varlist_checkpoint_registry_count;
+}
 
 /*
  * Damon V. Caskey
@@ -66,6 +142,8 @@ void Varlist_Checkpoint_BeginLifetime(Varlist *varlist)
     {
         return;
     }
+    if(*varlist_checkpoint_registry_find(varlist))
+        varlist_checkpoint_registry_advance();
     if(!varlist_checkpoint_next_lifetime)
     {
         varlist_checkpoint_lifetime_exhausted = true;

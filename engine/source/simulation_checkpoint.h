@@ -79,6 +79,36 @@ e_simulation_checkpoint_result simulation_checkpoint_capture(
 e_simulation_checkpoint_result simulation_checkpoint_restore(
     const s_simulation_checkpoint *checkpoint, Varlist *const *variables,
     size_t variable_count);
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * Complete variable enrollment for engine-managed continuation. These entry
+ * points use the same transaction and idle/fixed-world boundary above, but
+ * discover every initialized live Varlist instead of taking a manual manifest:
+ * globals, entity variables, distinct Script locals (including shared code),
+ * and existing array containers. Unsupported values in any owner reject the
+ * whole capture; raw array handles do not become supported references.
+ *
+ * Init/Clear and owner lifetime renewal retire the registry generation. Even
+ * temporary creation/removal, same-address reuse and changes to dormant owners
+ * reject restoration before saved owner pointers are inspected. Ordinary
+ * Cleanup, value edits and successful restore retain registration. Native
+ * code must initialize/clear through Varlist lifecycle hooks and must not move
+ * or copy an initialized outer Varlist. Private restore staging is not live.
+ *
+ * Use restore_all only with capture_all, and the explicit restore only with
+ * an explicit capture. Mixing modes returns INVALID_ARGUMENT. Capture replaces
+ * an existing snapshot of either kind only on complete success; Free handles
+ * both kinds and remains safe after owner teardown. Registry rejection returns
+ * VARIABLES_REJECTED, including terminal generation exhaustion. This does not
+ * enable entity resurrection, heap lifetime rollback or repeated world ticks.
+ */
+e_simulation_checkpoint_result simulation_checkpoint_capture_all(
+    s_simulation_checkpoint **owner);
+e_simulation_checkpoint_result simulation_checkpoint_restore_all(
+    const s_simulation_checkpoint *checkpoint);
+
 void simulation_checkpoint_free(s_simulation_checkpoint **owner);
 const char *simulation_checkpoint_result_name(e_simulation_checkpoint_result result);
 

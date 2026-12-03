@@ -32,6 +32,9 @@ struct s_simulation_checkpoint
     s_native_world_checkpoint *world;
     s_interpreter_checkpoint *interpreters;
     s_random_node_checkpoint *random;
+    /* Zero identifies an explicit manifest. Automatic snapshots bind the
+     * complete live owner registry before inspecting any saved address. */
+    uint64_t variable_registry_epoch;
     size_t variable_count;
     s_simulation_checkpoint_variable variables[];
 };
@@ -91,8 +94,14 @@ void simulation_checkpoint_free(s_simulation_checkpoint **owner)
     *owner = NULL;
 }
 
-e_simulation_checkpoint_result simulation_checkpoint_capture(
-    s_simulation_checkpoint **owner, Varlist *const *variables, size_t variable_count)
+static bool simulation_checkpoint_registry_matches(uint64_t epoch)
+{
+    return epoch && epoch == Varlist_Checkpoint_RegistryEpoch();
+}
+
+static e_simulation_checkpoint_result simulation_checkpoint_capture_manifest(
+    s_simulation_checkpoint **owner, Varlist *const *variables, size_t variable_count,
+    uint64_t registry_epoch)
 {
     s_simulation_checkpoint *captured;
     e_simulation_checkpoint_result result;
@@ -100,13 +109,20 @@ e_simulation_checkpoint_result simulation_checkpoint_capture(
 
     if(!simulation_checkpoint_execution_allowed())
         return SIMULATION_CHECKPOINT_INPUT_REJECTED;
-    if(!owner || !simulation_checkpoint_manifest_valid(variables, variable_count))
+    /* The automatic manifest already came from the unique live registry and
+     * passed its size checks. Only caller-supplied manifests need the quadratic
+     * duplicate-address check; keep complete enumeration linear in owners. */
+    if(!owner || (!registry_epoch &&
+        !simulation_checkpoint_manifest_valid(variables, variable_count)))
         return SIMULATION_CHECKPOINT_INVALID_ARGUMENT;
+    if(registry_epoch && !simulation_checkpoint_registry_matches(registry_epoch))
+        return SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
     /* Checked native checkpoint work must be able to reject allocation
      * without entering the ordinary terminating safealloc macro path. */
     captured = (calloc)(1, sizeof(*captured) +
         variable_count * sizeof(*captured->variables));
     if(!captured) return SIMULATION_CHECKPOINT_ALLOCATION_FAILED;
+    captured->variable_registry_epoch = registry_epoch;
     captured->variable_count = variable_count;
 
     /* Input establishes the stricter engine idle boundary before any script
@@ -119,6 +135,8 @@ e_simulation_checkpoint_result simulation_checkpoint_capture(
     result = SIMULATION_CHECKPOINT_WORLD_REJECTED;
     if(!native_world_checkpoint_capture(&captured->world)) goto failed;
     result = SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
+    if(registry_epoch && !simulation_checkpoint_registry_matches(registry_epoch))
+        goto failed;
     for(index = 0; index < variable_count; ++index)
     {
         captured->variables[index].owner = variables[index];
@@ -129,6 +147,9 @@ e_simulation_checkpoint_result simulation_checkpoint_capture(
     if(!Interpreter_Checkpoint_Capture(&captured->interpreters)) goto failed;
     result = SIMULATION_CHECKPOINT_RNG_REJECTED;
     if(!random_node_checkpoint_capture(&captured->random)) goto failed;
+    result = SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
+    if(registry_epoch && !simulation_checkpoint_registry_matches(registry_epoch))
+        goto failed;
 
     simulation_checkpoint_free(owner);
     *owner = captured;
@@ -139,9 +160,9 @@ failed:
     return result;
 }
 
-e_simulation_checkpoint_result simulation_checkpoint_restore(
+static e_simulation_checkpoint_result simulation_checkpoint_restore_manifest(
     const s_simulation_checkpoint *checkpoint, Varlist *const *variables,
-    size_t variable_count)
+    size_t variable_count, bool automatic)
 {
     s_native_input_checkpoint_restore *input = NULL;
     s_native_entity_checkpoint_restore *entities = NULL;
@@ -153,9 +174,12 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
 
     if(!simulation_checkpoint_execution_allowed())
         return SIMULATION_CHECKPOINT_INPUT_REJECTED;
-    if(!checkpoint || !simulation_checkpoint_manifest_valid(variables, variable_count) ||
+    if(!checkpoint || (checkpoint->variable_registry_epoch != 0) != automatic ||
+       (!automatic && !simulation_checkpoint_manifest_valid(variables, variable_count)) ||
        variable_count != checkpoint->variable_count)
         return SIMULATION_CHECKPOINT_INVALID_ARGUMENT;
+    if(automatic && !simulation_checkpoint_registry_matches(checkpoint->variable_registry_epoch))
+        return SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
     for(index = 0; index < variable_count; ++index)
     {
         /* Confirm the caller still supplies the enrolled live owners before
@@ -182,6 +206,8 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
         }
     }
     result = SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
+    if(automatic && !simulation_checkpoint_registry_matches(checkpoint->variable_registry_epoch))
+        goto finished;
     for(index = 0; index < variable_count; ++index)
     {
         if(!Varlist_Checkpoint_Prepare(checkpoint->variables[index].checkpoint,
@@ -200,6 +226,12 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
      * essential: validation is not a lock and these plans do not suspend a
      * running script. No live pointers into variable storage may be borrowed.
      */
+    /* Registry validation precedes every retained-owner validation. Clear
+     * unregisters before freeing outer storage; a stale automatic snapshot
+     * therefore rejects without following its saved variable addresses. */
+    result = SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
+    if(automatic && !simulation_checkpoint_registry_matches(checkpoint->variable_registry_epoch))
+        goto finished;
     result = SIMULATION_CHECKPOINT_ENTITIES_REJECTED;
     if(!native_entity_checkpoint_validate(entities)) goto finished;
     result = SIMULATION_CHECKPOINT_WORLD_REJECTED;
@@ -240,6 +272,102 @@ finished:
     native_input_checkpoint_discard(&input);
     native_entity_checkpoint_discard(&entities);
     native_world_checkpoint_discard(&world);
+    return result;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-02
+ * The explicit APIs remain useful for isolated native owners. Engine-managed
+ * continuation needs a complete inventory instead: shared compiled code does
+ * not imply shared Script locals, and a caller-selected subset cannot prove
+ * that every script-visible container participates. Enumerate initialized
+ * owners without running scripts, then use the same atomic transaction.
+ *
+ * This array is temporary. Checkpoints retain their own ordered entries, and
+ * bind the monotonic registry epoch so even create-then-free or same-address
+ * reuse is rejected before an old owner can be inspected. Neither enumeration
+ * nor publication changes registry membership or owner lifetimes.
+ */
+static e_simulation_checkpoint_result simulation_checkpoint_live_manifest(
+    Varlist ***owner, size_t *count, uint64_t registry_epoch)
+{
+    Varlist **variables = NULL;
+    size_t variable_count;
+
+    if(!simulation_checkpoint_registry_matches(registry_epoch))
+        return SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
+    variable_count = Varlist_Checkpoint_RegistryCount();
+    if(variable_count > SIZE_MAX / sizeof(*variables) ||
+       variable_count > (SIZE_MAX - sizeof(s_simulation_checkpoint)) /
+           sizeof(s_simulation_checkpoint_variable) ||
+       variable_count > SIZE_MAX / sizeof(s_varlist_checkpoint_restore *))
+        return SIMULATION_CHECKPOINT_ALLOCATION_FAILED;
+    if(variable_count)
+    {
+        variables = (calloc)(variable_count, sizeof(*variables));
+        if(!variables) return SIMULATION_CHECKPOINT_ALLOCATION_FAILED;
+    }
+    if(!Varlist_Checkpoint_RegistryCopy(variables, variable_count, registry_epoch))
+    {
+        free(variables);
+        return SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
+    }
+    *owner = variables;
+    *count = variable_count;
+    return SIMULATION_CHECKPOINT_OK;
+}
+
+e_simulation_checkpoint_result simulation_checkpoint_capture(
+    s_simulation_checkpoint **owner, Varlist *const *variables, size_t variable_count)
+{
+    return simulation_checkpoint_capture_manifest(owner, variables, variable_count, 0);
+}
+
+e_simulation_checkpoint_result simulation_checkpoint_restore(
+    const s_simulation_checkpoint *checkpoint, Varlist *const *variables,
+    size_t variable_count)
+{
+    return simulation_checkpoint_restore_manifest(checkpoint, variables, variable_count, false);
+}
+
+e_simulation_checkpoint_result simulation_checkpoint_capture_all(
+    s_simulation_checkpoint **owner)
+{
+    Varlist **variables = NULL;
+    size_t variable_count = 0;
+    uint64_t registry_epoch;
+    e_simulation_checkpoint_result result;
+
+    if(!simulation_checkpoint_execution_allowed())
+        return SIMULATION_CHECKPOINT_INPUT_REJECTED;
+    if(!owner) return SIMULATION_CHECKPOINT_INVALID_ARGUMENT;
+    if(!native_input_checkpoint_idle()) return SIMULATION_CHECKPOINT_INPUT_REJECTED;
+    registry_epoch = Varlist_Checkpoint_RegistryEpoch();
+    result = simulation_checkpoint_live_manifest(&variables, &variable_count, registry_epoch);
+    if(result != SIMULATION_CHECKPOINT_OK) return result;
+    result = simulation_checkpoint_capture_manifest(owner, variables, variable_count, registry_epoch);
+    free(variables);
+    return result;
+}
+
+e_simulation_checkpoint_result simulation_checkpoint_restore_all(
+    const s_simulation_checkpoint *checkpoint)
+{
+    Varlist **variables = NULL;
+    size_t variable_count = 0;
+    e_simulation_checkpoint_result result;
+
+    if(!simulation_checkpoint_execution_allowed())
+        return SIMULATION_CHECKPOINT_INPUT_REJECTED;
+    if(!checkpoint || !checkpoint->variable_registry_epoch)
+        return SIMULATION_CHECKPOINT_INVALID_ARGUMENT;
+    if(!native_input_checkpoint_idle()) return SIMULATION_CHECKPOINT_INPUT_REJECTED;
+    result = simulation_checkpoint_live_manifest(&variables, &variable_count,
+        checkpoint->variable_registry_epoch);
+    if(result != SIMULATION_CHECKPOINT_OK) return result;
+    result = simulation_checkpoint_restore_manifest(checkpoint, variables, variable_count, true);
+    free(variables);
     return result;
 }
 

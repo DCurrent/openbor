@@ -375,6 +375,174 @@ static void basic_ownership_contract(void)
     release_image(&expected); release_image(&changed); Varlist_Clear(&list); StrCache_Clear();
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Automatic coordination must discover actual outer owners without changing
+ * their values, list cursors or allocation lifetimes. These observations use
+ * production Init/Clear, including heap storage with deliberately nonzero
+ * bytes where an intrusive link has not yet been initialized. */
+static void live_registry_contract(void)
+{
+    Varlist first, second, temporary, foreign;
+    Varlist *heap = malloc(sizeof(*heap));
+    Varlist *owners[3], *previous[3];
+    s_varlist_checkpoint *checkpoint = NULL;
+    s_varlist_checkpoint_restore *plan = NULL;
+    s_varlist_image original;
+    uint64_t epoch, lifetime;
+
+    CHECK(heap && Varlist_Checkpoint_RegistryCount() == 0);
+    memset(heap, 0xa5, sizeof(*heap));
+    epoch = Varlist_Checkpoint_RegistryEpoch();
+    CHECK(epoch && Varlist_Checkpoint_RegistryCopy(NULL, 0, epoch));
+    allocation_begin(1);
+    Varlist_Checkpoint_Register(NULL);
+    Varlist_Checkpoint_Unregister(NULL);
+    Varlist_Checkpoint_Unregister(&foreign);
+    Varlist_Checkpoint_BeginLifetime(&foreign);
+    CHECK(allocation_end() == 0);
+    CHECK(Varlist_Checkpoint_RegistryEpoch() == epoch);
+    CHECK(Varlist_Checkpoint_RegistryCount() == 0);
+
+    initialize_complex(&first);
+    Varlist_Init(heap, 2);
+    Varlist_Init(&second, 0);
+    epoch = Varlist_Checkpoint_RegistryEpoch();
+    CHECK(epoch && Varlist_Checkpoint_RegistryCount() == 3);
+    take_image(&original, &first);
+    allocation_begin(1);
+    CHECK(Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    CHECK(owners[0] == &second && owners[1] == heap && owners[2] == &first);
+    memcpy(previous, owners, sizeof(owners));
+    Varlist_Checkpoint_Register(heap);
+    Varlist_Checkpoint_Register(&first);
+    Varlist_Checkpoint_Unregister(&foreign);
+    CHECK(Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    CHECK(memcmp(owners, previous, sizeof(owners)) == 0);
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 2, epoch));
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 4, epoch));
+    CHECK(!Varlist_Checkpoint_RegistryCopy(NULL, 3, epoch));
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 3, 0));
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 3, epoch - 1));
+    CHECK(memcmp(owners, previous, sizeof(owners)) == 0);
+    CHECK(allocation_end() == 0);
+    compare_image(&original, &first, 1);
+
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, &first));
+    mutate_complex(&first);
+    CHECK(Varlist_Checkpoint_RegistryEpoch() == epoch);
+    CHECK(Varlist_Checkpoint_Prepare(checkpoint, &first, &plan));
+    CHECK(Varlist_Checkpoint_RegistryCount() == 3);
+    CHECK(Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    CHECK(memcmp(owners, previous, sizeof(owners)) == 0);
+    Varlist_Checkpoint_Free(&checkpoint);
+    allocation_begin(1);
+    CHECK(Varlist_Checkpoint_Validate(plan));
+    Varlist_Checkpoint_Commit(&plan);
+    CHECK(allocation_end() == 0);
+    CHECK(!plan && Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    CHECK(memcmp(owners, previous, sizeof(owners)) == 0);
+    compare_image(&original, &first, 0);
+    release_image(&original);
+
+    /* Identical final membership cannot revive the old capture window. */
+    Varlist_Init(&temporary, 0);
+    Varlist_Clear(&temporary);
+    CHECK(Varlist_Checkpoint_RegistryCount() == 3);
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    CHECK(memcmp(owners, previous, sizeof(owners)) == 0);
+    epoch = Varlist_Checkpoint_RegistryEpoch();
+    lifetime = first.checkpoint_lifetime;
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, &first));
+    Varlist_Checkpoint_BeginLifetime(&first);
+    CHECK(first.checkpoint_lifetime != lifetime);
+    CHECK(Varlist_Checkpoint_RegistryCount() == 3);
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    CHECK(!Varlist_Checkpoint_Restore(checkpoint, &first));
+    Varlist_Checkpoint_Free(&checkpoint);
+
+    epoch = Varlist_Checkpoint_RegistryEpoch();
+    lifetime = first.checkpoint_lifetime;
+    Varlist_Clear(&first);
+    Varlist_Init(&first, 0);
+    CHECK(first.checkpoint_lifetime != lifetime);
+    CHECK(Varlist_Checkpoint_RegistryCount() == 3);
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    epoch = Varlist_Checkpoint_RegistryEpoch();
+    CHECK(Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    CHECK(owners[0] == &first && owners[1] == &second && owners[2] == heap);
+
+    /* Removal at the tail followed by repeated Unregister must not traverse
+     * arbitrary caller linkage or count the same retirement twice. */
+    Varlist_Checkpoint_Unregister(heap);
+    CHECK(Varlist_Checkpoint_RegistryCount() == 2);
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    epoch = Varlist_Checkpoint_RegistryEpoch();
+    allocation_begin(1);
+    Varlist_Checkpoint_Unregister(heap);
+    CHECK(Varlist_Checkpoint_RegistryCopy(owners, 2, epoch));
+    CHECK(owners[0] == &first && owners[1] == &second);
+    CHECK(allocation_end() == 0);
+    Varlist_Checkpoint_Register(heap);
+    CHECK(Varlist_Checkpoint_RegistryCount() == 3);
+    CHECK(Varlist_Checkpoint_RegistryEpoch() != epoch);
+
+    CHECK(Varlist_Checkpoint_Capture(&checkpoint, heap));
+    CHECK(Varlist_Checkpoint_Prepare(checkpoint, heap, &plan));
+    epoch = Varlist_Checkpoint_RegistryEpoch();
+    Varlist_Clear(heap);
+    free(heap);
+    heap = NULL;
+    /* Registry rejection and owned snapshot cleanup cannot inspect the freed
+     * outer owner. The prepared value image can also be discarded safely. */
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 3, epoch));
+    Varlist_Checkpoint_Free(&checkpoint);
+    Varlist_Checkpoint_Discard(&plan);
+    CHECK(!checkpoint && !plan && Varlist_Checkpoint_RegistryCount() == 2);
+    Varlist_Clear(&second);
+    Varlist_Clear(&first);
+    CHECK(Varlist_Checkpoint_RegistryCount() == 0);
+    epoch = Varlist_Checkpoint_RegistryEpoch();
+    CHECK(epoch && Varlist_Checkpoint_RegistryCopy(NULL, 0, epoch));
+    StrCache_Clear();
+}
+
+static void registry_exhaustion_contract(void)
+{
+    Varlist first, second, later;
+    Varlist *owners[2];
+    ScriptVariant value = integer_value(63);
+    const uint64_t saved_epoch = varlist_checkpoint_registry_epoch;
+
+    CHECK(Varlist_Checkpoint_RegistryCount() == 0);
+    Varlist_Init(&first, 1);
+    Varlist_Init(&second, 1);
+    varlist_checkpoint_registry_epoch = UINT64_MAX - UINT64_C(1);
+    Varlist_Checkpoint_BeginLifetime(&first);
+    CHECK(Varlist_Checkpoint_RegistryEpoch() == UINT64_MAX);
+    CHECK(Varlist_Checkpoint_RegistryCopy(owners, 2, UINT64_MAX));
+    Varlist_Checkpoint_Unregister(&second);
+    CHECK(!Varlist_Checkpoint_RegistryEpoch());
+    CHECK(Varlist_Checkpoint_RegistryCount() == 1);
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 1, UINT64_MAX));
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 1, 0));
+    Varlist_Checkpoint_Register(&second);
+    Varlist_Checkpoint_BeginLifetime(&first);
+    CHECK(!Varlist_Checkpoint_RegistryEpoch());
+    CHECK(Varlist_Checkpoint_RegistryCount() == 2);
+    CHECK(Varlist_SetByIndex(&first, 0, &value));
+    CHECK(Varlist_SetByIndex(&second, 0, &value));
+    CHECK(first.vars[1].lVal == 63 && second.vars[1].lVal == 63);
+    Varlist_Clear(&second); Varlist_Clear(&first);
+    CHECK(!Varlist_Checkpoint_RegistryEpoch() && Varlist_Checkpoint_RegistryCount() == 0);
+    CHECK(!Varlist_Checkpoint_RegistryCopy(NULL, 0, UINT64_MAX));
+    CHECK(!Varlist_Checkpoint_RegistryCopy(NULL, 0, 0));
+    Varlist_Init(&later, 0); Varlist_Clear(&later);
+    CHECK(!Varlist_Checkpoint_RegistryEpoch() && Varlist_Checkpoint_RegistryCount() == 0);
+    /* Only this isolated fixture resets synthetic exhaustion, after every
+     * affected owner has been removed. Production has no registry reset. */
+    varlist_checkpoint_registry_epoch = saved_epoch;
+}
+
 static void capture_allocation_contract(void)
 {
     unsigned fail_at, total = 0;
@@ -869,6 +1037,7 @@ static void lifetime_exhaustion_contract(void)
     const bool saved_exhausted = varlist_checkpoint_lifetime_exhausted;
     const uint64_t saved_cache_lifetime = strcache_lifetime;
     Varlist last, exhausted;
+    Varlist *owners[2];
     s_varlist_checkpoint *checkpoint = NULL, *saved_checkpoint;
     ScriptVariant value = integer_value(17);
     varlist_checkpoint_next_lifetime = UINT64_MAX;
@@ -880,6 +1049,9 @@ static void lifetime_exhaustion_contract(void)
     CHECK(last.vars[1].vt == VT_EMPTY);
     Varlist_Init(&exhausted, 1);
     CHECK(!exhausted.checkpoint_lifetime && varlist_checkpoint_lifetime_exhausted);
+    CHECK(!Varlist_Checkpoint_RegistryEpoch());
+    CHECK(Varlist_Checkpoint_RegistryCount() == 2);
+    CHECK(!Varlist_Checkpoint_RegistryCopy(owners, 2, varlist_checkpoint_registry_epoch));
     saved_checkpoint = checkpoint;
     CHECK(!Varlist_Checkpoint_Capture(&checkpoint, &last) && checkpoint == saved_checkpoint);
     CHECK(!Varlist_Checkpoint_Restore(checkpoint, &last));
@@ -1185,6 +1357,8 @@ int main(void)
     size_t baseline = tracked_count;
     prepare_collision_names();
     basic_ownership_contract();
+    live_registry_contract();
+    registry_exhaustion_contract();
     prepared_restore_contract();
     capture_allocation_contract();
     restore_allocation_contract();
@@ -1200,6 +1374,8 @@ int main(void)
     ImportCache_Clear(); List_Clear(&scriptheap); List_Clear(&theFunctionList);
     random_node_clear_dynamic(); StrCache_Clear();
     CHECK(tracked_count == baseline);
+    CHECK(Varlist_Checkpoint_RegistryCount() == 0);
+    CHECK(Varlist_Checkpoint_RegistryCopy(NULL, 0, Varlist_Checkpoint_RegistryEpoch()));
     printf("Varlist checkpoint tests passed (%u checks, %u injected allocation failures, compiled continuation verified).\n", checks, failure_cases);
     return 0;
 }

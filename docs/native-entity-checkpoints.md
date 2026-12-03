@@ -25,7 +25,7 @@ simulation do not invoke it automatically.
 | Combat attack-ID frontier | Restore `entity_attack_id_next` with incoming/outgoing entity attack IDs. Future native allocation refuses wraparound before publishing a new ID. |
 | Native actor globals | Restore `self`, `textbox`, `smartbomber`, `stalker`, `firstplayer`, `stalking` and `lasthit`, including stamped last-hit actors. Last-hit collision, attack and body pointers must belong to retained model resources. |
 | Entity incarnation and allocation identity | Validate only. Never rewind `pool_id`, `unique_id`, active lifetimes or the population/resource generation counters. |
-| Script containers | Validate retained allocation/context identities and variable lifetimes. Their contents belong to the explicit Varlist manifest and interpreter checkpoint. |
+| Script containers | Validate retained allocation/context identities and variable lifetimes. Their contents belong to the coordinator's automatic or explicit Varlist enrollment and interpreter checkpoint. |
 | Models and borrowed resource graphs | Retain and validate them within the same resource generation. No resource allocation is restored or transferred. |
 
 Entity publication uses an explicit field manifest. Owning allocation pointers

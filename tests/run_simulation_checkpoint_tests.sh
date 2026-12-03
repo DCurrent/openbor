@@ -60,7 +60,7 @@ functions = ('clear_named_var_list', 'Varlist_Init', 'Varlist_Clear', 'Varlist_C
     'Varlist_GetByName', 'Varlist_SetByName', 'Varlist_GetByIndex', 'Varlist_SetByIndex',
     'Script_Init', 'execute_init_method', 'Script_Copy', 'Script_Clear', 'Script_Execute',
     'system_isempty', 'system_getglobalvar', 'system_setglobalvar',
-    'system_getlocalvar', 'system_setlocalvar')
+    'system_getlocalvar', 'system_setlocalvar', 'openbor_array')
 parts = []
 for name in functions:
     matches = list(re.finditer(r'(?m)^(?:static )?(?:void|int|bool|HRESULT|ScriptVariant\s*\*)\s*'
@@ -209,7 +209,8 @@ for test_source in "${test_sources[@]}"; do
     test_objects+=("$test_object")
 done
 "$test_compiler" "${test_objects[@]}" "${test_sdl_libs[@]}" "${test_links[@]}" -o "$test_build_dir/test_simulation_checkpoint"
-test_cases=(continuation capture_failures restore_failures guards entity_plans world_plans entities)
+test_cases=(continuation capture_failures restore_failures guards entity_plans world_plans entities
+    all_continuation all_capture_failures all_restore_failures all_guards)
 if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
 ulimit -c 0
 for test_case in "${test_cases[@]}"; do

@@ -240,13 +240,16 @@ void Varlist_Init(Varlist *varlist, int size)
         ScriptVariant_ChangeType(varlist->vars, VT_INTEGER);
         varlist->vars->lVal = (LONG)size;
     }
+    Varlist_Checkpoint_Register(varlist);
 }
 
 void Varlist_Clear(Varlist *varlist)
 {
     int i;
     /* Damon V. Caskey - 2026-12-02
-     * Retire checkpoint identity before releasing any owned variable data. */
+     * Retire the live registry entry and checkpoint identity before releasing
+     * any owned variable data or allowing the outer owner to be freed. */
+    Varlist_Checkpoint_Unregister(varlist);
     varlist->checkpoint_lifetime = 0;
     clear_named_var_list(varlist->list, 1);
     free(varlist->list);

@@ -195,7 +195,7 @@ Calling several component restores in succession does not make the combined
 operation atomic. One component can reject after another has already restored
 its state. The [simulation checkpoint coordinator](simulation-checkpoints.md)
 now prepares and validates input, [native entity state](native-entity-checkpoints.md),
-[fixed-level gameplay values](native-world-checkpoints.md), explicitly enrolled
+[fixed-level gameplay values](native-world-checkpoints.md), automatically or explicitly enrolled
 variable containers, every compiled interpreter and RNG
 before committing any of them. Its
 contract retains these reference, lifetime and idle-boundary restrictions.

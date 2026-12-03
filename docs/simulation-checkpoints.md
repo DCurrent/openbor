@@ -1,7 +1,7 @@
 # Coordinated gameplay, entity, input, script and RNG checkpoints
 
 The C-only `s_simulation_checkpoint` owner restores native gameplay values, entity state, native/applied input,
-explicitly enrolled script variable containers, all retained compiled
+automatically or explicitly enrolled script variable containers, all retained compiled
 interpreter state, and every RNG node as one transaction. Declarations are in
 `engine/source/simulation_checkpoint.h`.
 
@@ -19,7 +19,7 @@ script command, recording format or network protocol.
 | Native and applied input | Player queues, mapping/admission state, action masks, command history, pending native opportunities and hold bookkeeping | Existing input registrations, context lifetime and native world guards must match. |
 | Native gameplay | Simulation clock, non-input player values, camera/scroller/status/timer state, neon rotation, gameplay configuration and inline level values | Same level/set/stage, population, player associations, resource generation, spawn-command cursor and system palette selection. |
 | Native entities | Inline simulation values, relationships, owned defense/offense/drawmethod/item/recursive values, shared animation counters, attack-ID frontier and native actor globals | Same complete population, traversal order, incarnation/lifetimes and resource generation. |
-| Variable manifest | Exact indexed and named values, types, strings, membership, order and cursors for each enrolled `Varlist` | Same ordered set of initialized containers, their lifetimes and their unchanged outer owners. |
+| Variable owners | Exact indexed and named values, types, strings, membership, order and cursors for each enrolled `Varlist` | Automatic mode requires the same complete live registry generation; explicit mode requires the caller's ordered manifest. Both validate container lifetimes and outer ownership. |
 | Compiled interpreters | Retained instruction values, locals, parameters, call results, temporaries and idle control state across all registered compiled owners | Same compiled-owner registry epoch and string-cache lifetime. |
 | RNG | Gameplay, audio and every creator node's state | Same registry lifetime, allocation frontier and live node IDs. |
 
@@ -31,6 +31,72 @@ Each component retains the scope and restrictions documented in
 [interpreter checkpoints](script-interpreter-checkpoints.md), and
 [RNG checkpoints](random-nodes.md#native-rng-checkpoints).
 
+## Automatic variable ownership
+
+Use the complete-enrollment APIs when the engine must include every live
+variable owner without maintaining a separate caller manifest:
+
+```c
+s_simulation_checkpoint *checkpoint = NULL;
+e_simulation_checkpoint_result result;
+
+result = simulation_checkpoint_capture_all(&checkpoint);
+if(result == SIMULATION_CHECKPOINT_OK)
+{
+    /* Advance only within the supported idle/fixed-world contract. */
+    result = simulation_checkpoint_restore_all(checkpoint);
+    /* Rejection leaves the advanced state intact. */
+}
+simulation_checkpoint_free(&checkpoint);
+```
+
+The registry includes the global Varlist, each entity's variables, every
+initialized Script-local container and existing script-array containers.
+`Script_Copy()` can share compiled bytecode while retaining separate locals;
+both local owners participate. Enrollment includes dormant entity allocations
+and local containers for scripts that have no compiled code. It does not
+depend on reachability from a player, an active interpreter or a global value.
+
+`Varlist_Init()` registers the owner after initialization. `Varlist_Clear()`
+unregisters before releasing storage. Initialization, removal and explicit
+owner lifetime renewal advance a process-lifetime registry generation.
+Creating then clearing a temporary owner invalidates an older automatic
+snapshot even when the final count is unchanged. Reinitializing at the same
+address and rebinding retained Script locals also invalidate it. The generation
+never rewinds or wraps; terminal zero disables automatic checkpoint admission
+while ordinary variable use and cleanup remain available.
+
+Restore checks that generation before enumerating or inspecting saved variable
+owners, then uses the existing all-components prepare/validate/commit
+transaction. An owner cleared and freed since capture causes rejection without
+following its retained address. Capture and final restore validation also
+check the generation before publication. Ordinary value edits,
+`Varlist_Cleanup()` and successful restoration preserve registration and
+lifetimes. Temporary prepare storage is never registered as a live owner.
+
+This is conservative complete enrollment. Unsupported values in any registered
+container reject the whole operation; no owner is silently skipped. For
+example, dormant entity variables may retain retired entity references until
+the next spawn cleans them. Such values remain unsupported. Registering an
+array's contents does not make a raw non-null `VT_PTR` array handle valid in
+another saved variable. General script-heap graphs, array lifetime restoration
+and entity creation/destruction remain separate work.
+
+Native extensions must use Init/Clear for outer Varlist ownership and the
+existing BeginLifetime hook for repurposing it. Moving or copying an initialized
+outer Varlist, or freeing it without Clear, violates the registry contract.
+Registration is allocation-free; all snapshot storage is allocated during
+capture or preparation, before any live-state publication.
+
+Automatic and explicit snapshots use the same opaque owner and free function.
+Each must be restored through its corresponding API; mixing them returns
+`SIMULATION_CHECKPOINT_INVALID_ARGUMENT`. Successful capture may replace an
+existing snapshot of either kind, while failed capture preserves it. Registry
+rejection returns `SIMULATION_CHECKPOINT_VARIABLES_REJECTED`; other component
+and allocation results retain their existing meanings. Eligibility still
+requires controlled-live input at the idle engine boundary, outside recording,
+playback and repeated execution.
+
 ## Explicit variable ownership
 
 Capture and restore take `Varlist *const *variables` and `size_t variable_count`.
@@ -40,12 +106,16 @@ array. Restore requires the same entries in the same order. Zero entries with
 a null array are valid and still checkpoint native gameplay, entities, input, interpreters and RNG.
 Null entries, duplicate destinations and unrepresentable counts are rejected.
 
-There is no registry of all live `Varlist` owners. The caller must enroll every
+The explicit API retains its caller-selected scope. The caller must enroll every
 container needed by its continuation, including globals and each relevant
 script context. `Script_Copy()` can share one compiled interpreter while
 retaining separate local containers. Capturing the interpreter does not enroll
 those containers automatically. Unlisted containers remain outside the
-transaction and outside any repeatability guarantee.
+transaction and outside any repeatability guarantee. The live registry does
+not silently add owners to an explicit manifest, and unrelated registry changes
+alone do not invalidate an explicit snapshot. Zero entries still mean that no
+variable containers participate. Use the automatic API to require complete
+enrollment and registry lifetime validation.
 
 The manifest is also an ownership contract. The caller must retain the actual
 outer owners throughout the supported window and supply live objects at
@@ -72,7 +142,7 @@ Freeing it clears the caller's pointer and remains safe after source teardown.
 
 Restore follows one uninterrupted engine-thread operation:
 
-1. Validate the caller's manifest and the input execution boundary.
+1. Validate the automatic registry or caller's manifest and the input execution boundary.
 2. Prepare entity and gameplay plans, input queues against those proposed
    entity/clock values, variable storage and interpreter values.
 3. Validate every prepared component and the saved RNG registry together.
@@ -179,10 +249,10 @@ rejected restore.
 | Result | Meaning |
 | --- | --- |
 | `SIMULATION_CHECKPOINT_OK` | Every component was captured or committed successfully. |
-| `SIMULATION_CHECKPOINT_INVALID_ARGUMENT` | Missing owner/checkpoint, invalid manifest shape, duplicate/null entries or mismatched container count. |
+| `SIMULATION_CHECKPOINT_INVALID_ARGUMENT` | Missing owner/checkpoint, mixed automatic/explicit restore modes, invalid manifest shape, duplicate/null entries or mismatched container count. |
 | `SIMULATION_CHECKPOINT_ALLOCATION_FAILED` | Allocation for the coordinator or its preparation array failed. |
 | `SIMULATION_CHECKPOINT_INPUT_REJECTED` | Native/applied input rejected eligibility, world/lifetime compatibility or component allocation. |
-| `SIMULATION_CHECKPOINT_VARIABLES_REJECTED` | The manifest owners changed, or a container rejected its lifetime, values or staging allocation. |
+| `SIMULATION_CHECKPOINT_VARIABLES_REJECTED` | Automatic registry changed or exhausted, manifest owners changed, or a container rejected its lifetime, values or staging allocation. |
 | `SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED` | Compiled owners rejected their registry, execution boundary, values or staging allocation. |
 | `SIMULATION_CHECKPOINT_RNG_REJECTED` | RNG capture allocation failed or the saved registry no longer matches. |
 | `SIMULATION_CHECKPOINT_ENTITIES_REJECTED` | Fixed population, resources, references or native entity capture/plan allocation were rejected. |
@@ -222,6 +292,21 @@ component and the previous captured owner. The fixture also checks manifest
 errors, active execution, pointer rejection, forward input preservation and
 the repeat policy's host-effect boundaries. The focused component suites
 remain necessary for their detailed storage and lifecycle contracts.
+
+The `all_continuation`, `all_capture_failures`, `all_restore_failures` and
+`all_guards` modes use automatic enrollment. Their additional owners are absent
+from the explicit manifest: entity variables, a production-created array and
+a separately copied Script context sharing compiled code. The same state and
+callback comparisons verify complete restoration. Failure injection covers
+every automatic capture/restore allocation, including the temporary owner
+inventory. Guard cases cover actual owner free, same-address reuse, temporary
+membership, context rebinding with retained locals, cleanup, unsupported raw
+array handles, mixed API modes and active execution rejection. The existing
+seven explicit modes still run in the default regression command.
+
+The focused Varlist suite also verifies registration from uninitialized heap
+storage, allocation-free lifecycle hooks, exact enumeration, registry
+preservation through staged publication and terminal generation exhaustion.
 
 ## Further world integration
 

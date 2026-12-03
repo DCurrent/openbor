@@ -81,6 +81,15 @@ same memory address for a new container does not make an old checkpoint valid.
 The destination argument must point to a currently live object; this API is not
 an allocator registry and cannot validate an arbitrary freed pointer.
 
+Initialized owners now also join a live Varlist registry for the coordinator's
+`simulation_checkpoint_capture_all()` / `simulation_checkpoint_restore_all()`
+APIs. Those APIs check the registry generation before following saved owner
+addresses. The individual component and explicit-manifest APIs retain their
+existing valid-live-destination contract. Registry membership is native owner
+metadata, not captured variable state: Init registers, Clear unregisters,
+owner rebinding renews the generation, and Cleanup or successful value restore
+preserves it. Private prepare storage never joins the live registry.
+
 Entity removal, spawn reuse, and `exists` transitions explicitly renew the
 affected entity and script-local container lifetimes. `Script_Init()`,
 `Script_Copy()` and `Script_Clear()` renew script-context identity even when
@@ -159,13 +168,15 @@ external effects remain separate world-restoration responsibilities.
 separate owners. Calling several component restores in succession does not
 provide an atomic world restore: a later component can reject after an earlier
 one succeeds. The [simulation checkpoint coordinator](simulation-checkpoints.md)
-now prepares and validates an explicit manifest of these containers together
+prepares and validates automatic complete enrollment or an explicit manifest
+of these containers together
 with input, [fixed-population native entity state](native-entity-checkpoints.md),
 [fixed-level gameplay values](native-world-checkpoints.md), every compiled
 interpreter and RNG, then commits all participating components without further
 failure points. Matching external resources and stable outer
-owner lifetimes remain the caller's responsibility. Entity containers still
-require explicit enrollment in the Varlist manifest.
+owner lifetimes remain the caller's responsibility. Automatic enrollment
+includes entity variables and every distinct Script-local container. The
+explicit API includes only the owners its caller supplies.
 
 Controlled `OBORTICK` recordings still contain input rather than world or
 script snapshots. This change adds no recording format, module-facing

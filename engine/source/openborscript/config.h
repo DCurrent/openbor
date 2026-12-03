@@ -60,7 +60,7 @@ typedef enum
 
 //This structure holds a named variable list (list)
 // and an indexed list (vars).
-typedef struct
+typedef struct s_varlist
 {
     int magic;
     List *list;
@@ -69,6 +69,10 @@ typedef struct
      * Allocation addresses can recur after teardown. Checkpoints bind this
      * initialization lifetime as well as the address of their variable owner. */
     uint64_t checkpoint_lifetime;
+    /* Native registry linkage belongs to this live outer owner, never to a
+     * checkpoint's staged replacement storage. Init establishes the link;
+     * ordinary callers need not initialize it before their first Init. */
+    struct s_varlist *checkpoint_next;
 } Varlist;
 
 /*
@@ -115,6 +119,26 @@ void Varlist_Checkpoint_Discard(s_varlist_checkpoint_restore **owner);
 /* Internal initialization/owner-rebinding hook. Exhaustion disables checkpoint
  * work while ordinary variable allocation and use remain available. */
 void Varlist_Checkpoint_BeginLifetime(Varlist *varlist);
+
+/* Damon V. Caskey - 2026-12-02
+ * Internal live-owner inventory for automatic simulation checkpoints. Init
+ * registers only fully initialized containers; Clear unregisters before any
+ * owner can be freed. Both hooks are allocation-free and idempotent. Native
+ * owners must keep this lifecycle contract, including heap arrays and Script
+ * contexts which share bytecode but own separate variable containers.
+ *
+ * Copy borrows the complete ordered owner set at one idle engine-thread
+ * boundary. The supplied nonzero epoch and exact count must still match;
+ * no allocation, value/cursor mutation or owner dereference from a saved
+ * snapshot is needed. A nonempty copy requires an output array. Membership
+ * or registered-owner lifetime changes retire the epoch. Cleanup, staged
+ * storage and successful value restoration preserve it. Zero is terminal
+ * after registry-generation or variable-lifetime exhaustion. */
+uint64_t Varlist_Checkpoint_RegistryEpoch(void);
+size_t Varlist_Checkpoint_RegistryCount(void);
+bool Varlist_Checkpoint_RegistryCopy(Varlist **owners, size_t count, uint64_t epoch);
+void Varlist_Checkpoint_Register(Varlist *owner);
+void Varlist_Checkpoint_Unregister(Varlist *owner);
 
 typedef struct Script
 {
