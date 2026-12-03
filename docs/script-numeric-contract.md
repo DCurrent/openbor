@@ -17,7 +17,7 @@ complete cross-platform replay determinism.
 | `VT_INTEGER` | Signed 32-bit integer. The engine's `LONG` is `int32_t`, regardless of the host's `long` width. |
 | `VT_INTEGER64` | Signed 64-bit integer. |
 | `VT_UINTEGER64` | Unsigned 64-bit integer. |
-| `VT_DECIMAL` | `double`. |
+| `VT_DECIMAL` | IEEE 754 binary64 (`double`). |
 
 The current value's variant tag determines the arithmetic carrier. Native
 conversion and result helpers can deliberately choose a different carrier
@@ -65,10 +65,13 @@ established skipping behavior.
 ## Creator conversion function
 
 `convert(value, type)` selects an explicit result carrier. Pass one of the
-exported constants `VT_INTEGER`, `VT_INTEGER64`, `VT_UINTEGER64`, or
-`VT_DECIMAL` as the target. Numeric inputs follow the conversion rules below;
-string inputs use the complete-input text parsers. Unsupported source or
-target types and rejected narrowing report a script error and stop execution.
+exported constants `VT_INTEGER`, `VT_INTEGER64`, `VT_UINTEGER64`, `VT_DECIMAL`,
+or `VT_STR` as the target. Numeric inputs follow the conversion rules below;
+string inputs use the complete-input text parsers for numeric targets. The
+string target formats a numeric value or copies existing text unchanged.
+Unsupported source or target types and rejected narrowing report a script
+error and stop execution. Use `check_conversion()` to validate user input
+before entering that strict error path.
 
 ```c
 void wide = convert(2147483647, openborconstant("VT_INTEGER64"));
@@ -77,6 +80,7 @@ wide += 1; // Signed 64-bit addition: 2147483648.
 void exact = convert("18446744073709551615", openborconstant("VT_UINTEGER64"));
 void truncated = convert(3.75, openborconstant("VT_INTEGER")); // 3.
 void decimal = convert("1.25e2", openborconstant("VT_DECIMAL")); // 125.0.
+void label = convert(decimal, openborconstant("VT_STR")); // "125".
 ```
 
 Choose the wider carrier before an operation that needs it. Converting the
@@ -212,11 +216,12 @@ They do not rely on implementation-defined narrowing. Integer-to-unsigned
 conversion uses C's modulo rule, including conversion of negative signed
 integers.
 
-Decimal-to-integer conversion truncates toward zero and validates the result
-before casting. Nonfinite values and results outside the destination's range
-produce a numeric error. This check prevents a native cast from executing
-undefined behavior even when a caller would otherwise ignore a conversion
-status.
+Decimal-to-integer conversion decodes the binary64 value using integer
+arithmetic, truncates toward zero, and validates the result before constructing
+the destination. Nonfinite values and results outside the destination's range
+produce a numeric error in the existing strict native helpers. This check
+prevents undefined behavior even when a caller would otherwise ignore a
+conversion status.
 
 The native dispatcher treats a failed script function as a script exception.
 Native code that uses conversion helpers directly must honor their return
@@ -230,6 +235,161 @@ values and its own argument-domain rules before changing live state.
 | `ScriptVariant_NonnegativeUnsigned64Value()` | Apply the unsigned conversion only after rejecting negative original values, including negative fractional decimals. Use for nonnegative API domains. |
 | `ScriptVariant_DecimalValue()` | Target `double`, using the explicit rounding rule for integer inputs. |
 
+`ScriptVariant_TryConvert()` provides a nonfatal counterpart for callers that
+need to inspect a conversion before deciding what to do. It returns a
+`ScriptConversionStatus` and optionally supplies `ScriptConversionInfo` with a
+static reason and a zero-based input byte offset. `SCRIPT_CONVERSION_NO_OFFSET`
+means no particular byte identifies the failure. Passing a null output checks
+the conversion without publishing a value; passing an initialized variant
+publishes only an accepted result. Source and destination may alias. Rejection
+leaves the destination unchanged, and this API never logs or shuts down.
+Validation does not allocate. Publishing a string can subsequently fail with
+`CONVERSION_REJECTED_RESOURCE`; validation does not reserve memory or guarantee
+a later allocation will succeed.
+
+The shared core accepts only finite decimal values, including identity
+conversions. The older `ScriptVariant_DecimalValue()` retains its existing
+decimal identity behavior for native callers that perform their own subsequent
+finite checks. Its integer conversion still uses the shared deterministic
+rounding implementation.
+
+## Creator conversion and validation
+
+`convert(value, type)` performs an explicit numeric or string conversion.
+`type` must be one of the integer constants returned by `openborconstant("VT_INTEGER")`,
+`openborconstant("VT_INTEGER64")`, `openborconstant("VT_UINTEGER64")`,
+`openborconstant("VT_DECIMAL")`, or `openborconstant("VT_STR")`.
+
+`check_conversion(value, type)` checks that same conversion and returns one of
+the following named constants. Rejected input is ordinary data for this
+function: it does not log, shut down, or convert the source value. This lets
+creators validate typed player input before calling the strict conversion.
+
+| Constant | Outcome |
+| --- | --- |
+| `CONVERSION_EXACT` | Accepted; the numeric value is represented exactly, or a valid string is copied unchanged. |
+| `CONVERSION_ROUNDED` | Accepted; conversion to binary64 requires rounding, or compact decimal text is a rounded spelling that still reads back to the original binary64 value. |
+| `CONVERSION_TRUNCATED` | Accepted; converting a decimal value to an integer discards a nonzero fractional part toward zero. |
+| `CONVERSION_WRAPPED` | Accepted; a negative integer value or negative integer text converts modulo `2^64` to unsigned 64-bit. |
+| `CONVERSION_REJECTED_FORMAT` | Rejected; text does not match the complete numeric grammar, or exceeds the supported string length. |
+| `CONVERSION_REJECTED_RANGE` | Rejected; the result cannot be represented under the destination's range and underflow rules. |
+| `CONVERSION_REJECTED_NONFINITE` | Rejected; the source is NaN or infinity, including recognized text spellings. |
+| `CONVERSION_REJECTED_TYPE` | Rejected; the source or destination type is unsupported, or source string storage is invalid. |
+| `CONVERSION_REJECTED_RESOURCE` | Rejected; publishing the converted string could not acquire the required string-cache storage. Existing values remain unchanged. |
+
+These outcomes are alternatives, not bit flags. Use their named constants
+through `openborconstant()`. `CONVERSION_EXACT` has value zero, so a truth test
+such as `if(check_conversion(...))` is not an acceptance test. Explicitly accept
+the outcomes appropriate for the input field. For a decimal field, for example:
+
+```c
+void store_player_decimal(void input)
+{
+    int target = openborconstant("VT_DECIMAL");
+    int outcome = check_conversion(input, target);
+
+    if(outcome == openborconstant("CONVERSION_EXACT") ||
+       outcome == openborconstant("CONVERSION_ROUNDED"))
+    {
+        setglobalvar("player_decimal", convert(input, target));
+        setglobalvar("player_decimal_error", "");
+        return;
+    }
+
+    setglobalvar("player_decimal_error", "Enter a valid decimal number in range.");
+}
+```
+
+The result describes the same input and destination that `convert()` will use.
+Checking a value does not reserve it; if the source changes, check the new value
+before converting. The checker also does not allocate or reserve string
+storage. Ordinary malformed data can be handled before conversion; failure to
+allocate a result is a separate runtime failure. Wrong argument counts remain
+script API errors.
+
+| Example | Outcome and value |
+| --- | --- |
+| `"1.25"` to decimal | `CONVERSION_EXACT`; `1.25`. |
+| `"0.1"` to decimal | `CONVERSION_ROUNDED`; the nearest binary64 value. |
+| `"1.123456789"` to decimal | `CONVERSION_ROUNDED`; all digits participate in rounding. There is no six-place cutoff. |
+| Numeric `3.75` to integer | `CONVERSION_TRUNCATED`; `3`. |
+| Numeric `-3.75` to integer | `CONVERSION_TRUNCATED`; `-3`. |
+| Text `"3.75"` to integer | `CONVERSION_REJECTED_FORMAT`; integer text requires integer grammar. |
+| Integer `-1` to unsigned 64-bit | `CONVERSION_WRAPPED`; `18446744073709551615`. |
+| Decimal `-1.0` to unsigned 64-bit | `CONVERSION_REJECTED_RANGE`; modulo wrapping applies to integer inputs. |
+| Decimal `-0.5` to unsigned 64-bit | `CONVERSION_TRUNCATED`; `0` after truncation. |
+| Text `"12oops"` to any numeric type | `CONVERSION_REJECTED_FORMAT`; no numeric prefix is accepted. |
+| Integer `18446744073709551615ULL` to string | `CONVERSION_EXACT`; `"18446744073709551615"`. |
+| Decimal `1.25` to string | `CONVERSION_EXACT`; `"1.25"`. |
+| Decimal `0.1` to string | `CONVERSION_ROUNDED`; `"0.1"`, which reads back to the same binary64 bits. |
+| Decimal negative zero to string | `CONVERSION_EXACT`; `"-0"`, preserving its sign when read as decimal. |
+
+Use a separate domain check when an API forbids negative original values or
+requires an exact integer. For example, rejecting both `CONVERSION_TRUNCATED`
+and `CONVERSION_WRAPPED` prevents accepting a fractional or wrapped count.
+
+## Numeric values to strings
+
+Use the same general converter with `VT_STR`:
+
+```c
+void label = convert(12345, openborconstant("VT_STR"));
+void amount = convert(1.25, openborconstant("VT_STR"));
+void saved = convert(value, openborconstant("VT_STR"));
+void restored = convert(saved, openborconstant("VT_DECIMAL"));
+```
+
+Each integer carrier produces all of its base-ten digits, with a leading `-`
+only when negative. Integer conversion never passes through `double`, so
+signed 64-bit minimum and unsigned 64-bit maximum retain every digit. The text
+has no grouping separators, leading plus, type suffix or redundant leading
+zeros.
+
+Finite decimal values produce the shortest significant decimal representation
+that reads back to the original binary64 bits through this conversion core.
+When multiple candidates have the same minimum digit count, choose the closest
+mathematical value; an exact tie selects the even last significant digit.
+Signed zero is emitted as `"0"` or `"-0"`. NaN and infinity remain rejected.
+
+The canonical presentation is fixed by the normalized decimal exponent of the
+chosen representation:
+
+| Exponent | Presentation |
+| --- | --- |
+| `-4` through `15` inclusive | Ordinary decimal notation, such as `0.0001`, `1.25` or `1000000000000000`. |
+| Outside that range | Scientific notation, such as `1e-5` or `1e+16`. |
+
+Scientific notation uses lowercase `e`, an explicit exponent sign and no
+exponent zero-padding. Fractional trailing zeros and an unnecessary decimal
+point are omitted. This minimizes the significant digit count; fixed notation
+can deliberately use more characters than scientific notation inside the
+ordinary range above.
+
+Formatting uses integer operations and ASCII characters. The numeric locale,
+current rounding mode and floating exception flags do not influence it and
+remain unchanged. The formatting primitive uses a bounded caller buffer and
+no allocation. Only publishing an owned script string can allocate.
+
+`CONVERSION_EXACT` and `CONVERSION_ROUNDED` continue to describe mathematical
+representation, not whether an ordinary display looks familiar. The binary64
+value written in source as `0.1` is slightly different from the exact decimal
+number one tenth. Its compact text is `"0.1"`, so formatting reports
+`CONVERSION_ROUNDED`; reading that text back still recovers the original
+binary64 bits. Exact values such as `1.25` report `CONVERSION_EXACT` in both
+directions. Neither accepted status loses the binary64 value during a round
+trip through `VT_STR` and back to `VT_DECIMAL`.
+
+The string records the value, without a carrier tag. Restore to the desired
+type explicitly; string `"1"` can represent several numeric carriers. Valid
+string-to-string conversion preserves the text exactly. Empty variants and
+object references are rejected as unsupported sources; the converter does not
+manufacture a number or expose an object address.
+
+This canonical text contract applies to explicit `convert(..., VT_STR)`.
+Existing implicit display, concatenation and formatted-output facilities keep
+their own presentation contracts. Creators who need canonical text can call
+the converter before passing its result to those facilities.
+
 ## Numeric text parsing
 
 Integer text uses base ten, an optional sign, and surrounding ASCII whitespace.
@@ -238,16 +398,50 @@ signed result. For unsigned 64-bit, a negative sign applies modulo `2^64` to
 the parsed magnitude, following the unsigned conversion rule. Magnitude
 overflow and trailing non-whitespace characters are rejected.
 
-Decimal text follows the C `strtod()` grammar, including decimal exponents and
-hexadecimal floating-point notation. Parsing requires complete input apart
-from trailing ASCII whitespace, a finite result, and no reported range error.
-Underflow reported through `ERANGE` is rejected as well as overflow.
+Decimal text uses an optional sign, ASCII digits, an optional `.` separator,
+and an optional `e` or `E` exponent with its own optional sign. At least one
+significand digit is required, and an exponent marker requires exponent digits.
+For example, `1`, `1.`, `.5`, `-0.25`, and `1.25e3` are valid. Surrounding ASCII
+whitespace is accepted; embedded whitespace, comma separators, non-ASCII
+digits, trailing garbage, and an empty token are rejected.
 
-Decimal text requires a host numeric locale whose decimal separator is `.`.
-The parser rejects an incompatible locale without changing the process-wide
-locale. It does not silently interpret the same text with a different decimal
-separator. Native text helpers return `E_FAIL` on malformed or unrepresentable
-text and preserve their destination on rejection.
+For compatibility, hexadecimal text beginning with `0x` or `0X` is accepted,
+with an optional hexadecimal fraction and optional `p` or `P` binary exponent.
+The exponent marker, when present, requires decimal exponent digits. Both
+`0x1.8p+1` and `0x1.8` are accepted. Integer destinations continue to require
+base-ten integer text, so hexadecimal and exponent notation must target
+`VT_DECIMAL`.
+
+The parser supports the full script string limit of 65,535 bytes. All
+significant input digits affect conversion; fractional text is not truncated
+after six places. The result is the nearest binary64 value, with exact halfway
+cases rounded to the value whose least-significant significand bit is even.
+`CONVERSION_EXACT` means the mathematical input value is exactly representable,
+not that its spelling resembles the eventual formatted output. `"0.1"` is
+therefore rounded even though it has only one fractional digit.
+
+Parsing uses bounded integer arithmetic and constructs the result's binary64
+bits directly. It does not call `strtod()`, use the current numeric locale, or
+depend on the floating-point rounding mode. It leaves the locale, rounding
+mode, and floating-point exception flags unchanged. Long inputs are scanned
+once; conversion retains sufficient significant digits plus a nonzero-tail
+indicator to decide rounding exactly, without allocation.
+
+Signed zero is preserved. Representable subnormals are accepted. Nonzero text
+that rounds to zero is rejected as out of range, as is a value that rounds to
+infinity. For example, `5e-324` produces the smallest positive subnormal with
+`CONVERSION_ROUNDED`, while `1e-324` is rejected. Near the upper boundary,
+`1.7976931348623158e308` rounds to the largest finite binary64 value and is
+accepted; `1.7976931348623159e308` is rejected. This correctly rounded text
+conversion rule is separate from the stricter pre-operation finite bounds used
+by decimal arithmetic above.
+
+NaN and infinity spellings are rejected. Syntax is checked across the whole
+token before numeric range is reported, so a huge number followed by a typo
+still identifies the invalid character. Native text helpers return `E_FAIL`
+on malformed or unrepresentable text and preserve their destination on
+rejection. `convert()`, `string_to_float()`, `string_to_int()`, and numeric
+`getfilestreamargument()` conversions use this same parsing core.
 
 ## Native math functions
 
@@ -311,8 +505,26 @@ values, then enter the engine's fatal shutdown path. Faulting operators do not
 substitute zero, an empty variant, a wrapped signed result, or a guessed
 decimal value.
 
+Strict explicit conversions also identify source and destination types. Text
+errors include a bounded escaped input excerpt, the input length, and the
+one-based byte position when available. Long excerpts are centered near the
+failure rather than always showing the start. The public script boundary adds
+the current script name when available. Compiled instructions do not retain
+source tokens, so this diagnostic does not invent a source line number.
+`check_conversion()` uses the same result classification without entering this
+error path.
+
 Run `bash tests/run_script_numeric_contract_tests.sh` for focused arithmetic,
-conversion, and compiled-script checks. Native property storage and rejected
-writes are covered by `bash tests/run_property_storage_script_tests.sh`.
-These tests address the specified numeric boundaries; broader script, object,
-world, and external-effect restoration remain separate replay requirements.
+conversion, diagnostics, and compiled-script checks. Run
+`bash tests/run_numeric_text_tests.sh` for the standalone optimized numeric-text
+conformance suite, including fixed expected binary64 bits and canonical
+strings, formatting round trips, halfway and range boundaries, long input
+tails, locale changes, rounding modes, and unchanged floating-point controls
+and flags. The latter suite runs in the Windows,
+Linux, and macOS build jobs. Native property storage and rejected writes are
+covered by `bash tests/run_property_storage_script_tests.sh`.
+
+These tests address the specified numeric boundaries. General decimal
+arithmetic, native `float` narrowing, transcendental functions, and the wider
+script, object, world, and external-effect restoration contracts remain
+separate requirements for cross-platform rollback determinism.

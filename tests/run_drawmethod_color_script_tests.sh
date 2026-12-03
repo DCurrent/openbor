@@ -59,7 +59,7 @@ fi
     tests/test_drawmethod_color_script.c engine/openborscript.c \
     engine/source/openborscript/drawmethod.c engine/source/openborscript/constants.c \
     engine/source/openborscript/common_property.c engine/source/utils.c \
-    engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c \
+    engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptVariantInteger.c \
     engine/source/scriptlib/List.c -Wl,--gc-sections \
     -Wl,--wrap=searchList -Wl,--wrap=checkAlloc -lm \
     -o "$test_build_dir/test_drawmethod_color_script"

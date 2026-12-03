@@ -12,13 +12,12 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <inttypes.h>
-#include <errno.h>
 #include <float.h>
-#include <locale.h>
 #include <math.h>
 #include "globals.h"
 #include "ScriptVariant.h"
 #include "ScriptVariantInteger.h"
+#include "NumericText.h"
 
 /* Engine-owned fatal exit, also supplied by standalone interpreter hosts. */
 extern void borShutdown(int status, const char *msg, ...);
@@ -27,9 +26,10 @@ extern void borShutdown(int status, const char *msg, ...);
 #if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ > 0)
 #error "ScriptVariant requires strict floating-point semantics; disable fast/finite-only math"
 #endif
-#if FLT_RADIX != 2 || DBL_MANT_DIG != 53 || DBL_MAX_EXP != 1024
+#if CHAR_BIT != 8 || FLT_RADIX != 2 || DBL_MANT_DIG != 53 || DBL_MAX_EXP != 1024 || DBL_MIN_EXP != -1021
 #error "ScriptVariant decimals require IEEE binary64 storage"
 #endif
+typedef char ScriptVariant_Binary64SizeRequired[(sizeof(DOUBLE) == sizeof(uint64_t)) ? 1 : -1];
 
 #define STRCACHE_INC      64
 
@@ -812,235 +812,559 @@ void ScriptVariant_NumericError(const char *operation, const char *reason,
 }
 
 /*
- * Float-to-integer conversion follows C truncation toward zero. Check the
- * truncated value, not the input fraction, and use exact exclusive power-of-
- * two upper bounds: casting INT64_MAX to double rounds it up to 2^63.
+ * Damon V. Caskey
+ * 2026-12-03
+ *
+ * A rejected user entry is data, so conversion discovery must not call the
+ * fatal script boundary. Keep the primitive independent of floating rounding
+ * modes and do not publish anything until its complete conversion succeeds.
  */
-static DOUBLE ScriptVariant_CheckedTruncation(ScriptVariant *var, DOUBLE minimum,
-                                             DOUBLE upper, const char *operation)
+static ScriptConversionStatus ScriptVariant_ConversionResult(ScriptConversionInfo *info,
+        ScriptConversionStatus status, size_t offset, const char *reason)
 {
-    DOUBLE value;
-    if(!isfinite(var->dblVal)) {
-        ScriptVariant_NumericError(operation, "non-finite decimal cannot convert to an integer", var, NULL);
+    if(info) {
+        info->status = status;
+        info->offset = offset;
+        info->reason = reason;
     }
-    value = trunc(var->dblVal);
-    if(value < minimum || value >= upper) {
-        ScriptVariant_NumericError(operation, "decimal is outside the destination integer range", var, NULL);
+    return status;
+}
+
+static int ScriptVariant_IsNumericCarrier(VARTYPE type)
+{
+    return type == VT_INTEGER || type == VT_INTEGER64 ||
+           type == VT_UINTEGER64 || type == VT_DECIMAL;
+}
+
+static int ScriptVariant_HasBinary64Representation(void)
+{
+    const DOUBLE one = 1.0;
+    uint64_t bits;
+    memcpy(&bits, &one, sizeof(bits));
+    return bits == UINT64_C(0x3ff0000000000000);
+}
+
+static const char *ScriptVariant_ConversionTypeName(VARTYPE type)
+{
+    switch(type) {
+    case VT_INTEGER: return "VT_INTEGER (signed 32-bit integer)";
+    case VT_INTEGER64: return "VT_INTEGER64 (signed 64-bit integer)";
+    case VT_UINTEGER64: return "VT_UINTEGER64 (unsigned 64-bit integer)";
+    case VT_DECIMAL: return "VT_DECIMAL (binary64 decimal)";
+    case VT_STR: return "VT_STR (string)";
+    case VT_PTR: return "VT_PTR (reference)";
+    case VT_EMPTY: return "VT_EMPTY (uninitialized)";
+    default: return "unsupported type";
     }
-    return value;
+}
+
+/* Decide rounding with integers and publish an IEEE representation directly.
+ * No intermediate float, host cast rounding, or floating environment access
+ * is needed, including when UINT64_MAX rounds up to exactly 2^64. */
+static DOUBLE ScriptVariant_UnsignedDecimal(uint64_t value, int negative,
+                                           ScriptConversionStatus *status)
+{
+    uint64_t significant, bits, discarded = 0;
+    unsigned exponent = 0;
+    DOUBLE result;
+    if(value) {
+        significant = value;
+        /* Find the highest bit in six integer steps. Small numeric native
+         * arguments must not acquire a bit-at-a-time conversion loop. */
+        if(significant >> 32) { significant >>= 32; exponent += 32; }
+        if(significant >> 16) { significant >>= 16; exponent += 16; }
+        if(significant >> 8) { significant >>= 8; exponent += 8; }
+        if(significant >> 4) { significant >>= 4; exponent += 4; }
+        if(significant >> 2) { significant >>= 2; exponent += 2; }
+        if(significant >> 1) ++exponent;
+        if(exponent <= 52) {
+            significant = value << (52 - exponent);
+        } else {
+            unsigned shift = exponent - 52;
+            uint64_t halfway = UINT64_C(1) << (shift - 1);
+            discarded = value & ((UINT64_C(1) << shift) - 1);
+            significant = value >> shift;
+            if(discarded > halfway || (discarded == halfway && (significant & 1))) {
+                ++significant;
+                if(significant == (UINT64_C(1) << 53)) {
+                    significant >>= 1;
+                    ++exponent;
+                }
+            }
+        }
+        bits = ((uint64_t)(exponent + 1023) << 52) |
+               (significant & UINT64_C(0x000fffffffffffff));
+    } else {
+        bits = 0;
+    }
+    if(negative) bits |= UINT64_C(0x8000000000000000);
+    memcpy(&result, &bits, sizeof(result));
+    if(status) *status = discarded ? CONVERSION_ROUNDED : CONVERSION_EXACT;
+    return result;
+}
+
+static int64_t ScriptVariant_SignedMagnitude(uint64_t magnitude, int negative)
+{
+    if(!negative) return (int64_t)magnitude;
+    if(magnitude == (UINT64_C(1) << 63)) return INT64_MIN;
+    return -(int64_t)magnitude;
+}
+
+/* This private destination is always a temporary, so even late range errors
+ * leave the caller's initialized output and its string ownership untouched. */
+static ScriptConversionStatus ScriptVariant_ConvertNumber(const ScriptVariant *input,
+        VARTYPE target, ScriptVariant *result, ScriptConversionInfo *info)
+{
+    uint64_t magnitude = 0;
+    int negative = 0, fractional = 0, decimal_source = 0;
+    ScriptConversionStatus status = CONVERSION_EXACT;
+    if(!input || !ScriptVariant_IsNumericCarrier(input->vt) || !ScriptVariant_IsNumericCarrier(target)) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
+            SCRIPT_CONVERSION_NO_OFFSET, "source and destination must be supported numeric types");
+    }
+    /* float.h describes values, not byte order. Match the text parser's
+     * representation check before inspecting or constructing floating bits. */
+    if((input->vt == VT_DECIMAL || target == VT_DECIMAL) && !ScriptVariant_HasBinary64Representation()) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
+            SCRIPT_CONVERSION_NO_OFFSET, "numeric conversion requires the supported binary64 representation");
+    }
+    result->vt = target;
+    if(input->vt == VT_DECIMAL) {
+        uint64_t bits, significand;
+        unsigned stored_exponent;
+        int exponent;
+        memcpy(&bits, &input->dblVal, sizeof(bits));
+        stored_exponent = (unsigned)((bits >> 52) & UINT64_C(0x7ff));
+        if(stored_exponent == 0x7ff) {
+            return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_NONFINITE,
+                SCRIPT_CONVERSION_NO_OFFSET, "NaN and infinity are not permitted in numeric conversions");
+        }
+        if(target == VT_DECIMAL) {
+            memcpy(&result->dblVal, &bits, sizeof(bits));
+            return ScriptVariant_ConversionResult(info, CONVERSION_EXACT,
+                SCRIPT_CONVERSION_NO_OFFSET, "numeric value is represented exactly");
+        }
+        decimal_source = 1;
+        negative = (int)(bits >> 63);
+        exponent = (int)stored_exponent - 1023;
+        if(exponent < 0) {
+            /* Includes subnormals and signed zero. A negative fraction whose
+             * truncated magnitude is zero may convert to unsigned zero. */
+            fractional = (bits & UINT64_C(0x7fffffffffffffff)) != 0;
+        } else if(exponent >= 64) {
+            return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_RANGE,
+                SCRIPT_CONVERSION_NO_OFFSET, "truncated decimal is outside the destination integer range");
+        } else {
+            significand = (bits & UINT64_C(0x000fffffffffffff)) | (UINT64_C(1) << 52);
+            if(exponent < 52) {
+                unsigned shift = (unsigned)(52 - exponent);
+                fractional = (significand & ((UINT64_C(1) << shift) - 1)) != 0;
+                magnitude = significand >> shift;
+            } else {
+                magnitude = significand << (unsigned)(exponent - 52);
+            }
+        }
+        status = fractional ? CONVERSION_TRUNCATED : CONVERSION_EXACT;
+    } else if(input->vt == VT_UINTEGER64) {
+        magnitude = input->ullVal;
+    } else {
+        int64_t signed_value = input->vt == VT_INTEGER ? (int64_t)input->lVal : input->llVal;
+        negative = signed_value < 0;
+        magnitude = negative ? UINT64_C(0) - (uint64_t)signed_value : (uint64_t)signed_value;
+    }
+
+    if(target == VT_DECIMAL) {
+        result->dblVal = ScriptVariant_UnsignedDecimal(magnitude, negative, &status);
+    } else if(target == VT_UINTEGER64) {
+        if(decimal_source && negative && magnitude) {
+            return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_RANGE,
+                SCRIPT_CONVERSION_NO_OFFSET, "negative truncated decimal is outside the unsigned integer range");
+        }
+        result->ullVal = negative ? UINT64_C(0) - magnitude : magnitude;
+        if(!decimal_source && negative && magnitude) status = CONVERSION_WRAPPED;
+    } else {
+        uint64_t limit = target == VT_INTEGER ? (uint64_t)INT32_MAX : (uint64_t)INT64_MAX;
+        int64_t signed_value;
+        if(negative) ++limit;
+        if(magnitude > limit) {
+            return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_RANGE,
+                SCRIPT_CONVERSION_NO_OFFSET, "numeric value is outside the destination signed integer range");
+        }
+        signed_value = ScriptVariant_SignedMagnitude(magnitude, negative);
+        if(target == VT_INTEGER) result->lVal = (LONG)signed_value;
+        else result->llVal = signed_value;
+    }
+    return ScriptVariant_ConversionResult(info, status, SCRIPT_CONVERSION_NO_OFFSET,
+        status == CONVERSION_ROUNDED ? "numeric value is rounded to nearest with ties to even" :
+        status == CONVERSION_TRUNCATED ? "fractional part is truncated toward zero" :
+        status == CONVERSION_WRAPPED ? "negative integer is converted modulo 2^64" :
+        "numeric value is represented exactly");
+}
+
+/* Existing native adapters remain strict for decimal range faults. Some
+ * legacy callers depend on their fatal guard rather than checking HRESULT.
+ * The new probe calls the nonfatal primitive directly, never these adapters. */
+static HRESULT ScriptVariant_NativeIntegerValue(ScriptVariant *input, VARTYPE target,
+        ScriptVariant *result, const char *operation)
+{
+    ScriptConversionInfo info;
+    ScriptConversionStatus status = ScriptVariant_ConvertNumber(input, target, result, &info);
+    if(ScriptConversion_IsAccepted(status)) return S_OK;
+    if(input && input->vt == VT_DECIMAL &&
+       (status == CONVERSION_REJECTED_NONFINITE || status == CONVERSION_REJECTED_RANGE)) {
+        ScriptVariant_NumericError(operation, info.reason, input, NULL);
+    }
+    return E_FAIL;
 }
 
 HRESULT ScriptVariant_IntegerValue(ScriptVariant *var, LONG *pVal)
 {
-    if(!var || !pVal) return E_FAIL;
-    switch(var->vt) {
-    case VT_INTEGER: *pVal = var->lVal; return S_OK;
-    case VT_DECIMAL:
-        *pVal = (LONG)ScriptVariant_CheckedTruncation(var, -0x1p31, 0x1p31, "integer");
-        return S_OK;
-    case VT_INTEGER64:
-        if(var->llVal < INT32_MIN || var->llVal > INT32_MAX) return E_FAIL;
-        *pVal = (LONG)var->llVal;
-        return S_OK;
-    case VT_UINTEGER64:
-        if(var->ullVal > (uint64_t)INT32_MAX) return E_FAIL;
-        *pVal = (LONG)var->ullVal;
-        return S_OK;
-    default: return E_FAIL;
+    ScriptVariant converted = {0};
+    if(!var || !pVal || FAILED(ScriptVariant_NativeIntegerValue(var, VT_INTEGER, &converted, "integer"))) {
+        return E_FAIL;
     }
-}
-
-/*
- * Damon V. Caskey
- * 2026-12-02
- * Choose nearest, ties-to-even for C's implementation-defined inexact integer
- * conversion. The retained significand and its power-of-two scaling are exact,
- * so the caller's floating-point rounding mode cannot change this conversion.
- */
-static DOUBLE ScriptVariant_UnsignedDecimal(uint64_t value)
-{
-    uint64_t significant = value, discarded, halfway;
-    unsigned shift = 0;
-    while(significant > UINT64_C(0x1fffffffffffff)) {
-        significant >>= 1;
-        ++shift;
-    }
-    if(shift) {
-        discarded = value & ((UINT64_C(1) << shift) - 1);
-        halfway = UINT64_C(1) << (shift - 1);
-        if(discarded > halfway || (discarded == halfway && (significant & 1))) ++significant;
-    }
-    return ldexp((DOUBLE)significant, (int)shift);
+    *pVal = converted.lVal;
+    return S_OK;
 }
 
 HRESULT ScriptVariant_DecimalValue(ScriptVariant *var, DOUBLE *pVal)
 {
+    ScriptVariant converted = {0};
     if(!var || !pVal) return E_FAIL;
-    switch(var->vt) {
-    case VT_INTEGER: *pVal = (DOUBLE)var->lVal; return S_OK;
-    case VT_INTEGER64:
-        *pVal = var->llVal < 0 ? -ScriptVariant_UnsignedDecimal(UINT64_C(0) - (uint64_t)var->llVal)
-                              : ScriptVariant_UnsignedDecimal((uint64_t)var->llVal);
+    /* Legacy native consumers apply their own finite checks. Explicit
+     * convert()/check_conversion() use the stricter shared core instead. */
+    if(var->vt == VT_DECIMAL) {
+        *pVal = var->dblVal;
         return S_OK;
-    case VT_UINTEGER64: *pVal = ScriptVariant_UnsignedDecimal(var->ullVal); return S_OK;
-    case VT_DECIMAL: *pVal = var->dblVal; return S_OK;
-    default: return E_FAIL;
     }
+    if(!ScriptConversion_IsAccepted(ScriptVariant_ConvertNumber(var, VT_DECIMAL, &converted, NULL))) {
+        return E_FAIL;
+    }
+    *pVal = converted.dblVal;
+    return S_OK;
 }
 
 HRESULT ScriptVariant_Integer64Value(ScriptVariant *var, int64_t *pVal)
 {
-    if(!var || !pVal) return E_FAIL;
-    switch(var->vt) {
-    case VT_INTEGER: *pVal = (int64_t)var->lVal; return S_OK;
-    case VT_INTEGER64: *pVal = var->llVal; return S_OK;
-    case VT_UINTEGER64:
-        if(var->ullVal > (uint64_t)INT64_MAX) return E_FAIL;
-        *pVal = (int64_t)var->ullVal;
-        return S_OK;
-    case VT_DECIMAL:
-        *pVal = (int64_t)ScriptVariant_CheckedTruncation(var, -0x1p63, 0x1p63, "integer64");
-        return S_OK;
-    default: return E_FAIL;
+    ScriptVariant converted = {0};
+    if(!var || !pVal || FAILED(ScriptVariant_NativeIntegerValue(var, VT_INTEGER64, &converted, "integer64"))) {
+        return E_FAIL;
     }
+    *pVal = converted.llVal;
+    return S_OK;
 }
 
 HRESULT ScriptVariant_Unsigned64Value(ScriptVariant *var, uint64_t *pVal)
 {
-    if(!var || !pVal) return E_FAIL;
-    switch(var->vt) {
-    /* C defines conversion of a negative integer to unsigned modulo 2^64. */
-    case VT_INTEGER: *pVal = (uint64_t)var->lVal; return S_OK;
-    case VT_INTEGER64: *pVal = (uint64_t)var->llVal; return S_OK;
-    case VT_UINTEGER64: *pVal = var->ullVal; return S_OK;
-    case VT_DECIMAL:
-        *pVal = (uint64_t)ScriptVariant_CheckedTruncation(var, 0.0, 0x1p64, "unsigned64");
-        return S_OK;
-    default: return E_FAIL;
+    ScriptVariant converted = {0};
+    if(!var || !pVal || FAILED(ScriptVariant_NativeIntegerValue(var, VT_UINTEGER64, &converted, "unsigned64"))) {
+        return E_FAIL;
     }
+    *pVal = converted.ullVal;
+    return S_OK;
 }
 
 HRESULT ScriptVariant_NonnegativeUnsigned64Value(ScriptVariant *var, uint64_t *pVal)
 {
     if(!var || !pVal) return E_FAIL;
-    if(var->vt == VT_DECIMAL && !isfinite(var->dblVal)) {
-        ScriptVariant_NumericError("unsigned64", "non-finite decimal cannot convert to an integer", var, NULL);
+    if(var->vt == VT_DECIMAL) {
+        uint64_t bits;
+        if(!ScriptVariant_HasBinary64Representation()) return E_FAIL;
+        memcpy(&bits, &var->dblVal, sizeof(bits));
+        if((bits & UINT64_C(0x7ff0000000000000)) == UINT64_C(0x7ff0000000000000)) {
+            ScriptVariant_NumericError("unsigned64", "non-finite decimal cannot convert to an integer", var, NULL);
+        }
+        if((bits >> 63) && (bits & UINT64_C(0x7fffffffffffffff))) return E_FAIL;
     }
     if((var->vt == VT_INTEGER && var->lVal < 0) ||
-       (var->vt == VT_INTEGER64 && var->llVal < 0) ||
-       (var->vt == VT_DECIMAL && var->dblVal < 0.0)) {
-        return E_FAIL;
-    }
+       (var->vt == VT_INTEGER64 && var->llVal < 0)) return E_FAIL;
     return ScriptVariant_Unsigned64Value(var, pVal);
 }
 
-/* ASCII whitespace is fixed regardless of the host's character locale. */
+/* ASCII whitespace and case are fixed regardless of host character locale. */
 static int ScriptVariant_TextSpace(char value)
 {
     return value == ' ' || value == '\t' || value == '\n' ||
            value == '\r' || value == '\f' || value == '\v';
 }
 
-/*
- * Checked base-ten conversion for creator text. Consume the complete input;
- * parse a magnitude before applying its sign, so INT64_MIN never requires
- * negating an unrepresentable signed positive value. Commit only on success.
- */
-HRESULT ScriptVariant_ParseIntegerText(ScriptVariant *var, const char *text, VARTYPE target)
+static int ScriptVariant_TextWord(const char *text, size_t length, const char *word)
 {
-    const char *cursor;
-    uint64_t magnitude = 0, limit;
-    int negative = 0, digits = 0;
-    int64_t signed_value;
-    if(!var || !text || (target != VT_INTEGER && target != VT_INTEGER64 && target != VT_UINTEGER64)) {
-        return E_FAIL;
+    size_t index;
+    if(strlen(word) != length) return 0;
+    for(index = 0; index < length; ++index) {
+        unsigned char byte = (unsigned char)text[index];
+        if(byte >= 'A' && byte <= 'Z') byte = (unsigned char)(byte + ('a' - 'A'));
+        if(byte != (unsigned char)word[index]) return 0;
     }
-    cursor = text;
-    while(ScriptVariant_TextSpace(*cursor)) ++cursor;
-    if(*cursor == '+' || *cursor == '-') negative = (*cursor++ == '-');
-    while(*cursor >= '0' && *cursor <= '9') {
-        unsigned digit = (unsigned)(*cursor++ - '0');
-        if(magnitude > (UINT64_MAX - digit) / 10) return E_FAIL;
-        magnitude = magnitude * 10 + digit;
-        digits = 1;
-    }
-    while(ScriptVariant_TextSpace(*cursor)) ++cursor;
-    if(!digits || *cursor) return E_FAIL;
-    if(target == VT_UINTEGER64) {
-        ScriptVariant_ChangeType(var, target);
-        var->ullVal = negative ? UINT64_C(0) - magnitude : magnitude;
-        return S_OK;
-    }
-    limit = target == VT_INTEGER ? (uint64_t)INT32_MAX : (uint64_t)INT64_MAX;
-    if(negative) ++limit;
-    if(magnitude > limit) return E_FAIL;
-    signed_value = negative ? (magnitude == (UINT64_C(1) << 63) ? INT64_MIN : -(int64_t)magnitude)
-                            : (int64_t)magnitude;
-    ScriptVariant_ChangeType(var, target);
-    if(target == VT_INTEGER) var->lVal = (LONG)signed_value;
-    else var->llVal = signed_value;
-    return S_OK;
+    return 1;
 }
 
-/* Validate the ASCII finite-number grammar before calling the host library.
- * strtod() may otherwise accept additional locale-specific input forms. */
-static int ScriptVariant_DecimalTextSyntax(const char *text)
+static size_t ScriptVariant_NumericTextLength(const char *text)
 {
-    const char *cursor = text;
-    int hexadecimal = 0, digits = 0;
-    if(*cursor == '+' || *cursor == '-') ++cursor;
-    if(cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
-        hexadecimal = 1;
-        cursor += 2;
+    size_t length = 0;
+    while(length <= MAX_SCRIPT_STRING_LENGTH && text[length]) ++length;
+    return length;
+}
+
+/* Whole-token validation has precedence over range rejection. Once a value
+ * has exceeded the bound we keep scanning without accumulating more digits,
+ * so a trailing typo is still diagnosed at its original input position. */
+static ScriptConversionStatus ScriptVariant_TryIntegerText(const char *text, size_t length,
+        VARTYPE target, ScriptVariant *result, ScriptConversionInfo *info)
+{
+    size_t cursor = 0, digits_start, digits_end, first_overflow = SCRIPT_CONVERSION_NO_OFFSET, end;
+    uint64_t magnitude = 0, limit;
+    int negative = 0;
+    int64_t signed_value;
+    if(!text || (target != VT_INTEGER && target != VT_INTEGER64 && target != VT_UINTEGER64)) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
+            SCRIPT_CONVERSION_NO_OFFSET, "integer parsing requires text and an integer destination type");
     }
-    for(;;) {
-        if((*cursor >= '0' && *cursor <= '9') ||
-           (hexadecimal && ((*cursor >= 'a' && *cursor <= 'f') || (*cursor >= 'A' && *cursor <= 'F')))) {
-            digits = 1;
-            ++cursor;
-        } else break;
+    if(length > MAX_SCRIPT_STRING_LENGTH) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_FORMAT,
+            MAX_SCRIPT_STRING_LENGTH, "numeric text exceeds the supported script string length");
     }
-    if(*cursor == '.') {
-        ++cursor;
-        for(;;) {
-            if((*cursor >= '0' && *cursor <= '9') ||
-               (hexadecimal && ((*cursor >= 'a' && *cursor <= 'f') || (*cursor >= 'A' && *cursor <= 'F')))) {
-                digits = 1;
-                ++cursor;
-            } else break;
+    while(cursor < length && ScriptVariant_TextSpace(text[cursor])) ++cursor;
+    if(cursor < length && (text[cursor] == '+' || text[cursor] == '-')) negative = text[cursor++] == '-';
+    digits_start = cursor;
+    end = length;
+    while(end > cursor && ScriptVariant_TextSpace(text[end - 1])) --end;
+    if(ScriptVariant_TextWord(text + cursor, end - cursor, "nan") ||
+       ScriptVariant_TextWord(text + cursor, end - cursor, "inf") ||
+       ScriptVariant_TextWord(text + cursor, end - cursor, "infinity")) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_NONFINITE, cursor,
+            "NaN and infinity are not permitted in numeric conversions");
+    }
+    limit = target == VT_UINTEGER64 ? UINT64_MAX :
+        (target == VT_INTEGER ? (uint64_t)INT32_MAX : (uint64_t)INT64_MAX) + (unsigned)negative;
+    while(cursor < length && text[cursor] >= '0' && text[cursor] <= '9') {
+        unsigned digit = (unsigned)(text[cursor] - '0');
+        if(first_overflow == SCRIPT_CONVERSION_NO_OFFSET) {
+            if(magnitude > (limit - digit) / 10) first_overflow = cursor;
+            else magnitude = magnitude * 10 + digit;
         }
-    }
-    if(!digits) return 0;
-    if(hexadecimal ? (*cursor == 'p' || *cursor == 'P') : (*cursor == 'e' || *cursor == 'E')) {
         ++cursor;
-        if(*cursor == '+' || *cursor == '-') ++cursor;
-        if(*cursor < '0' || *cursor > '9') return 0;
-        do { ++cursor; } while(*cursor >= '0' && *cursor <= '9');
     }
-    while(ScriptVariant_TextSpace(*cursor)) ++cursor;
-    return *cursor == '\0';
+    digits_end = cursor;
+    while(cursor < length && ScriptVariant_TextSpace(text[cursor])) ++cursor;
+    if(digits_end == digits_start) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_FORMAT, digits_start,
+            "expected at least one base-ten integer digit");
+    }
+    if(cursor != length) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_FORMAT, cursor,
+            "integer text requires only base-ten digits, an optional sign and surrounding whitespace");
+    }
+    if(first_overflow != SCRIPT_CONVERSION_NO_OFFSET) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_RANGE, first_overflow,
+            "integer text exceeds the destination range");
+    }
+    result->vt = target;
+    if(target == VT_UINTEGER64) {
+        result->ullVal = negative ? UINT64_C(0) - magnitude : magnitude;
+        return ScriptVariant_ConversionResult(info, negative && magnitude ? CONVERSION_WRAPPED : CONVERSION_EXACT,
+            SCRIPT_CONVERSION_NO_OFFSET, negative && magnitude ? "negative integer is converted modulo 2^64" :
+            "numeric value is represented exactly");
+    }
+    signed_value = ScriptVariant_SignedMagnitude(magnitude, negative);
+    if(target == VT_INTEGER) result->lVal = (LONG)signed_value;
+    else result->llVal = signed_value;
+    return ScriptVariant_ConversionResult(info, CONVERSION_EXACT,
+        SCRIPT_CONVERSION_NO_OFFSET, "numeric value is represented exactly");
+}
+
+static void ScriptVariant_PublishConversion(ScriptVariant *output, const ScriptVariant *result)
+{
+    if(!output) return;
+    /* Releasing an aliased source string is safe after the entire token has
+     * been consumed. Also clear unused union bytes and reference metadata so
+     * numerically equal explicit conversions have a canonical stored value. */
+    ScriptVariant_ChangeType(output, result->vt);
+    *output = *result;
+}
+
+/* Damon V. Caskey, 2026-12-03.
+ * Explicit string conversion has a separate publication boundary because
+ * text needs an owned cache entry. Formatting and preflight use only stack
+ * storage, and TrySetString retains every old reference on allocation failure.
+ * Implicit display/concatenation formatting remains in GetStringView. */
+static ScriptConversionStatus ScriptVariant_ConvertString(const ScriptVariant *input,
+        ScriptVariant *output, ScriptConversionInfo *info)
+{
+    char buffer[SCRIPT_NUMERIC_FORMAT_BUFFER_LENGTH];
+    const char *text = buffer;
+    size_t length = 0;
+    ScriptConversionStatus status;
+    if(!input) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
+            SCRIPT_CONVERSION_NO_OFFSET, "string conversion requires a numeric or string source");
+    }
+    switch(input->vt) {
+    case VT_STR: {
+        ScriptVariantStringView view;
+        if(FAILED(ScriptVariant_GetStringView(input, NULL, 0, &view))) {
+            return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
+                SCRIPT_CONVERSION_NO_OFFSET, "source string storage is invalid");
+        }
+        text = view.string;
+        length = view.length;
+        status = ScriptVariant_ConversionResult(info, CONVERSION_EXACT,
+            SCRIPT_CONVERSION_NO_OFFSET, "string bytes are preserved exactly");
+        /* Identity needs neither a new cache entry nor a reference increment.
+         * Validate the source first so a stale index cannot pass preflight. */
+        if(output == input) return status;
+        break;
+    }
+    case VT_INTEGER:
+    case VT_INTEGER64: {
+        int64_t value = input->vt == VT_INTEGER ? (int64_t)input->lVal : input->llVal;
+        int negative = value < 0;
+        uint64_t magnitude = negative ? UINT64_C(0) - (uint64_t)value : (uint64_t)value;
+        status = ScriptNumeric_FormatInteger(magnitude, negative,
+            buffer, sizeof(buffer), &length, info);
+        break;
+    }
+    case VT_UINTEGER64:
+        status = ScriptNumeric_FormatInteger(input->ullVal, 0,
+            buffer, sizeof(buffer), &length, info);
+        break;
+    case VT_DECIMAL: {
+        ScriptVariant validated = {0};
+        /* Inspect bits before passing a decimal by value. This also rejects
+         * signaling NaNs without executing a floating-point operation. */
+        status = ScriptVariant_ConvertNumber(input, VT_DECIMAL, &validated, info);
+        if(ScriptConversion_IsAccepted(status)) {
+            status = ScriptNumeric_FormatDecimal(validated.dblVal,
+                buffer, sizeof(buffer), &length, info);
+        }
+        break;
+    }
+    default:
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
+            SCRIPT_CONVERSION_NO_OFFSET, "string conversion requires a numeric or string source");
+    }
+    if(!ScriptConversion_IsAccepted(status)) return status;
+    if(output && !ScriptVariant_TrySetString(output, text, length)) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_RESOURCE,
+            SCRIPT_CONVERSION_NO_OFFSET,
+            "string publication failed because memory or string cache storage is unavailable");
+    }
+    return status;
+}
+
+ScriptConversionStatus ScriptVariant_TryConvert(const ScriptVariant *input, VARTYPE target,
+        ScriptVariant *output, ScriptConversionInfo *info)
+{
+    ScriptVariant converted = {0};
+    ScriptConversionStatus status;
+    if(target == VT_STR) return ScriptVariant_ConvertString(input, output, info);
+    if(!ScriptVariant_IsNumericCarrier(target)) {
+        return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
+            SCRIPT_CONVERSION_NO_OFFSET, "destination must be VT_STR or a numeric VT_* type constant");
+    }
+    if(input && input->vt == VT_STR) {
+        ScriptVariantStringView view;
+        if(FAILED(ScriptVariant_GetStringView(input, NULL, 0, &view))) {
+            return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
+                SCRIPT_CONVERSION_NO_OFFSET, "source string storage is invalid");
+        }
+        if(target == VT_DECIMAL) {
+            status = ScriptNumeric_ParseDecimal(view.string, view.length, &converted.dblVal, info);
+            converted.vt = VT_DECIMAL;
+        } else {
+            status = ScriptVariant_TryIntegerText(view.string, view.length, target, &converted, info);
+        }
+    } else {
+        status = ScriptVariant_ConvertNumber(input, target, &converted, info);
+    }
+    if(ScriptConversion_IsAccepted(status)) ScriptVariant_PublishConversion(output, &converted);
+    return status;
+}
+
+HRESULT ScriptVariant_ParseIntegerText(ScriptVariant *var, const char *text, VARTYPE target)
+{
+    ScriptVariant converted = {0};
+    if(!var || !text || !ScriptConversion_IsAccepted(ScriptVariant_TryIntegerText(
+        text, ScriptVariant_NumericTextLength(text), target, &converted, NULL))) return E_FAIL;
+    ScriptVariant_PublishConversion(var, &converted);
+    return S_OK;
 }
 
 HRESULT ScriptVariant_ParseDecimalText(ScriptVariant *var, const char *text)
 {
-    const char *start;
-    char *end;
-    DOUBLE value;
-    if(!var || !text) return E_FAIL;
-    start = text;
-    while(ScriptVariant_TextSpace(*start)) ++start;
-    if(!ScriptVariant_DecimalTextSyntax(start)) return E_FAIL;
-    /* OpenBOR starts in the C locale. Refuse an incompatible host locale
-     * instead of silently interpreting the same script text differently. */
-    if(strcmp(localeconv()->decimal_point, ".") != 0) return E_FAIL;
-    errno = 0;
-    value = strtod(start, &end);
-    if(end == start || errno == ERANGE || !isfinite(value)) return E_FAIL;
-    while(ScriptVariant_TextSpace(*end)) ++end;
-    if(*end) return E_FAIL;
-    ScriptVariant_ChangeType(var, VT_DECIMAL);
-    var->dblVal = value;
+    ScriptVariant converted = {0};
+    if(!var || !text || !ScriptConversion_IsAccepted(ScriptNumeric_ParseDecimal(
+        text, ScriptVariant_NumericTextLength(text), &converted.dblVal, NULL))) return E_FAIL;
+    converted.vt = VT_DECIMAL;
+    ScriptVariant_PublishConversion(var, &converted);
     return S_OK;
+}
+
+/* A bounded byte excerpt avoids log flooding and makes control characters or
+ * a non-ASCII typo visible. Center long excerpts near the actual error. */
+static void ScriptVariant_ConversionExcerpt(const char *text, size_t length, size_t offset,
+        char *buffer, size_t size, size_t *first_byte)
+{
+    static const char hex[] = "0123456789abcdef";
+    size_t start = 0, end, cursor, used = 0;
+    if(offset != SCRIPT_CONVERSION_NO_OFFSET && offset > 32) {
+        start = offset < length ? offset - 32 : (length > 32 ? length - 32 : 0);
+    }
+    end = length - start > 80 ? start + 80 : length;
+    *first_byte = start;
+    if(!size) return;
+    buffer[0] = '\0';
+    if(start && size > 4) { memcpy(buffer, "...", 3); used = 3; }
+    if(used + 1 < size) buffer[used++] = '"';
+    for(cursor = start; cursor < end && used + 5 < size; ++cursor) {
+        unsigned char byte = (unsigned char)text[cursor];
+        if(byte == '\\' || byte == '"') {
+            buffer[used++] = '\\'; buffer[used++] = (char)byte;
+        } else if(byte == '\n' || byte == '\r' || byte == '\t') {
+            buffer[used++] = '\\'; buffer[used++] = byte == '\n' ? 'n' : (byte == '\r' ? 'r' : 't');
+        } else if(byte < 0x20 || byte >= 0x7f) {
+            buffer[used++] = '\\'; buffer[used++] = 'x';
+            buffer[used++] = hex[byte >> 4]; buffer[used++] = hex[byte & 15];
+        } else {
+            buffer[used++] = (char)byte;
+        }
+    }
+    if(used + 1 < size) buffer[used++] = '"';
+    if(cursor < length && used + 3 < size) { memcpy(buffer + used, "...", 3); used += 3; }
+    buffer[used] = '\0';
+}
+
+void ScriptVariant_ConversionError(const char *operation, const ScriptVariant *input,
+        VARTYPE target, const ScriptConversionInfo *info)
+{
+    char rendered[384], position[160], message[1536];
+    const char *reason = info && info->reason ? info->reason : "value cannot convert to the requested type";
+    size_t offset = info ? info->offset : SCRIPT_CONVERSION_NO_OFFSET;
+    ScriptVariantStringView view;
+    position[0] = '\0';
+    if(input && input->vt == VT_STR && SUCCEEDED(ScriptVariant_GetStringView(input, NULL, 0, &view))) {
+        size_t first_byte;
+        ScriptVariant_ConversionExcerpt(view.string, view.length, offset, rendered, sizeof(rendered), &first_byte);
+        if(offset != SCRIPT_CONVERSION_NO_OFFSET) {
+            snprintf(position, sizeof(position), "Input length: %zu bytes; error at byte %zu (one-based). Excerpt begins at byte %zu.\n",
+                view.length, offset + 1, first_byte + 1);
+        } else {
+            snprintf(position, sizeof(position), "Input length: %zu bytes. Excerpt begins at byte %zu.\n",
+                view.length, first_byte + 1);
+        }
+    } else {
+        ScriptVariant_DescribeNumber(input, rendered, sizeof(rendered));
+    }
+    snprintf(message, sizeof(message),
+        "Script numeric error in '%.320s': conversion rejected.\n"
+        "Source: %s; destination: %s.\nInput: %s\nReason: %.200s.\n%s"
+        "Destination unchanged.\n",
+        operation ? operation : "convert", input ? ScriptVariant_ConversionTypeName(input->vt) : "missing value",
+        ScriptVariant_ConversionTypeName(target), rendered, reason, position);
+    fputs(message, stderr);
+    borShutdown(1, "%s", message);
+    abort();
 }
 
 BOOL ScriptVariant_IsTrue(ScriptVariant *svar) {
@@ -1472,14 +1796,18 @@ static void ScriptVariant_Bitwise(ScriptVariant *out, ScriptVariant *left,
     ScriptVariant_RequireInteger(name, left, right);
     if(ScriptVariant_IsUnsignedMath(left, right)) {
         uint64_t a, b, value;
-        ScriptVariant_Unsigned64Value(left, &a);
-        ScriptVariant_Unsigned64Value(right, &b);
+        if(FAILED(ScriptVariant_Unsigned64Value(left, &a)) ||
+           FAILED(ScriptVariant_Unsigned64Value(right, &b))) {
+            ScriptVariant_NumericError(name, "integer operand cannot convert to the unsigned operation type", left, right);
+        }
         value = operation == '|' ? a | b : operation == '&' ? a & b : a ^ b;
         ScriptVariant_SetUnsignedIntegerResult(out, value, 1);
     } else {
         int64_t a, b, value;
-        ScriptVariant_Integer64Value(left, &a);
-        ScriptVariant_Integer64Value(right, &b);
+        if(FAILED(ScriptVariant_Integer64Value(left, &a)) ||
+           FAILED(ScriptVariant_Integer64Value(right, &b))) {
+            ScriptVariant_NumericError(name, "integer operand cannot convert to the signed operation type", left, right);
+        }
         value = operation == '|' ? a | b : operation == '&' ? a & b : a ^ b;
         ScriptVariant_SetSignedIntegerResult(out, value, ScriptVariant_Is64BitMath(left, right));
     }
@@ -1938,7 +2266,9 @@ static void ScriptVariant_Shift(ScriptVariant *out, ScriptVariant *left,
        (right->vt == VT_INTEGER64 && right->llVal < 0)) {
         ScriptVariant_NumericError(operation, "negative shift count", left, right);
     }
-    ScriptVariant_Unsigned64Value(right, &count);
+    if(FAILED(ScriptVariant_Unsigned64Value(right, &count))) {
+        ScriptVariant_NumericError(operation, "shift count cannot convert to an unsigned integer", left, right);
+    }
     if(count >= width) {
         ScriptVariant_NumericError(operation, "shift count is not less than the left operand width", left, right);
     }
@@ -1948,7 +2278,9 @@ static void ScriptVariant_Shift(ScriptVariant *out, ScriptVariant *left,
     } else {
         int64_t value, result;
         int64_t maximum = width == 32 ? INT32_MAX : INT64_MAX;
-        ScriptVariant_Integer64Value(left, &value);
+        if(FAILED(ScriptVariant_Integer64Value(left, &value))) {
+            ScriptVariant_NumericError(operation, "shift operand cannot convert to the signed operation type", left, right);
+        }
         if(shift_left) {
             if(value < 0 || (uint64_t)value > ((uint64_t)maximum >> count)) {
                 ScriptVariant_NumericError(operation, "signed left shift is negative or exceeds its type", left, right);

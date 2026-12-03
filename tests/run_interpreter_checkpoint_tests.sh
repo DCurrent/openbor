@@ -106,7 +106,7 @@ test_sources=(tests/test_interpreter_checkpoint.c
     engine/source/scriptlib/Lexer.c engine/source/scriptlib/List.c
     engine/source/scriptlib/Stack.c engine/source/scriptlib/StackedSymbolTable.c
     engine/source/scriptlib/SymbolTable.c
-    engine/source/scriptlib/ScriptVariantInteger.c engine/source/scriptlib/ImportCache.c
+    engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptVariantInteger.c engine/source/scriptlib/ImportCache.c
     engine/source/preprocessorlib/pp_parser.c engine/source/preprocessorlib/pp_lexer.c
     engine/source/preprocessorlib/pp_expr.c)
 test_objects=()

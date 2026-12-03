@@ -1161,64 +1161,124 @@ HRESULT system_typeof(ScriptVariant **varlist , ScriptVariant **pretvar, int par
 
 /*
  * Damon V. Caskey
- * 2026-12-02
+ * 2026-12-03
  *
- * Explicit numeric conversion for creators. Destination tags are the named
- * VT_* constants already exposed by openborconstant(). Convert into locals
- * before changing the return slot, including when it aliases an argument.
- * Rejected narrowing is fatal at this script boundary; native validation
- * helpers can still return E_FAIL without writing their destination.
+ * The destination is a named type constant, not a value to coerce. Inspect
+ * integer carriers directly so a malformed target can be reported by the
+ * nonfatal check without entering a strict native conversion helper.
  */
-HRESULT system_convert(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+static bool system_conversion_target(const ScriptVariant *argument, VARTYPE *target)
 {
-    ScriptVariant result = {{.ptrVal = NULL}, VT_EMPTY};
-    ScriptVariant *input;
-    LONG target, integer;
-    int64_t integer64;
-    uint64_t unsigned64;
-    DOUBLE decimal;
-    HRESULT status = E_FAIL;
+    uint64_t value;
+    if(!argument || !target) return false;
+    switch(argument->vt) {
+    case VT_INTEGER:
+        if(argument->lVal < 0) return false;
+        value = (uint64_t)argument->lVal;
+        break;
+    case VT_INTEGER64:
+        if(argument->llVal < 0) return false;
+        value = (uint64_t)argument->llVal;
+        break;
+    case VT_UINTEGER64:
+        value = argument->ullVal;
+        break;
+    default:
+        return false;
+    }
+    if(value != VT_INTEGER && value != VT_INTEGER64 &&
+       value != VT_UINTEGER64 && value != VT_DECIMAL && value != VT_STR) return false;
+    *target = (VARTYPE)value;
+    return true;
+}
 
+/* Add the script identity that is available at the public call boundary.
+ * Compiled instructions discard their tokens, so do not invent a source line.
+ * Input excerpts and exact failure positions are supplied by the shared core. */
+static void system_conversion_error(const char *operation, const ScriptVariant *input,
+                                    VARTYPE target, const ScriptConversionInfo *info)
+{
+    char context[320], script_name[192];
+    const char *source = NULL;
+    size_t written = 0;
+    if(pcurrentscript && pcurrentscript->pinterpreter)
+        source = pcurrentscript->pinterpreter->theSymbolTable.name;
+    if(source && *source) {
+        /* Reserve a complete escape, optional ellipsis and terminating NUL. */
+        while(*source && written + 8 <= sizeof(script_name)) {
+            unsigned char character = (unsigned char)*source++;
+            if(character == '\\' || character == '\'') {
+                script_name[written++] = '\\';
+                script_name[written++] = (char)character;
+            } else if(character < 32 || character == 127) {
+                static const char hex[] = "0123456789abcdef";
+                script_name[written++] = '\\';
+                script_name[written++] = 'x';
+                script_name[written++] = hex[character >> 4];
+                script_name[written++] = hex[character & 15];
+            } else {
+                script_name[written++] = (char)character;
+            }
+        }
+        if(*source) {
+            script_name[written++] = '.';
+            script_name[written++] = '.';
+            script_name[written++] = '.';
+        }
+        script_name[written] = '\0';
+        snprintf(context, sizeof(context), "%.80s (script '%s')", operation, script_name);
+        ScriptVariant_ConversionError(context, input, target, info);
+    }
+    ScriptVariant_ConversionError(operation, input, target, info);
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-03
+ *
+ * Inspect the same conversion that convert() will perform. Rejected player
+ * input is ordinary data here: return a named outcome without logging or
+ * shutting down. Only the result slot is written, after all arguments have
+ * been inspected, including when that slot aliases an argument.
+ */
+HRESULT system_check_conversion(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+{
+    VARTYPE target;
+    ScriptConversionStatus status;
     if(paramCount != 2 || !varlist || !varlist[0] || !varlist[1] || !pretvar || !*pretvar) {
-        printf("convert(value, type) requires a value and a numeric VT_* type.\n");
+        printf("check_conversion(value, type) requires a value and a numeric VT_* type or VT_STR.\n");
         return E_FAIL;
     }
-    input = varlist[0];
-    if((varlist[1]->vt != VT_INTEGER && varlist[1]->vt != VT_INTEGER64 && varlist[1]->vt != VT_UINTEGER64) ||
-       FAILED(ScriptVariant_IntegerValue(varlist[1], &target)) ||
-       (target != VT_INTEGER && target != VT_INTEGER64 && target != VT_UINTEGER64 && target != VT_DECIMAL)) {
-        ScriptVariant_NumericError("convert", "target must be a numeric VT_* type constant", input, varlist[1]);
-    }
+    status = system_conversion_target(varlist[1], &target)
+        ? ScriptVariant_TryConvert(varlist[0], target, NULL, NULL)
+        : CONVERSION_REJECTED_TYPE;
+    ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
+    (*pretvar)->lVal = (LONG)status;
+    return S_OK;
+}
 
-    if(input->vt == VT_STR) {
-        const char *text = StrCache_Get(input->strVal);
-        status = target == VT_DECIMAL ? ScriptVariant_ParseDecimalText(&result, text)
-                                     : ScriptVariant_ParseIntegerText(&result, text, (VARTYPE)target);
-    } else {
-        switch(target) {
-        case VT_INTEGER:
-            status = ScriptVariant_IntegerValue(input, &integer);
-            if(SUCCEEDED(status)) { result.vt = VT_INTEGER; result.lVal = integer; }
-            break;
-        case VT_INTEGER64:
-            status = ScriptVariant_Integer64Value(input, &integer64);
-            if(SUCCEEDED(status)) { result.vt = VT_INTEGER64; result.llVal = integer64; }
-            break;
-        case VT_UINTEGER64:
-            status = ScriptVariant_Unsigned64Value(input, &unsigned64);
-            if(SUCCEEDED(status)) { result.vt = VT_UINTEGER64; result.ullVal = unsigned64; }
-            break;
-        case VT_DECIMAL:
-            status = ScriptVariant_DecimalValue(input, &decimal);
-            if(SUCCEEDED(status) && !isfinite(decimal)) status = E_FAIL;
-            if(SUCCEEDED(status)) { result.vt = VT_DECIMAL; result.dblVal = decimal; }
-            break;
-        }
+/* Strict conversion shares the nonfatal core. Publish a value only after a
+ * complete successful conversion; rejected input retains its original value
+ * for a useful diagnostic, even when the result aliases that same input. */
+HRESULT system_convert(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+{
+    VARTYPE target = VT_EMPTY;
+    ScriptConversionInfo info;
+    if(paramCount != 2 || !varlist || !varlist[0] || !varlist[1] || !pretvar || !*pretvar) {
+        printf("convert(value, type) requires a value and a numeric VT_* type or VT_STR.\n");
+        return E_FAIL;
     }
-    if(FAILED(status)) {
-        ScriptVariant_NumericError("convert", "value cannot convert to the requested numeric type", input, varlist[1]);
+    if(!system_conversion_target(varlist[1], &target)) {
+        info.status = CONVERSION_REJECTED_TYPE;
+        info.offset = SCRIPT_CONVERSION_NO_OFFSET;
+        info.reason = "target must be a numeric VT_* type constant or VT_STR";
+        system_conversion_error("convert", varlist[0], target, &info);
+        return E_FAIL;
     }
-    ScriptVariant_Copy(*pretvar, &result);
+    if(!ScriptConversion_IsAccepted(ScriptVariant_TryConvert(varlist[0], target, *pretvar, &info))) {
+        system_conversion_error("convert", varlist[0], target, &info);
+        return E_FAIL;
+    }
     return S_OK;
 }
 
@@ -1231,24 +1291,26 @@ HRESULT system_convert(ScriptVariant **varlist, ScriptVariant **pretvar, int par
  */
 HRESULT system_string_to_float(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    ScriptConversionInfo info;
     if(paramCount != 1 || !varlist || !varlist[0] || varlist[0]->vt != VT_STR || !pretvar || !*pretvar) {
         printf("string_to_float(string) requires one string.\n");
         return E_FAIL;
     }
-    if(FAILED(ScriptVariant_ParseDecimalText(*pretvar, StrCache_Get(varlist[0]->strVal)))) {
-        ScriptVariant_NumericError("string_to_float", "text must contain one complete finite decimal in range", varlist[0], NULL);
+    if(!ScriptConversion_IsAccepted(ScriptVariant_TryConvert(varlist[0], VT_DECIMAL, *pretvar, &info))) {
+        system_conversion_error("string_to_float", varlist[0], VT_DECIMAL, &info);
     }
     return S_OK;
 }
 
 HRESULT system_string_to_int(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
 {
+    ScriptConversionInfo info;
     if(paramCount != 1 || !varlist || !varlist[0] || varlist[0]->vt != VT_STR || !pretvar || !*pretvar) {
         printf("string_to_int(string) requires one string.\n");
         return E_FAIL;
     }
-    if(FAILED(ScriptVariant_ParseIntegerText(*pretvar, StrCache_Get(varlist[0]->strVal), VT_INTEGER))) {
-        ScriptVariant_NumericError("string_to_int", "text must contain one complete signed 32-bit decimal integer", varlist[0], NULL);
+    if(!ScriptConversion_IsAccepted(ScriptVariant_TryConvert(varlist[0], VT_INTEGER, *pretvar, &info))) {
+        system_conversion_error("string_to_int", varlist[0], VT_INTEGER, &info);
     }
     return S_OK;
 }
@@ -11109,12 +11171,14 @@ HRESULT openbor_getfilestreamargument(ScriptVariant **varlist , ScriptVariant **
 
     /* Use the same complete, range-checked text rules as creator conversions. */
     if(stricmp(argtype, "int") == 0) {
-        if(FAILED(ScriptVariant_ParseIntegerText(*pretvar, converted_text, VT_INTEGER))) {
-            ScriptVariant_NumericError("getfilestreamargument", "text is not a signed 32-bit decimal integer", *pretvar, NULL);
+        ScriptConversionInfo info;
+        if(!ScriptConversion_IsAccepted(ScriptVariant_TryConvert(*pretvar, VT_INTEGER, *pretvar, &info))) {
+            system_conversion_error("getfilestreamargument", *pretvar, VT_INTEGER, &info);
         }
     } else if(stricmp(argtype, "float") == 0) {
-        if(FAILED(ScriptVariant_ParseDecimalText(*pretvar, converted_text))) {
-            ScriptVariant_NumericError("getfilestreamargument", "text is not a finite decimal in range", *pretvar, NULL);
+        ScriptConversionInfo info;
+        if(!ScriptConversion_IsAccepted(ScriptVariant_TryConvert(*pretvar, VT_DECIMAL, *pretvar, &info))) {
+            system_conversion_error("getfilestreamargument", *pretvar, VT_DECIMAL, &info);
         }
     }
 

@@ -14,6 +14,7 @@
 #include <fenv.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <locale.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -25,6 +26,7 @@
 #include <unistd.h>
 #include "scriptcommon.h"
 #include "ScriptVariantInteger.h"
+#include "NumericText.h"
 #include "ImportCache.h"
 #undef printf
 
@@ -40,11 +42,104 @@ static const void *unchanged_address;
 static unsigned char unchanged_bytes[sizeof(ScriptVariant)];
 static size_t unchanged_size;
 static int require_clear_numeric_exceptions;
+static const char *required_diagnostic_parts[8];
+static unsigned required_diagnostic_count, non_dot_locale_checks;
+
+/* Wrap production allocations at the linker boundary, so conversion can
+ * fail at each real allocation without adding engine test hooks. */
+enum { NUMERIC_TRACKED_ALLOCATIONS = 32768 };
+static void *numeric_allocations[NUMERIC_TRACKED_ALLOCATIONS];
+static size_t numeric_live_allocations;
+static unsigned numeric_allocation_calls, numeric_allocation_fail_at;
+static int numeric_allocation_scope;
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *pointer, size_t size);
+void __real_free(void *pointer);
+
+static void numeric_track_allocation(void *pointer)
+{
+    if(!pointer) return;
+    assert(numeric_live_allocations < NUMERIC_TRACKED_ALLOCATIONS);
+    numeric_allocations[numeric_live_allocations++] = pointer;
+}
+
+static void numeric_untrack_allocation(void *pointer)
+{
+    size_t index;
+    if(!pointer) return;
+    for(index = 0; index < numeric_live_allocations; ++index)
+        if(numeric_allocations[index] == pointer)
+        {
+            numeric_allocations[index] = numeric_allocations[--numeric_live_allocations];
+            return;
+        }
+}
+
+static int numeric_refuse_allocation(void)
+{
+    if(!numeric_allocation_scope) return 0;
+    ++numeric_allocation_calls;
+    return numeric_allocation_fail_at && numeric_allocation_calls == numeric_allocation_fail_at;
+}
+
+void *__wrap_malloc(size_t size)
+{
+    void *result;
+    if(numeric_refuse_allocation()) return NULL;
+    result = __real_malloc(size); numeric_track_allocation(result); return result;
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+    void *result;
+    if(numeric_refuse_allocation()) return NULL;
+    result = __real_calloc(count, size); numeric_track_allocation(result); return result;
+}
+
+void *__wrap_realloc(void *pointer, size_t size)
+{
+    void *result;
+    if(numeric_refuse_allocation()) return NULL;
+    numeric_untrack_allocation(pointer);
+    result = __real_realloc(pointer, size);
+    if(result) numeric_track_allocation(result);
+    else if(size) numeric_track_allocation(pointer);
+    return result;
+}
+
+void __wrap_free(void *pointer)
+{
+    numeric_untrack_allocation(pointer); __real_free(pointer);
+}
+
+static void numeric_begin_allocations(unsigned fail_at)
+{
+    CHECK(!numeric_allocation_scope);
+    numeric_allocation_calls = 0; numeric_allocation_fail_at = fail_at; numeric_allocation_scope = 1;
+}
+
+static unsigned numeric_end_allocations(void)
+{
+    CHECK(numeric_allocation_scope);
+    numeric_allocation_scope = 0;
+    return numeric_allocation_calls;
+}
 
 char packfile[MAX_FILENAME_LEN];
 List theFunctionList;
 Script *pcurrentscript;
 int no_nested_script, no_cmd_compatible;
+int BGHEIGHT;
+/* Production openborconstant() also exposes animation arrays. These tests
+ * exercise only numeric constants, so the unused engine-owned arrays stay
+ * NULL instead of replacing the production constant mapper with a mock. */
+animation_id_t *animspecials, *animattacks, *animfollows, *animpains, *animfalls;
+animation_id_t *animrises, *animriseattacks, *animdies, *animidles, *animwalks;
+animation_id_t *animbackwalks, *animups, *animdowns, *animbackpains, *animbackfalls;
+animation_id_t *animbackdies, *animbackrises, *animbackriseattacks, *animblkpains;
+animation_id_t *animbackblkpains;
 
 void *checkAlloc(void *pointer, size_t size, const char *function, const char *file, int line)
 {
@@ -68,8 +163,13 @@ void writeToLogFile(const char *format, ...)
 void borShutdown(int status, const char *format, ...)
 {
     va_list arguments;
+    unsigned part;
+    int has_parts = 1;
     va_start(arguments, format); append_diagnostic(format, arguments); va_end(arguments);
+    for(part = 0; part < required_diagnostic_count; ++part)
+        if(!required_diagnostic_parts[part] || !strstr(diagnostics, required_diagnostic_parts[part])) has_parts = 0;
     if(expecting_fatal && status != 0 && !observed &&
+       has_parts &&
        expected_operation && strstr(diagnostics, expected_operation) &&
        (!require_clear_numeric_exceptions || !fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW)) &&
        (!unchanged_address || memcmp(unchanged_address, unchanged_bytes, unchanged_size) == 0))
@@ -199,6 +299,7 @@ static void expect_fatal(const char *label, const char *operation, fatal_action 
         expecting_fatal = 1; expected_operation = operation; expected_case = label;
         diagnostics[0] = 0; unchanged_address = NULL; unchanged_size = 0;
         require_clear_numeric_exceptions = 0;
+        required_diagnostic_count = 0;
         action(context);
         fprintf(stderr, "Expected numeric shutdown did not occur: %s\n", label);
         _Exit(88);
@@ -454,8 +555,8 @@ static void creator_conversion_contract(void)
     result = invoke_two(system_convert, &value, &target); expect_value(&result, value_i32(-7));
     test.value = value_u64(UINT64_MAX); test.target = value_i32(VT_INTEGER64); test.alias_output = 0;
     expect_fatal("creator signed narrowing", "'convert'", creator_fault, &test);
-    test.value = value_i32(1); test.target = value_i32(VT_STR);
-    expect_fatal("creator nonnumeric target", "'convert'", creator_fault, &test);
+    test.value = value_i32(1); test.target = value_i32(VT_PTR);
+    expect_fatal("creator unsupported reference target", "'convert'", creator_fault, &test);
     test.target = value_decimal(VT_INTEGER);
     expect_fatal("creator noninteger type tag", "'convert'", creator_fault, &test);
     test.value = value_decimal(NAN); test.target = value_i32(VT_DECIMAL);
@@ -855,23 +956,31 @@ static void compiled_contract(void)
         "void main() { void x = pow(2); observe(x); }");
     snprintf(source, sizeof(source), "void main() { void x = convert(\"9223372036854775808\", %u); observe(x); }",
         (unsigned)VT_INTEGER64);
-    expect_fatal("compiled creator conversion range failure", "'convert'", compiled_fault, source);
+    expect_fatal("compiled creator conversion range failure", "convert", compiled_fault, source);
     expect_fatal("compiled unary plus type failure", "'unary +'", compiled_fault,
         "void main() { void x = +\"x\"; observe(x); }");
     expect_fatal("compiled repeated minimum negation", "'unary -'", compiled_fault,
         "void main() { void x = - -9223372036854775808L; observe(x); }");
 }
 
+#include "test_numeric_conversion_status.inc"
+#include "test_numeric_string_conversions.inc"
+
 int main(void)
 {
+    numeric_string_resource_contract();
     List_Init(&theFunctionList); ImportCache_Init(&theFunctionList);
 #include "script_numeric_registration.inc"
     List_InsertAfter(&theFunctionList, (void *)observe, "observe");
     conversion_contract(); integer_to_decimal_contract(); text_conversion_contract(); creator_conversion_contract();
+    numeric_conversion_status_contract(); numeric_text_bit_contract(); numeric_text_locale_contract();
+    numeric_status_script_contract(); numeric_conversion_diagnostics_contract();
+    numeric_string_conversion_contract(); numeric_string_script_contract();
     arithmetic_contract(); shift_contract(); math_arity_contract(); math_contract(); compiled_contract(); compiled_logical_contract();
     oversized_literal_contract(); preprocessor_contract();
     clear_observations(); ImportCache_Clear(); List_Clear(&theFunctionList); StrCache_Clear();
-    printf("Script numeric contract tests passed (%u checks, %u expected fatal cases, %u compiled programs / %u successful executions).\n",
-        checks, fatal_cases, compiled_programs, script_runs);
+    CHECK(numeric_live_allocations == 0);
+    printf("Script numeric contract tests passed (%u checks, %u expected fatal cases, %u compiled programs / %u successful executions, %u non-dot locale checks).\n",
+        checks, fatal_cases, compiled_programs, script_runs, non_dot_locale_checks);
     return 0;
 }

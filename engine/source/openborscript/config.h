@@ -205,6 +205,7 @@ HRESULT system_clearindexedvar(ScriptVariant **varlist , ScriptVariant **pretvar
 HRESULT system_free(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount);
 HRESULT system_typeof(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount);
 HRESULT system_convert(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount);
+HRESULT system_check_conversion(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount);
 HRESULT system_string_to_float(ScriptVariant** varlist, ScriptVariant** pretvar, int paramCount);
 HRESULT system_string_to_int(ScriptVariant** varlist, ScriptVariant** pretvar, int paramCount);
 

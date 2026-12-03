@@ -14,7 +14,8 @@ test_flags=(-std=gnu99 -O1 -g -Wall -Werror -D_DEFAULT_SOURCE -DPP_TEST=0 -DSDL=
     -Iengine/source/pnglib -Iengine/source/preprocessorlib -Iengine/source/ramlib
     -Iengine/source/randlib -Iengine/source/scriptlib -Iengine/source/webmlib
     -Iengine/source/webmlib/halloc -Iengine/source/webmlib/nestegg)
-test_links=(-Wl,--gc-sections -lm)
+test_links=(-Wl,--gc-sections -Wl,--wrap=malloc -Wl,--wrap=calloc
+    -Wl,--wrap=realloc -Wl,--wrap=free -lm)
 if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
@@ -52,7 +53,8 @@ import pathlib, re, sys
 build = pathlib.Path(sys.argv[1])
 source = pathlib.Path('engine/openborscript.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
-functions = ('Script_Execute', 'system_string_to_int', 'system_string_to_float', 'system_convert')
+functions = ('Script_Execute', 'system_conversion_target', 'system_conversion_error',
+             'system_check_conversion', 'system_convert', 'system_string_to_int', 'system_string_to_float')
 parts = []
 for name in functions:
     matches = list(re.finditer(r'(?m)^(?:static )?(?:void|int|bool|HRESULT|ScriptVariant\s*\*)\s*'
@@ -78,13 +80,15 @@ index = pathlib.Path('engine/source/openborscript/index.c').read_text()
 registrations = []
 for function in functions:
     if not function.startswith(('system_', 'openbor_')): continue
+    if function in ('system_conversion_target', 'system_conversion_error'): continue
     matches = re.findall(r'List_InsertAfter\(&theFunctionList,\s*\(void\s*\*\)'
         + function + r',\s*"[^"]+"\);', index)
     if len(matches) != 1:
         raise SystemExit(f'Expected one production registration: {function}')
     registrations.append(matches[0])
 for function, name in (('math_trunc', 'trunc'), ('math_floor', 'floor'), ('math_ceil', 'ceil'),
-                       ('math_pow', 'pow'), ('math_ssin', 'ssin'), ('math_scos', 'scos')):
+                       ('math_pow', 'pow'), ('math_ssin', 'ssin'), ('math_scos', 'scos'),
+                       ('openbor_transconst', 'openborconstant')):
     matches = re.findall(r'List_InsertAfter\(&theFunctionList,\s*\(void\s*\*\)'
         + function + r',\s*"' + name + r'"\);', index)
     if len(matches) != 1: raise SystemExit(f'Expected production registration: {name}')
@@ -93,13 +97,15 @@ for function, name in (('math_trunc', 'trunc'), ('math_floor', 'floor'), ('math_
 PY
 
 test_sources=(tests/test_script_numeric_contract.c
-    engine/source/openborscript/math.c engine/source/omath.c engine/source/gamelib/engine_profile.c
+    engine/source/openborscript/math.c engine/source/openborscript/constants.c
+    engine/source/omath.c engine/source/gamelib/engine_profile.c
     engine/source/scriptlib/Interpreter.c engine/source/scriptlib/InterpreterCheckpoint.c
     engine/source/scriptlib/Instruction.c
     engine/source/scriptlib/Parser.c engine/source/scriptlib/ParserSet.c
     engine/source/scriptlib/Lexer.c engine/source/scriptlib/List.c
     engine/source/scriptlib/Stack.c engine/source/scriptlib/StackedSymbolTable.c
     engine/source/scriptlib/SymbolTable.c
+    engine/source/scriptlib/NumericText.c
     engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c engine/source/scriptlib/ImportCache.c
     engine/source/preprocessorlib/pp_parser.c engine/source/preprocessorlib/pp_lexer.c
     engine/source/preprocessorlib/pp_expr.c)

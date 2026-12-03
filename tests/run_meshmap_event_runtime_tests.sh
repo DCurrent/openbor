@@ -44,6 +44,6 @@ fi
     engine/source/gamelib/entity_pool.c engine/source/gamelib/meshmap.c \
     engine/source/gamelib/meshmap_events.c engine/source/gamelib/meshmap_events_runtime.c \
     engine/source/gamelib/meshmap_entity.c \
-    engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/ScriptVariantInteger.c \
+    engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptVariantInteger.c \
     engine/source/scriptlib/List.c "${test_links[@]}" -o "$test_build_dir/test_meshmap_event_runtime"
 "$test_build_dir/test_meshmap_event_runtime"

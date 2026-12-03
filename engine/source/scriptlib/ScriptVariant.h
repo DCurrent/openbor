@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "NumericConversion.h"
 #include "../gamelib/entity_pool.h"
 #include "../openborscript/varlist_reference.h"
 
@@ -153,6 +154,26 @@ HRESULT ScriptVariant_IntegerValue(ScriptVariant *var, LONG *pVal);
 HRESULT ScriptVariant_DecimalValue(ScriptVariant *var, DOUBLE *pVal);
 HRESULT ScriptVariant_Integer64Value(ScriptVariant *var, int64_t *pVal);
 HRESULT ScriptVariant_Unsigned64Value(ScriptVariant *var, uint64_t *pVal);
+/*
+ * Damon V. Caskey
+ * 2026-12-03
+ *
+ * Probe and conversion share this nonfatal numeric/string core. The optional
+ * initialized output is replaced only on an accepted outcome and may alias
+ * input. Passing NULL output performs the same value conversion without any
+ * allocation or publication. This preflight cannot reserve the memory/cache
+ * resources needed to publish a string later; publication may still return
+ * CONVERSION_REJECTED_RESOURCE, leaving the destination unchanged. Valid
+ * string-to-string identity with output == input does not allocate or mutate.
+ * Info contains a static reason and an original-input byte offset on failure.
+ */
+ScriptConversionStatus ScriptVariant_TryConvert(const ScriptVariant *input, VARTYPE target,
+                                              ScriptVariant *output, ScriptConversionInfo *info);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
+void ScriptVariant_ConversionError(const char *operation, const ScriptVariant *input,
+                                   VARTYPE target, const ScriptConversionInfo *info);
 /*
  * Damon V. Caskey
  * 2026-12-02
