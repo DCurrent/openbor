@@ -26,6 +26,7 @@
 #include "engine_profile.h"
 #include "video_settings.h"
 #include "video_projection.h"
+#include "native_numeric.h"
 #include "source/bitmask.h" // Inline bitmask utility functions.
 #include "source/openborscript/player_input.h"
 #include "source/openborscript/input_recording.h"
@@ -52844,27 +52845,53 @@ failed:
 
 int native_input_repeat_tick(const s_input_tick_view *view)
 {
+    s_native_numeric_scope numeric_scope = {0};
     s_native_input_execution_context context;
     s_native_player_checkpoint owner;
     int index;
+    int result = 0;
+
+    /* Historical admission bypasses update(), so it owns its numerical scope. */
+    if(!native_numeric_scope_begin(&numeric_scope))
+    {
+        printf("Unable to establish the native input numeric environment.\n");
+        return 0;
+    }
     if(control_input_execution_mode() != INPUT_EXECUTION_FORWARD)
     {
         control_input_execution_fail();
-        return 0;
+        goto finished;
     }
     if(!view || !input_tick_view_valid(view) || view->world_time != _time ||
-       !native_input_checkpoint_boundary()) return 0;
+       !native_input_checkpoint_boundary())
+    {
+        goto finished;
+    }
     /* Establish coherent player/entity ownership before any historical
      * callback runs. Reuse the checkpoint's checked pool lookup, without
      * allocating a checkpoint or repairing an unsynchronized association. */
     for(index = 0; index < MAX_PLAYERS; ++index)
-        if(!native_input_checkpoint_capture_player(&owner, index)) return 0;
+    {
+        if(!native_input_checkpoint_capture_player(&owner, index))
+        {
+            goto finished;
+        }
+    }
     context.view = view;
     context.level = level;
     context.current_set = current_set;
     context.world_time = _time;
-    return control_input_run_repeat(playercontrolpointers, MAX_PLAYERS,
+    result = control_input_run_repeat(playercontrolpointers, MAX_PLAYERS,
         native_input_repeat_apply, &context);
+
+finished:
+    /* Restore even when eligibility or a callback rejected this continuation. */
+    if(!native_numeric_scope_end(&numeric_scope))
+    {
+        printf("Native input numeric environment changed during repeated execution.\n");
+        result = 0;
+    }
+    return result;
 }
 /* NATIVE_INPUT_EXECUTION_END */
 
@@ -53476,7 +53503,7 @@ static int simulation_advance_world_tick(int ingame, int tick_driven)
     return 1;
 }
 
-static e_simulation_tick_result simulation_run_forward_tick(int ingame,
+static e_simulation_tick_result simulation_run_forward_tick_internal(int ingame,
     s_player_input_update *input_update, e_input_replay_result *source_result)
 {
     *source_result = INPUT_REPLAY_READY;
@@ -53511,6 +53538,41 @@ static e_simulation_tick_result simulation_run_forward_tick(int ingame,
         if(player_input_pause_requested()) return SIMULATION_TICK_PAUSE_REQUESTED;
     }
     return SIMULATION_TICK_ADVANCED;
+}
+
+/*
+ * Function: simulation_run_forward_tick
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Keep input admission and native world work inside one numerical scope.
+ * Parameters: ingame selects the world mode; input_update and source_result retain
+ *             the existing input scheduling and completion contract.
+ * Returns: The normal tick result, or a source error when the profile is unavailable.
+ */
+static e_simulation_tick_result simulation_run_forward_tick(int ingame,
+    s_player_input_update *input_update, e_input_replay_result *source_result)
+{
+    s_native_numeric_scope numeric_scope = {0};
+    e_simulation_tick_result result;
+
+    /* Host input and video services may have run since the outer frame began. */
+    if(!native_numeric_scope_begin(&numeric_scope))
+    {
+        printf("Unable to establish the native simulation numeric environment.\n");
+        *source_result = INPUT_REPLAY_ERROR;
+        return SIMULATION_TICK_INPUT_UNAVAILABLE;
+    }
+    result = simulation_run_forward_tick_internal(ingame, input_update, source_result);
+
+    /* A rejected ending profile cannot certify work that may already have advanced. */
+    if(!native_numeric_scope_end(&numeric_scope))
+    {
+        printf("Native simulation numeric environment changed during a tick.\n");
+        *source_result = INPUT_REPLAY_ERROR;
+        return result == SIMULATION_TICK_INPUT_UNAVAILABLE ?
+            SIMULATION_TICK_INPUT_UNAVAILABLE : SIMULATION_TICK_COMMIT_UNAVAILABLE;
+    }
+    return result;
 }
 /* SIMULATION_TICK_EXECUTION_END */
 
@@ -53825,17 +53887,33 @@ static void update_internal(int ingame, int usevwait)
  */
 void update(int ingame, int usevwait)
 {
+    s_native_numeric_scope numeric_scope = {0};
+
+    /* Establish the profile before callbacks, input, simulation or presentation. */
+    if(!native_numeric_scope_begin(&numeric_scope))
+    {
+        borShutdown(1, "Unable to establish the engine numeric environment.\n");
+        return;
+    }
     /* Damon V. Caskey - 2026-12-02
      * The mixed update loop also polls, presents and services audio. It is
      * not the repeated input executor; reject reentry before any phase runs. */
     if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
     {
         control_input_execution_fail();
-        return;
+        goto finished;
     }
     ++native_input_update_depth;
     update_internal(ingame, usevwait);
     --native_input_update_depth;
+
+finished:
+    /* Nested menu updates restore their immediate caller, including sticky flags. */
+    if(!native_numeric_scope_end(&numeric_scope))
+    {
+        borShutdown(1, "Engine numeric environment changed during update, "
+            "or the caller's environment could not be restored.\n");
+    }
 }
 
 
@@ -58632,7 +58710,7 @@ void menu_options()
 // ----------------------------------------------------------------------------
 
 
-void openborMain(int argc, char **argv)
+static void openbor_main_internal(int argc, char **argv)
 {
     sprite_map = NULL;
     int quit = 0;
@@ -58921,6 +58999,34 @@ void openborMain(int argc, char **argv)
         update(0, 0);
     }
     borShutdown(0, DEFAULT_SHUTDOWN_MESSAGE);
+}
+
+/*
+ * Function: openborMain
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Cover startup, asset loading and world setup outside ordinary updates.
+ * Parameters: argc and argv retain the engine's existing launch arguments.
+ * Returns: Nothing; a normal return restores the launching thread's environment.
+ */
+void openborMain(int argc, char **argv)
+{
+    s_native_numeric_scope numeric_scope = {0};
+
+    /* Model and level values must be created under the same profile as later ticks. */
+    if(!native_numeric_scope_begin(&numeric_scope))
+    {
+        borShutdown(1, "Unable to establish the engine startup numeric environment.\n");
+        return;
+    }
+    openbor_main_internal(argc, argv);
+
+    /* Shutdown normally exits, but preserve ownership if its reentry guard returns. */
+    if(!native_numeric_scope_end(&numeric_scope))
+    {
+        borShutdown(1, "Engine startup numeric environment changed, "
+            "or the launching environment could not be restored.\n");
+    }
 }
 
 #undef GET_ARG

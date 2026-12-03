@@ -19,6 +19,8 @@ if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
 fi
+# Match the production native floating-point execution contract.
+test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
     test_link_flags+=("${test_extra_links[@]}")
@@ -76,7 +78,7 @@ names = list(dict.fromkeys(names))
     f'{{"{name}", {name}}},\n' for name in names))
 PY
 
-test_script_sources=(engine/source/scriptlib/Interpreter.c
+test_script_sources=(engine/source/scriptlib/Interpreter.c engine/source/native_numeric.c
     engine/source/scriptlib/InterpreterCheckpoint.c
     engine/source/scriptlib/Instruction.c engine/source/scriptlib/Parser.c
     engine/source/scriptlib/ParserSet.c engine/source/scriptlib/Lexer.c

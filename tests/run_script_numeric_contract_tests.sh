@@ -20,6 +20,8 @@ if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
 fi
+# Match the production native floating-point execution contract.
+test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
     test_links+=("${test_extra_links[@]}")
@@ -99,7 +101,7 @@ PY
 test_sources=(tests/test_script_numeric_contract.c
     engine/source/openborscript/math.c engine/source/openborscript/constants.c
     engine/source/omath.c engine/source/gamelib/engine_profile.c
-    engine/source/scriptlib/Interpreter.c engine/source/scriptlib/InterpreterCheckpoint.c
+    engine/source/scriptlib/Interpreter.c engine/source/native_numeric.c engine/source/scriptlib/InterpreterCheckpoint.c
     engine/source/scriptlib/Instruction.c
     engine/source/scriptlib/Parser.c engine/source/scriptlib/ParserSet.c
     engine/source/scriptlib/Lexer.c engine/source/scriptlib/List.c

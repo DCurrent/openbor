@@ -11,6 +11,7 @@
  */
 #include "openbor.h"
 #include "bitmask.h"
+#include "native_numeric.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,9 @@
 static unsigned checks, allocation_calls, allocation_failure;
 static int watch_allocations;
 #define CHECK(value) do { ++checks; assert(value); } while(0)
+#define NATIVE_FLOAT_TEST_CHECK(value, label) CHECK(value)
+#include "native_float_test_environment.h"
+#undef NATIVE_FLOAT_TEST_CHECK
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *pointer, size_t size);
@@ -47,7 +51,28 @@ static unsigned video_events, vibrations, rumble_calls, keyscript_calls;
 static unsigned repeat_policy_calls;
 static int repeat_policy_enabled, repeat_inputall_update, repeat_keyscript_update;
 static int repeat_early_violation, repeat_inputall_clock_change;
+static int numeric_profile_watch, numeric_profile_poison_keyscript;
+static unsigned numeric_profile_callbacks;
 static key_mask_t keyscript_consumption;
+
+/*
+ * Function: dc_require_numeric_profile
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Observe the numeric profile at real callback and update boundaries.
+ * Parameters: None; the surrounding contract enables observation for scoped entries.
+ * Returns: Nothing; any callback reached with uncontrolled settings fails the test.
+ */
+static void dc_require_numeric_profile(void)
+{
+    /* Ordinary fixture setup remains outside the execution boundary being tested. */
+    if(numeric_profile_watch)
+    {
+        CHECK(native_numeric_is_controlled());
+        ++numeric_profile_callbacks;
+    }
+}
+
 static const Uint8 *fixture_keyboard(int *count)
 {
     ++keyboard_reads;
@@ -166,6 +191,7 @@ int native_world_checkpoint_input_matches(const s_native_world_checkpoint_restor
 }
 void execute_input_scripts(int index)
 {
+    dc_require_numeric_profile();
     ++inputall_calls;
     if(index == 0) player[index].playkeys &= ~inputall_consumption;
     if(index == 0 && repeat_inputall_update) update(1, 0);
@@ -173,10 +199,16 @@ void execute_input_scripts(int index)
 }
 void execute_keyscripts(void)
 {
+    dc_require_numeric_profile();
     ++keyscript_calls;
     CHECK(control_input_execution_mode() == INPUT_EXECUTION_REPEAT);
     player[0].playkeys &= ~keyscript_consumption;
     if(repeat_keyscript_update) update(1, 0);
+    if(numeric_profile_poison_keyscript)
+    {
+        /* The enclosing repeat scope must refuse to certify changed controls. */
+        CHECK(fesetround(FE_UPWARD) == 0);
+    }
 }
 static void player_input_early_callback(s_player_input *input,
     s_player_input_event *event, void *context);
@@ -289,6 +321,7 @@ static void image_matches(const s_fixture_image *expected, int normalize)
 static void player_input_early_callback(s_player_input *input,
     s_player_input_event *event, void *context)
 {
+    dc_require_numeric_profile();
     (void)context;
     ++callbacks;
     if(repeat_policy_enabled)
@@ -314,6 +347,7 @@ static void player_input_early_callback(s_player_input *input,
 static void player_input_event_callback(s_player_input *input,
     s_player_input_event *event, void *context)
 {
+    dc_require_numeric_profile();
     (void)input; (void)context;
     ++callbacks;
     CHECK(delivered_count < EVENT_LIMIT);
@@ -328,6 +362,7 @@ static void player_input_event_callback(s_player_input *input,
 static void update_internal(int ingame, int usevwait)
 {
     s_native_input_checkpoint *owner = callback_checkpoint;
+    dc_require_numeric_profile();
     (void)usevwait;
     ++update_calls;
     CHECK(native_input_update_depth == (unsigned)(ingame ? 1 : 2));
@@ -1659,6 +1694,83 @@ static void repeat_allocations_contract(void)
     native_input_checkpoint_free(&checkpoint);
 }
 
+/*
+ * Function: dc_repeat_numeric_environment
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Exercise repeat admission and recursive update in one hostile environment.
+ * Parameters: None; the shared visitor supplies the caller's controls and flags.
+ * Returns: Nothing; every return must restore the caller, including rejected drift.
+ */
+static void dc_repeat_numeric_environment(void)
+{
+    const s_native_float_test_environment caller = dc_native_float_test_environment();
+    s_native_input_checkpoint *checkpoint = NULL;
+    s_input_frame frame;
+    s_input_tick_view view = {0};
+    s_host_counts host;
+    unsigned outer_updates;
+
+    /* Freeze one coherent input baseline so every callback sees the same history. */
+    frame_init(&frame, &input_safe_devices);
+    frame_key(&frame, SDL_SCANCODE_A, 1);
+    frame_key(&frame, SDL_SCANCODE_B, 1);
+    frame_key(&frame, SDL_SCANCODE_B, 0);
+    frame_end(&frame);
+    view.frame = &frame;
+    view.world_time = _time;
+    view.context_id = input_tick_timeline.context_id;
+    view.tick_id = UINT64_C(1) << 48;
+    CHECK(native_input_checkpoint_capture(&checkpoint));
+    host = host_counts();
+    numeric_profile_callbacks = 0;
+    numeric_profile_watch = 1;
+
+    /* Eligibility rejection must balance a scope even though no callback is reached. */
+    CHECK(!native_input_repeat_tick(NULL));
+    CHECK(!numeric_profile_callbacks);
+    dc_native_float_test_environment_unchanged(caller);
+    host_unchanged(host);
+
+    /* The actual update wrapper also balances nested normal and early-return paths. */
+    outer_updates = update_calls;
+    update(1, 0);
+    CHECK(update_calls == outer_updates + 2);
+    CHECK(numeric_profile_callbacks == 2);
+    CHECK(!native_input_update_depth);
+    dc_native_float_test_environment_unchanged(caller);
+    host_unchanged(host);
+
+    /* Historical callbacks must run under canonical controls, then restore the host. */
+    numeric_profile_callbacks = 0;
+    delivered_count = 0;
+    CHECK(native_input_repeat_tick(&view));
+    CHECK(numeric_profile_callbacks > MAX_PLAYERS);
+    CHECK(keyscript_calls == host.keyscripts + 1);
+    CHECK(_time == view.world_time);
+    dc_native_float_test_environment_unchanged(caller);
+    host_effects_unchanged(host);
+    CHECK(native_input_checkpoint_restore(checkpoint));
+
+    /* Deliberate late drift is failure, even when all logical callbacks completed. */
+    delivered_count = 0;
+    numeric_profile_poison_keyscript = 1;
+    CHECK(!native_input_repeat_tick(&view));
+    numeric_profile_poison_keyscript = 0;
+    CHECK(control_input_execution_mode() == INPUT_EXECUTION_FORWARD);
+    CHECK(!control_input_execution_failed());
+    dc_native_float_test_environment_unchanged(caller);
+    host_effects_unchanged(host);
+    numeric_profile_watch = 0;
+
+    /* Return the fixture to its original history without altering caller controls. */
+    CHECK(native_input_checkpoint_restore(checkpoint));
+    native_input_checkpoint_free(&checkpoint);
+    input_frame_free(&frame);
+    delivered_count = 0;
+    dc_native_float_test_environment_unchanged(caller);
+}
+
 static void repeat_engine_contract(void)
 {
     s_native_input_checkpoint *checkpoint = NULL;
@@ -1742,6 +1854,7 @@ static void repeat_engine_contract(void)
     host_effects_unchanged(host);
     native_input_checkpoint_free(&checkpoint);
     input_frame_free(&frame);
+    CHECK(dc_native_float_test_visit_environments(dc_repeat_numeric_environment) != 0);
 }
 
 int main(int argc, char **argv)

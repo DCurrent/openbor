@@ -13,11 +13,13 @@ test_flags=(-std=gnu99 -O1 -g -Wall -Wextra -Werror -D_DEFAULT_SOURCE -DPP_TEST 
     -Iengine/source/openborscript -Iengine/source/pnglib -Iengine/source/preprocessorlib
     -Iengine/source/ramlib -Iengine/source/randlib -Iengine/source/scriptlib
     -Iengine/source/webmlib -I"$test_build_dir" -UNDEBUG)
-test_links=()
+test_links=(-lm)
 if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
 fi
+# Match the production native floating-point execution contract.
+test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
     test_links+=("${test_extra_links[@]}")
@@ -44,6 +46,7 @@ VERSION_HEADER
     test_flags+=("-I$test_build_dir/include")
 fi
 
+test_flags+=(-include engine/source/native_numeric.h)
 python3 - "$test_build_dir/input_tick_engine.inc" <<'PY'
 import pathlib, re, sys
 source = pathlib.Path('engine/openbor.c').read_text()
@@ -91,5 +94,6 @@ pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_input_tick_engine.c \
+    engine/source/native_numeric.c \
     "${test_links[@]}" -o "$test_build_dir/test_input_tick_engine"
 "$test_build_dir/test_input_tick_engine"

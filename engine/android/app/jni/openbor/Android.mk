@@ -54,7 +54,16 @@ include $(CLEAR_VARS)
 LOCAL_MODULE    := openbor
 LOCAL_CFLAGS    := -g -O2 -Wall -Werror -Wno-unused-result -Wno-missing-braces -fsigned-char -fno-ident -freorder-blocks
 LOCAL_CFLAGS    += -DLINUX -DSDL=1 -DANDROID=1 -DTREMOR=1 -DWEBM=1
+# Native physics must honor the scoped execution profile without contraction.
+# ARM64 support for these controls requires the pinned Clang 17 toolchain.
+LOCAL_CFLAGS    += -fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math
 LOCAL_CPPFLAGS  := ${LOCAL_CFLAGS}
+LOCAL_LDFLAGS   := -fno-fast-math
+# These bundled static implementations are private to libopenbor. Bind their
+# symbols locally, including legacy archive function-address relocations;
+# they are not part of the JNI or SDL shared-library interface.
+LOCAL_LDFLAGS   += -Wl,--exclude-libs,libpng.a -Wl,--exclude-libs,libogg.a
+LOCAL_LDFLAGS   += -Wl,--exclude-libs,libvorbisidec.a -Wl,--exclude-libs,libvpx.a
 
 LOCAL_C_INCLUDES  :=  \
 	$(LOCAL_PATH)/src/ \

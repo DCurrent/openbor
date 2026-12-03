@@ -27,6 +27,8 @@ if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
 fi
+# Match the production native floating-point execution contract.
+test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 
 # Damon V. Caskey
 # 2026-11-12
@@ -101,7 +103,7 @@ run_test "$test_build_dir/test_native_call_descriptor"
 # Execute actual compiled scripts with native callbacks, imports and errors.
 # PP_TEST=0 retains test-safe logging declarations while selecting the normal
 # packed-file preprocessor path supplied by the fixture's in-memory file API.
-test_script_sources=(engine/source/scriptlib/Interpreter.c
+test_script_sources=(engine/source/scriptlib/Interpreter.c engine/source/native_numeric.c
     engine/source/scriptlib/InterpreterCheckpoint.c
     engine/source/scriptlib/Instruction.c engine/source/scriptlib/Parser.c
     engine/source/scriptlib/ParserSet.c engine/source/scriptlib/Lexer.c

@@ -1,4 +1,5 @@
 #include <string.h>
+#include <stdint.h>
 #include "commands.h"
 #include "globals.h"
 
@@ -44,22 +45,25 @@ void* getCommandlistCommand(List* list, const char* usercommand)
 
 modelCommands getModelCommand(List *list, const char* usercommand)
 {
-    return (modelCommands) getCommandlistCommand(list, usercommand);
+    /* Damon V. Caskey - 2026-12-03
+     * List values encode enum integers, not object addresses. Recover the
+     * pointer-width integer before selecting the command enum. */
+    return (modelCommands)(intptr_t)getCommandlistCommand(list, usercommand);
 }
 
 modelstxtCommands getModelstxtCommand(List *list, const char *usercommand)
 {
-    return (modelstxtCommands) getCommandlistCommand(list, usercommand);
+    return (modelstxtCommands)(intptr_t)getCommandlistCommand(list, usercommand);
 }
 
 levelCommands getLevelCommand(List *list, const char *usercommand)
 {
-    return (levelCommands) getCommandlistCommand(list, usercommand);
+    return (levelCommands)(intptr_t)getCommandlistCommand(list, usercommand);
 }
 
 levelOrderCommands getLevelOrderCommand(List *list, const char *usercommand)
 {
-    return (levelOrderCommands) getCommandlistCommand(list, usercommand);
+    return (levelOrderCommands)(intptr_t)getCommandlistCommand(list, usercommand);
 }
 
 List *prepareList(void)

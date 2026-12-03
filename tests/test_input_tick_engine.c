@@ -9,6 +9,7 @@
  * Source packet transactions are covered by the timeline/backend fixtures.
  */
 #include "openbor.h"
+#include "native_numeric.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -61,6 +62,9 @@ typedef enum e_fixture_context_change
 
 static unsigned checks;
 #define CHECK(value) do { ++checks; assert(value); } while(0)
+#define NATIVE_FLOAT_TEST_CHECK(value, label) CHECK(value)
+#include "native_float_test_environment.h"
+#undef NATIVE_FLOAT_TEST_CHECK
 static char phase_trace[128];
 static size_t phase_count;
 static int fixture_context, fixture_active;
@@ -86,9 +90,17 @@ static uint64_t world_clocks[FIXTURE_PHASE_COUNT];
 static e_fixture_phase adjust_clock_phase, consume_start_phase;
 static uint64_t adjusted_clock;
 static int consume_entity_input, consume_join_input;
+static int numeric_profile_watch, numeric_profile_poison_finish;
+static unsigned numeric_profile_callbacks;
 
 static void phase(char value)
 {
+    /* Every guarded engine tick establishes its profile before any service runs. */
+    if(numeric_profile_watch)
+    {
+        CHECK(native_numeric_is_controlled());
+        ++numeric_profile_callbacks;
+    }
     CHECK(phase_count + 1 < sizeof(phase_trace));
     phase_trace[phase_count++] = value;
     phase_trace[phase_count] = 0;
@@ -167,6 +179,8 @@ static void fixture_reset(void)
     adjust_clock_phase = consume_start_phase = FIXTURE_PHASE_NONE;
     adjusted_clock = 0;
     consume_entity_input = consume_join_input = 0;
+    numeric_profile_watch = numeric_profile_poison_finish = 0;
+    numeric_profile_callbacks = 0;
     alwaysupdate = noshare = credits = 0;
     timeleft = 0;
     smartbomber = textbox = NULL;
@@ -300,6 +314,11 @@ int control_finish_tick_input(e_input_tick_outcome outcome, uint64_t time)
     ++commits;
     ++next_tick_id;
     if(playback_selected && eof_on_finish) playback_eof = 1;
+    if(numeric_profile_poison_finish)
+    {
+        /* Model a host completion service that reports success after control drift. */
+        CHECK(fesetround(FE_UPWARD) == 0);
+    }
     return 1;
 }
 
@@ -1209,6 +1228,88 @@ static void simulation_step_repeat_guard_contract(void)
     CHECK(_time == 101 && commits == 1);
 }
 
+/*
+ * Function: dc_simulation_numeric_environment
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Enter the production forward adapter from one hostile host environment.
+ * Parameters: None; the shared visitor selects rounding, flags, and subnormal modes.
+ * Returns: Nothing; successful, rejected, retired, and drifted paths must restore it.
+ */
+static void dc_simulation_numeric_environment(void)
+{
+    enum
+    {
+        NUMERIC_TICK_SUCCESS,
+        NUMERIC_TICK_INPUT_FAILURE,
+        NUMERIC_TICK_CONTEXT_CHANGE,
+        NUMERIC_TICK_CONTROL_DRIFT,
+        NUMERIC_TICK_CASE_COUNT
+    };
+    const s_native_float_test_environment caller = dc_native_float_test_environment();
+    unsigned scenario;
+
+    /* Every case uses fresh world/input ownership while retaining the same host state. */
+    for(scenario = 0; scenario < NUMERIC_TICK_CASE_COUNT; ++scenario)
+    {
+        s_player_input_update input_update;
+        e_input_replay_result source_result = INPUT_REPLAY_ERROR;
+        e_simulation_tick_result result;
+
+        fixture_reset();
+        host_edges = FLAG_ATTACK;
+        CHECK(player_input_prepare_update(&input_update, 1, A_REC_STOP) == INPUT_REPLAY_READY);
+        fail_apply = scenario == NUMERIC_TICK_INPUT_FAILURE;
+        numeric_profile_poison_finish = scenario == NUMERIC_TICK_CONTROL_DRIFT;
+        if(scenario == NUMERIC_TICK_CONTEXT_CHANGE)
+        {
+            cancel_phase = FIXTURE_PHASE_PRE_LOGIC;
+        }
+        clear_trace();
+        numeric_profile_watch = 1;
+        result = simulation_run_forward_tick(1, &input_update, &source_result);
+        numeric_profile_watch = 0;
+
+        /* Admission, creator callbacks, world work, and completion all use the profile. */
+        CHECK(numeric_profile_callbacks != 0);
+        dc_native_float_test_environment_unchanged(caller);
+        if(scenario == NUMERIC_TICK_INPUT_FAILURE)
+        {
+            CHECK(result == SIMULATION_TICK_INPUT_UNAVAILABLE && source_result == INPUT_REPLAY_ERROR);
+            CHECK(_time == 100 && !world_calls[FIXTURE_PHASE_ENTITIES] && !commits);
+        }
+        else if(scenario == NUMERIC_TICK_CONTEXT_CHANGE)
+        {
+            CHECK(result == SIMULATION_TICK_CONTEXT_CHANGED && source_result == INPUT_REPLAY_READY);
+            CHECK(_time == 0 && !world_calls[FIXTURE_PHASE_ENTITIES] && !commits);
+            CHECK(player_input_end_changed_context(&input_update));
+        }
+        else
+        {
+            CHECK(result == (scenario == NUMERIC_TICK_CONTROL_DRIFT
+                ? SIMULATION_TICK_COMMIT_UNAVAILABLE : SIMULATION_TICK_ADVANCED));
+            CHECK(source_result == (scenario == NUMERIC_TICK_CONTROL_DRIFT
+                ? INPUT_REPLAY_ERROR : INPUT_REPLAY_READY));
+            CHECK(world_calls[FIXTURE_PHASE_ENTITIES] == 1 && _time == 101 && commits == 1);
+        }
+        dc_native_float_test_environment_unchanged(caller);
+    }
+}
+
+/*
+ * Function: dc_simulation_numeric_contract
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Cover production forward ticks under every supported hostile environment.
+ * Parameters: None.
+ * Returns: Nothing; the shared visitor also restores the test process environment.
+ */
+static void dc_simulation_numeric_contract(void)
+{
+    /* The matrix includes independent FTZ/DAZ settings and preexisting sticky flags. */
+    CHECK(dc_native_float_test_visit_environments(dc_simulation_numeric_environment) != 0);
+}
+
 int main(void)
 {
     policy_contract();
@@ -1229,6 +1330,7 @@ int main(void)
     simulation_step_timer_contract();
     simulation_step_clock_and_retention_contract();
     simulation_step_repeat_guard_contract();
+    dc_simulation_numeric_contract();
     printf("input tick engine checks passed: %u\n", checks);
     return 0;
 }

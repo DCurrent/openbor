@@ -11,6 +11,7 @@
 #include "InterpreterCheckpoint.h"
 #include "ImportCache.h"
 #include "engine_profile.h"
+#include "native_numeric.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +38,47 @@
 #endif
 
 static INTERPRETER_FORCE_INLINE HRESULT Interpreter_ExecuteInstruction(Interpreter *pinterpreter);
+
+/*
+ * Function: Interpreter_NativeNumericProfile
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Stop a native callback from carrying changed FP controls into scripts.
+ * Parameters: boundary describes whether this check precedes or follows the call.
+ * Returns: S_OK for the controlled profile, otherwise E_FAIL with a diagnostic.
+ */
+static HRESULT Interpreter_NativeNumericProfile(const char *boundary)
+{
+    /* Sticky arithmetic flags are allowed; changed rounding or flush controls are not. */
+    if(native_numeric_is_controlled())
+    {
+        return S_OK;
+    }
+    printf("Script numeric environment error %s native call: "
+        "nearest-even rounding, gradual underflow and masked exceptions are required.\n",
+        boundary);
+    return E_FAIL;
+}
+
+/*
+ * Function: Interpreter_EndNumericScope
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Restore the caller's environment without losing an earlier VM failure.
+ * Parameters: scope owns the saved environment; result is the execution result.
+ * Returns: The original result, or E_FAIL if controls changed or restoration failed.
+ */
+static HRESULT Interpreter_EndNumericScope(s_native_numeric_scope *scope, HRESULT result)
+{
+    /* End always attempts restoration, including after rejected native callbacks. */
+    if(!native_numeric_scope_end(scope))
+    {
+        printf("Script numeric environment error: execution changed the controlled "
+            "profile or the caller's environment could not be restored.\n");
+        return E_FAIL;
+    }
+    return result;
+}
 
 void Interpreter_Init(Interpreter *pinterpreter, LPCSTR name, List *pflist)
 {
@@ -353,8 +395,16 @@ static INTERPRETER_NOINLINE HRESULT Interpreter_CallNative(Interpreter *pinterpr
         {
             native_scope = engine_profile_native_begin(native_call->profile_native_id);
         }
-        hr = native_call->function(native_call->parameters, &result,
-            native_call->parameter_count);
+        hr = Interpreter_NativeNumericProfile("before");
+        if(SUCCEEDED(hr))
+        {
+            hr = native_call->function(native_call->parameters, &result,
+                native_call->parameter_count);
+            if(FAILED(Interpreter_NativeNumericProfile("after")))
+            {
+                hr = E_FAIL;
+            }
+        }
         if(native_scope.frame_id)
         {
             engine_profile_script_end(native_scope);
@@ -399,6 +449,7 @@ static INTERPRETER_NOINLINE HRESULT Interpreter_CallNative(Interpreter *pinterpr
 HRESULT Interpreter_Call(Interpreter *pinterpreter) {
 
     HRESULT hr = E_FAIL;
+    s_native_numeric_scope numeric_scope = {0};
     Instruction **previousCall;
     Instruction **pCurrentCall;
     Instruction *currentCall;
@@ -406,6 +457,13 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter) {
     ScriptVariant *pretvar;
 
     if(!pinterpreter) {
+        return E_FAIL;
+    }
+
+    /* Direct native/script calls share the same host-independent control profile. */
+    if(!native_numeric_scope_begin(&numeric_scope))
+    {
+        printf("Unable to establish the script numeric execution environment.\n");
         return E_FAIL;
     }
 
@@ -503,7 +561,15 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter) {
             {
                 native_scope = engine_profile_native_begin(currentCall->profile_native_id);
             }
-            hr = currentCall->functionRef(parameters, &pretvar, paramCount);
+            hr = Interpreter_NativeNumericProfile("before");
+            if(SUCCEEDED(hr))
+            {
+                hr = currentCall->functionRef(parameters, &pretvar, paramCount);
+                if(FAILED(Interpreter_NativeNumericProfile("after")))
+                {
+                    hr = E_FAIL;
+                }
+            }
             if(native_scope.frame_id)
             {
                 engine_profile_script_end(native_scope);
@@ -550,7 +616,7 @@ endcall:
     pinterpreter->bCallCompleted = !pinterpreter->bReset;
 
     Interpreter_Checkpoint_LeaveExecution();
-    return hr;
+    return Interpreter_EndNumericScope(&numeric_scope, hr);
 }
 
 
@@ -570,9 +636,17 @@ HRESULT Interpreter_EvaluateImmediate(Interpreter *pinterpreter)
 {
     BOOL bImmediate = FALSE;
     HRESULT hr = S_OK;
+    s_native_numeric_scope numeric_scope = {0};
     Instruction *pInstruction = NULL;
     int size, index;
     ep_script_scope script_scope = {0, 0, 0};
+
+    /* Install the profile before immediate initializers or main can change state. */
+    if(!native_numeric_scope_begin(&numeric_scope))
+    {
+        printf("Unable to establish the script numeric execution environment.\n");
+        return E_FAIL;
+    }
 
     /* Damon V. Caskey - 2026-12-02
      * The global execution scope covers imports executing through this caller
@@ -625,7 +699,7 @@ HRESULT Interpreter_EvaluateImmediate(Interpreter *pinterpreter)
     //The "main" function isn't technically immediate code, but it is the well
     //known entry point into C code, so we call it as part of immediate execution.
     //Don't call "main" if it has already been called once.
-    if (!pinterpreter->bMainCompleted)
+    if (SUCCEEDED(hr) && !pinterpreter->bMainCompleted)
     {
         if(pinterpreter->pMainEntry)
         {
@@ -652,7 +726,7 @@ HRESULT Interpreter_EvaluateImmediate(Interpreter *pinterpreter)
         engine_profile_script_end(script_scope);
     }
     Interpreter_Checkpoint_LeaveExecution();
-    return hr;
+    return Interpreter_EndNumericScope(&numeric_scope, hr);
 }
 
 /******************************************************************************
@@ -668,7 +742,15 @@ HRESULT Interpreter_EvaluateImmediate(Interpreter *pinterpreter)
 HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
 {
     HRESULT hr = S_OK;
+    s_native_numeric_scope numeric_scope = {0};
     ep_script_scope script_scope = {0, 0, 0};
+
+    /* Init, clear and imported calls can enter without Script_Execute(). */
+    if(!native_numeric_scope_begin(&numeric_scope))
+    {
+        printf("Unable to establish the script numeric execution environment.\n");
+        return E_FAIL;
+    }
 
     Interpreter_Checkpoint_EnterExecution();
 
@@ -694,7 +776,7 @@ HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
         engine_profile_script_end(script_scope);
     }
     Interpreter_Checkpoint_LeaveExecution();
-    return hr;
+    return Interpreter_EndNumericScope(&numeric_scope, hr);
 }
 
 
@@ -1857,11 +1939,19 @@ static INTERPRETER_FORCE_INLINE HRESULT Interpreter_ExecuteInstruction(Interpret
 HRESULT Interpreter_EvalInstruction(Interpreter *pinterpreter)
 {
     HRESULT hr;
+    s_native_numeric_scope numeric_scope = {0};
+
+    /* Diagnostic single-step callers receive the same contract as full execution. */
+    if(!native_numeric_scope_begin(&numeric_scope))
+    {
+        printf("Unable to establish the script numeric execution environment.\n");
+        return E_FAIL;
+    }
 
     Interpreter_Checkpoint_EnterExecution();
     hr = Interpreter_ExecuteInstruction(pinterpreter);
     Interpreter_Checkpoint_LeaveExecution();
-    return hr;
+    return Interpreter_EndNumericScope(&numeric_scope, hr);
 }
 
 /******************************************************************************

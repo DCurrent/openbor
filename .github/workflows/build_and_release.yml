@@ -63,6 +63,7 @@ jobs:
       run: |
         bash tests/run_entity_property_script_tests.sh
         bash tests/run_property_storage_script_tests.sh
+        bash tests/run_legacy_native_float_tests.sh
         bash tests/run_spawn_hud_script_tests.sh
         bash tests/run_script_integer_consumer_tests.sh
     - name: Script numeric contract regression tests
@@ -73,9 +74,16 @@ jobs:
       run: bash tests/run_numeric_text_tests.sh
     - name: Portable script decimal conformance tests
       run: bash tests/run_script_decimal_tests.sh
+    - name: Portable native float storage conformance tests
+      run: bash tests/run_native_float_tests.sh
+    - name: Native numerical execution profile conformance tests
+      run: bash tests/run_native_numeric_tests.sh
     - name: Verify independent decimal test vectors
       if: runner.os == 'Linux'
       run: python3 tests/generate_script_decimal_vectors.py --check
+    - name: Verify independent native float test vectors
+      if: runner.os == 'Linux'
+      run: python3 tests/generate_native_float_vectors.py --check
     - name: Native entity reference lifetime regression tests
       if: runner.os == 'Linux'
       shell: bash
@@ -197,7 +205,7 @@ jobs:
       uses: android-actions/setup-android@v4
 
     - name: Install Android packages
-      run: sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;21.4.7075529"
+      run: sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;26.3.11579264"
 
     - name: Generate version
       working-directory: engine

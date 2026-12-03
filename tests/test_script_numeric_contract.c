@@ -966,6 +966,7 @@ static void compiled_contract(void)
 #include "test_numeric_conversion_status.inc"
 #include "test_numeric_string_conversions.inc"
 #include "test_script_decimal_arithmetic.inc"
+#include "test_script_numeric_scope.inc"
 
 int main(void)
 {
@@ -978,6 +979,7 @@ int main(void)
     numeric_status_script_contract(); numeric_conversion_diagnostics_contract();
     numeric_string_conversion_contract(); numeric_string_script_contract();
     numeric_decimal_arithmetic_contract();
+    numeric_execution_scope_contract();
     arithmetic_contract(); shift_contract(); math_arity_contract(); math_contract(); compiled_contract(); compiled_logical_contract();
     oversized_literal_contract(); preprocessor_contract();
     clear_observations(); ImportCache_Clear(); List_Clear(&theFunctionList); StrCache_Clear();

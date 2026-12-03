@@ -5,7 +5,7 @@
 #set build version, android home temp variable and build
 export ANDROID_SDK_ROOT="$HOME/.android"
 export ANDROID_HOME="$ANDROID_SDK_ROOT"
-export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/21.4.7075529"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
 export JAVA_HOME="$ANDROID_HOME/jdk-17.0.1"
 
 # function to try to download files

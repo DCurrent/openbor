@@ -50,6 +50,21 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(COMMON_COMPILER_FLAGS "-Wall -fsigned-char")
 
+# Damon V. Caskey - 2026-12-03
+# Native simulation uses a controlled rounding environment. Require the
+# compiler to honor that environment and retain each arithmetic operation.
+# Treat an accepted-but-ignored option as a configuration failure.
+include(CheckCCompilerFlag)
+set(OPENBOR_NATIVE_NUMERIC_FLAGS
+  -fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
+check_c_compiler_flag(
+  "-Werror -fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math"
+  OPENBOR_NATIVE_NUMERIC_COMPILER_PROFILE)
+if(NOT OPENBOR_NATIVE_NUMERIC_COMPILER_PROFILE)
+  message(FATAL_ERROR
+    "OpenBOR requires compiler support for strict native floating-point execution. Use GCC or a supported Clang toolchain (LLVM 16 or newer for ARM64).")
+endif()
+
 # Generate Version Header
 add_custom_target(VersionInfo ALL
   COMMAND bash version.sh
@@ -83,6 +98,8 @@ set(SRC_FILES
 # Target Executable
 add_executable(${PROJECT_NAME} ${SRC_FILES})
 add_dependencies(${PROJECT_NAME} VersionInfo)
+target_compile_options(${PROJECT_NAME} PRIVATE ${OPENBOR_NATIVE_NUMERIC_FLAGS})
+target_link_options(${PROJECT_NAME} PRIVATE -fno-fast-math)
 
 # Auto-Detect
 if(NOT (BUILD_WIN OR BUILD_LINUX OR BUILD_DARWIN))

@@ -236,11 +236,13 @@ storage unchanged; script operators retain the existing numeric-error path.
 Builds require IEEE binary64 decimal storage. The numeric implementation checks
 its radix, precision, and exponent limits and rejects fast-math or
 finite-math-only compilation modes that could remove required checks elsewhere.
-These requirements do not establish determinism for all native C arithmetic.
-Native entity physics, native `float` narrowing, and math-library functions
-such as `sqrt`, `pow`, and continuous trigonometry still have separate host
-dependencies. Their results can enter the deterministic operators, but the
-operators cannot repair a difference already present in those inputs.
+Native entity physics now runs under the
+[native numerical execution profile](native-numeric-contract.md), and mapped
+native `float` storage uses bit-defined narrowing/widening. These requirements
+do not establish determinism for all native C arithmetic. Math-library functions
+such as `sqrt`, `pow`, continuous trigonometry and unchecked legacy numeric
+domains still need separate contracts. Their results can enter the deterministic
+operators, but the operators cannot repair a difference already in those inputs.
 
 ## Native integer conversions
 
@@ -517,7 +519,12 @@ unrelated union member to reinterpret an integer as a pointer or string handle.
 
 Decimal properties backed by native `float` storage require a finite value
 within `[-FLT_MAX, FLT_MAX]`. Nonfinite values or out-of-range conversions
-raise a numeric error before the native field is written.
+raise a numeric error before the native field is written. Integer-only
+binary64-to-binary32 conversion defines nearest/even rounding, gradual underflow
+and signed zero independently of host controls. Reads widen native encodings
+exactly, including subnormals, and preserve nonfinite encodings without evaluating
+them. See the [native storage contract](native-numeric-contract.md#deterministic-binary32-storage)
+for range rejection, NaN payloads, integer promotion and staged legacy vector writes.
 
 Unsigned byte channels retain their existing wrapping behavior after integer
 conversion. Boolean fields retain their existing native Boolean assignment
@@ -573,7 +580,8 @@ preservation, changed host rounding modes, unchanged floating-point controls
 and flags, and x86 subnormal flushing where supported. Full VM regressions
 exercise the integrated operators and control flow, rather than only the core.
 
-These tests address the specified numeric boundaries. Native `float` narrowing,
-native world arithmetic, transcendental functions, and the wider script,
-object, world, and external-effect restoration contracts remain separate
-requirements for cross-platform rollback determinism.
+The [native numerical suites](native-numeric-contract.md#verification-and-remaining-work)
+add float storage and execution-profile coverage. Transcendental functions,
+unchecked legacy native domains, complete world replay and the wider object
+lifetime/external-effect restoration contracts remain separate requirements
+for cross-platform rollback determinism.

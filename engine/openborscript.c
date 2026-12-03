@@ -36,6 +36,7 @@
 #include "scriptcommon.h"
 #include "gpu.h"
 #include "depthmap.h"
+#include "NativeFloat.h"
 #include <float.h>
 #include <limits.h>
 #include <stdint.h>
@@ -5911,6 +5912,47 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
 
 
 //changeentityproperty(pentity, propname, value1[ ,value2, value3, ...]);
+/*
+ * Function: dc_native_float_argument
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Stage one legacy native float argument without changing live storage.
+ * Parameters: value is the script argument; operation identifies its component;
+ *             native_bits receives a validated binary32 representation.
+ * Returns: S_OK after conversion, E_FAIL for a wrong type; nonfinite and
+ *          out-of-range numbers use the existing fatal numeric diagnostic.
+ */
+static HRESULT dc_native_float_argument(ScriptVariant *value,
+    const char *operation, uint32_t *native_bits)
+{
+    DOUBLE promoted;
+    uint64_t decimal_bits;
+    NativeFloatStatus status;
+
+    /* Preserve the established integer-to-decimal promotion before narrowing.
+     * Wrong types reject the whole caller operation without publishing a value. */
+    if(FAILED(ScriptVariant_DecimalValue(value, &promoted)))
+    {
+        printf("Script error: %s requires an integer or decimal component; "
+            "received variant type %u.\n", operation, value ? (unsigned)value->vt : 0u);
+        return E_FAIL;
+    }
+    memcpy(&decimal_bits, &promoted, sizeof(decimal_bits));
+    status = NativeFloat_Narrow(decimal_bits, native_bits);
+    if(status != NATIVE_FLOAT_OK)
+    {
+        /* The numeric diagnostic includes the operation, original variant
+         * type, and value. No entity or result bytes have changed yet. */
+        ScriptVariant_NumericError(operation,
+            status == NATIVE_FLOAT_NONFINITE
+                ? "native float component must be finite"
+                : "native float component exceeds the finite binary32 range",
+            value, NULL);
+        return E_FAIL;
+    }
+    return S_OK;
+}
+
 HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     entity *ent = NULL;
@@ -5985,7 +6027,15 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         printf("Function changeentityproperty must have a valid entity handle.");
         goto changeentityproperty_error;
     }
-    ent = (entity *)varlist[0]->ptrVal; //retrieve the entity
+    if(varlist[0]->vt == VT_PTR &&
+       ((varlist[0]->reference_kind != SCRIPT_REFERENCE_NONE &&
+         varlist[0]->reference_kind != SCRIPT_REFERENCE_ENTITY) ||
+        !ScriptVariant_ValidateReference(varlist[0])))
+    {
+        printf("Function changeentityproperty received an invalid or retired entity reference.\n");
+        goto changeentityproperty_error;
+    }
+    ent = varlist[0]->vt == VT_PTR ? (entity *)varlist[0]->ptrVal : NULL;
     if(!ent)
     {
         return S_OK;
@@ -7328,43 +7378,56 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     }
     case _ep_position:
     {
-        if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[2], &dbltemp)))
+        uint32_t position_x, position_z, position_y;
+
+        /* Keep the legacy x,z,y argument order. Validate every supplied axis
+         * before changing any position field, and retain omitted components. */
+        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty position.x", &position_x)) ||
+           (paramCount >= 4 && FAILED(dc_native_float_argument(varlist[3], "changeentityproperty position.z", &position_z))) ||
+           (paramCount >= 5 && FAILED(dc_native_float_argument(varlist[4], "changeentityproperty position.y", &position_y))))
         {
-            ent->position.x = (DOUBLE)dbltemp;
+            goto changeentityproperty_error;
         }
-        if(paramCount >= 4 && SUCCEEDED(ScriptVariant_DecimalValue(varlist[3], &dbltemp)))
+        memcpy(&ent->position.x, &position_x, sizeof(position_x));
+        if(paramCount >= 4)
         {
-            ent->position.z = (DOUBLE)dbltemp;
+            memcpy(&ent->position.z, &position_z, sizeof(position_z));
         }
-        if(paramCount >= 5 && SUCCEEDED(ScriptVariant_DecimalValue(varlist[4], &dbltemp)))
+        if(paramCount >= 5)
         {
-            ent->position.y = (DOUBLE)dbltemp;
+            memcpy(&ent->position.y, &position_y, sizeof(position_y));
         }
         break;
     }
     case _ep_x:
     {
-        if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[2], &dbltemp)))
+        uint32_t position_x;
+        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty x", &position_x)))
         {
-            ent->position.x = (DOUBLE)dbltemp;
+            goto changeentityproperty_error;
         }
+        memcpy(&ent->position.x, &position_x, sizeof(position_x));
         break;
     }
     case _ep_z:
     {
-        if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[2], &dbltemp)))
+        uint32_t position_z;
+        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty z", &position_z)))
         {
-            ent->position.z = (DOUBLE)dbltemp;
+            goto changeentityproperty_error;
         }
+        memcpy(&ent->position.z, &position_z, sizeof(position_z));
         break;
     }
     case _ep_a:
     case _ep_y:
     {
-        if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[2], &dbltemp)))
+        uint32_t position_y;
+        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty y/a", &position_y)))
         {
-            ent->position.y = (DOUBLE)dbltemp;
+            goto changeentityproperty_error;
         }
+        memcpy(&ent->position.y, &position_y, sizeof(position_y));
         break;
     }
     case _ep_projectile:
@@ -7997,17 +8060,23 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     }
     case _ep_velocity:
     {
-        if(SUCCEEDED(ScriptVariant_DecimalValue(varlist[2], &dbltemp)))
+        uint32_t velocity_x, velocity_z, velocity_y;
+
+        /* Stage all requested velocity components before the first write. */
+        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty velocity.x", &velocity_x)) ||
+           (paramCount >= 4 && FAILED(dc_native_float_argument(varlist[3], "changeentityproperty velocity.z", &velocity_z))) ||
+           (paramCount >= 5 && FAILED(dc_native_float_argument(varlist[4], "changeentityproperty velocity.y", &velocity_y))))
         {
-            ent->velocity.x = (DOUBLE)dbltemp;
+            goto changeentityproperty_error;
         }
-        if(paramCount >= 4 && SUCCEEDED(ScriptVariant_DecimalValue(varlist[3], &dbltemp)))
+        memcpy(&ent->velocity.x, &velocity_x, sizeof(velocity_x));
+        if(paramCount >= 4)
         {
-            ent->velocity.z = (DOUBLE)dbltemp;
+            memcpy(&ent->velocity.z, &velocity_z, sizeof(velocity_z));
         }
-        if(paramCount >= 5 && SUCCEEDED(ScriptVariant_DecimalValue(varlist[4], &dbltemp)))
+        if(paramCount >= 5)
         {
-            ent->velocity.y = (DOUBLE)dbltemp;
+            memcpy(&ent->velocity.y, &velocity_y, sizeof(velocity_y));
         }
         break;
     }
@@ -8077,13 +8146,29 @@ changeentityproperty_error:
     return E_FAIL;
 }
 
-//tossentity(entity, height, speedx, speedz)
+/*
+ * Function: openbor_tossentity
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Validate a complete toss before changing velocity or publishing success.
+ * Parameters: varlist contains entity, optional height, speedx, speedz; omitted
+ *             numeric arguments are positive zero. pretvar receives integer one.
+ * Returns: S_OK after the toss; E_FAIL for invalid arguments, with no entity or
+ *          result-value writes. Nonfinite/range failures use numeric diagnostics.
+ */
 HRESULT openbor_tossentity(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     entity *ent = NULL;
-    DOUBLE height = 0, speedx = 0, speedz = 0;
+    uint32_t height_bits = 0, speed_x_bits = 0, speed_z_bits = 0;
+    float height;
 
-    if(paramCount < 1)
+    /* Verify the variant tag before reading its pointer union. Legacy raw
+     * entity handles remain valid; supplied lifetime tags must still resolve. */
+    if(paramCount < 1 || !varlist || !varlist[0] || !pretvar || !*pretvar ||
+       varlist[0]->vt != VT_PTR ||
+       (varlist[0]->reference_kind != SCRIPT_REFERENCE_NONE &&
+        varlist[0]->reference_kind != SCRIPT_REFERENCE_ENTITY) ||
+       !ScriptVariant_ValidateReference(varlist[0]))
     {
         goto toss_error;
     }
@@ -8094,31 +8179,31 @@ HRESULT openbor_tossentity(ScriptVariant **varlist , ScriptVariant **pretvar, in
         goto toss_error;
     }
 
+    /* Stage all supplied values. A bad later component must not leave an
+     * earlier velocity write or a misleading successful return value behind. */
+    if((paramCount >= 2 && FAILED(dc_native_float_argument(varlist[1], "tossentity height", &height_bits))) ||
+       (paramCount >= 3 && FAILED(dc_native_float_argument(varlist[2], "tossentity speedx", &speed_x_bits))) ||
+       (paramCount >= 4 && FAILED(dc_native_float_argument(varlist[3], "tossentity speedz", &speed_z_bits))))
+    {
+        goto toss_error;
+    }
+
+    /* Publish only validated binary32 values, then run the native toss and
+     * return success. The engine's numeric scope controls the native physics. */
+    memcpy(&ent->velocity.x, &speed_x_bits, sizeof(speed_x_bits));
+    memcpy(&ent->velocity.z, &speed_z_bits, sizeof(speed_z_bits));
+    memcpy(&height, &height_bits, sizeof(height));
+    toss(ent, height);
     ScriptVariant_ChangeType(*pretvar, VT_INTEGER);
     (*pretvar)->lVal = (LONG)1;
-
-    if(paramCount >= 2)
-    {
-        ScriptVariant_DecimalValue(varlist[1], &height);
-    }
-    if(paramCount >= 3)
-    {
-        ScriptVariant_DecimalValue(varlist[2], &speedx);
-    }
-    if(paramCount >= 4)
-    {
-        ScriptVariant_DecimalValue(varlist[3], &speedz);
-    }
-
-    ent->velocity.x = (float)speedx;
-    ent->velocity.z = (float)speedz;   
-
-    toss(ent, (float)height);
     return S_OK;
 
 toss_error:
-    printf("Function tossentity(entity,height, speedx, speedz) requires at least a valid entity handle.\n");
-    *pretvar = NULL;
+    printf("Function tossentity(entity, height, speedx, speedz) requires a valid entity handle and finite numeric components.\n");
+    if(pretvar)
+    {
+        *pretvar = NULL;
+    }
     return E_FAIL;
 }
 

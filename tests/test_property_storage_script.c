@@ -31,18 +31,23 @@ static unsigned storage_dumps;
 static unsigned storage_fatal_conversions;
 static const float *storage_pending_float;
 static float storage_previous_float;
+static int dc_native_float_fatal_guard(void);
 
 /* The production numeric guard must reach shutdown before its field changes.
  * Child processes isolate the fatal path from the rest of this fixture. */
 void borShutdown(int status, const char *format, ...)
 {
     va_list arguments;
+    int native_guard = dc_native_float_fatal_guard();
     (void)status;
     va_start(arguments, format);
     vfprintf(stderr, format, arguments);
     va_end(arguments);
-    if(!storage_pending_float || *storage_pending_float != storage_previous_float)
+    if(native_guard == 0 || (native_guard < 0 && (!storage_pending_float ||
+       memcmp(storage_pending_float, &storage_previous_float, sizeof(storage_previous_float)) != 0)))
+    {
         _exit(96);
+    }
     _exit(95);
 }
 
@@ -366,6 +371,8 @@ static void storage_dump(void *object, size_t size, size_t field_offset,
     ++storage_dumps;
 }
 
+#include "test_native_float_property.inc"
+
 int main(void)
 {
     s_bind binding = {
@@ -404,11 +411,14 @@ int main(void)
     }
     storage_conversion_contract();
     storage_fatal_float_contract();
+    dc_native_float_property_contract();
     assert(storage_roundtrips == 27 && storage_rejections == 10 && storage_dumps == 3 && storage_fatal_conversions == 5);
     StrCache_Clear();
     printf("property storage script checks passed: %u full-width roundtrips, "
            "%u rejected writes, %u production dumps, %u fatal float conversions; "
+           "%u native float writes, %u native float reads, %u guarded failures in %u environments; "
            "binding/global neighbors preserved\n",
-           storage_roundtrips, storage_rejections, storage_dumps, storage_fatal_conversions);
+           storage_roundtrips, storage_rejections, storage_dumps, storage_fatal_conversions,
+           native_property_writes, native_property_reads, native_property_failures, native_property_environments);
     return 0;
 }

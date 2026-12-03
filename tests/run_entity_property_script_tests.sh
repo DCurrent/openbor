@@ -82,7 +82,7 @@ PY
     engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_checkpoint.c \
     engine/source/openborscript/binding.c \
     engine/source/openborscript/common_property.c engine/source/utils.c \
-    engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptDecimal.c engine/source/scriptlib/ScriptVariantInteger.c \
+    engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptDecimal.c engine/source/scriptlib/NativeFloat.c engine/source/scriptlib/ScriptVariantInteger.c \
     engine/source/scriptlib/List.c "${test_links[@]}" \
     -o "$test_build_dir/test_entity_property_script"
 

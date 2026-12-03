@@ -245,12 +245,16 @@ Those script operators do not depend on the host rounding mode or subnormal
 flushing settings and do not require checkpointing the floating-point
 environment.
 
-Native world arithmetic, narrowing to native `float`, and host math-library
-functions remain outside that guarantee. The continuation fixture below
-checks selected native paths within one process; it does not certify complete
-cross-platform world replay. Full repeated world execution also needs an
-external-effect policy and recoverable rejection before unsupported resource
-or lifetime changes occur.
+Native world execution now establishes a
+[controlled floating-point profile](native-numeric-contract.md), and mapped
+native `float` fields use bit-defined narrowing and widening. Execution scopes
+restore their caller's hardware environment; checkpoints preserve numeric
+storage without retaining arbitrary host control settings. Host math-library
+functions and unchecked legacy native domains still need separate contracts.
+The continuation fixture below checks selected native paths within one process;
+it does not certify complete cross-platform world replay. Full repeated world
+execution also needs an external-effect policy and recoverable rejection before
+unsupported resource or lifetime changes occur.
 
 ## Native API and failure handling
 

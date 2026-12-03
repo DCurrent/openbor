@@ -19,6 +19,8 @@ if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
 fi
+# Match the production native floating-point execution contract.
+test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
     test_links+=("${test_extra_links[@]}")
@@ -51,6 +53,7 @@ HEADER
     test_flags+=("-I$test_build_dir/include")
 fi
 
+test_flags+=(-include engine/source/native_numeric.h)
 python3 - "$test_build_dir" <<'PY'
 import pathlib, re, sys
 build = pathlib.Path(sys.argv[1])
@@ -187,7 +190,7 @@ test_sources=(tests/test_simulation_checkpoint.c
     engine/source/input_recording_session.c engine/source/gamelib/entity_pool.c
     engine/source/openborscript/random.c
     engine/source/randlib/rand32.c engine/source/gamelib/engine_profile.c
-    engine/source/scriptlib/Interpreter.c
+    engine/source/scriptlib/Interpreter.c engine/source/native_numeric.c
     engine/source/scriptlib/Instruction.c
     engine/source/scriptlib/Parser.c engine/source/scriptlib/ParserSet.c
     engine/source/scriptlib/Lexer.c engine/source/scriptlib/List.c

@@ -52,7 +52,7 @@ fi
 "$test_compiler" "${test_flags[@]}" tests/test_property_storage_script.c \
     engine/source/openborscript/binding.c engine/source/openborscript/global_config.c \
     engine/source/openborscript/common_property.c engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c \
-    engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptDecimal.c engine/source/scriptlib/ScriptVariantInteger.c -Wl,--gc-sections \
+    engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptDecimal.c engine/source/scriptlib/NativeFloat.c engine/source/scriptlib/ScriptVariantInteger.c -Wl,--gc-sections \
     -Wl,--wrap=checkAlloc -lm -o "$test_build_dir/test_property_storage_script"
 
 test_log="$test_build_dir/test_property_storage_script.log"

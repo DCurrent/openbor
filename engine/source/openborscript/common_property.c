@@ -1,7 +1,13 @@
 #include "scriptcommon.h"
+#include "NativeFloat.h"
 #include <float.h>
 #include <inttypes.h>
-#include <math.h>
+#include <limits.h>
+
+#if CHAR_BIT != 8 || FLT_RADIX != 2 || FLT_MANT_DIG != 24 || FLT_MAX_EXP != 128 || FLT_MIN_EXP != -125
+#error "Native decimal properties require IEEE binary32 float storage"
+#endif
+typedef char NativeProperty_Binary32SizeRequired[(sizeof(float) == sizeof(uint32_t)) ? 1 : -1];
 
 extern int max_attack_types;
 
@@ -123,27 +129,35 @@ static inline void property_access_set_property_integer(const s_property_access_
 }
 
 /*
-* Caskey, Damon V.
-* 2025-05-04
-* 
-* Handle float/double get and set casting.
-* 
-* This is used because script-side uses double,
-* but property fields are floats, so we need to
-* downcast carefully to avoid memory overwrites.
-*/
-
-static inline double property_access_get_property_float(const void* field)
+ * Function: property_access_get_property_float_bits
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Widen native float storage without host denormal or NaN handling.
+ * Parameters: field points to the mapped binary32 property storage.
+ * Returns: Its binary64 encoding, preserving sign and all NaN payload bits.
+ */
+static inline uint64_t property_access_get_property_float_bits(const void *field)
 {
-    float value = *(float*)field;    
-    return (double)value;
+    uint32_t native_bits;
+
+    /* Copy the representation before widening, including for packed owners. */
+    memcpy(&native_bits, field, sizeof(native_bits));
+    return NativeFloat_Widen(native_bits);
 }
 
-static inline void property_access_set_property_float(const void* field, const double value)
+/*
+ * Function: property_access_set_property_float_bits
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Publish a previously validated binary32 property representation.
+ * Parameters: field points to property storage; native_bits is the new value.
+ * Returns: Nothing; the caller has already validated and announced the write.
+ */
+static inline void property_access_set_property_float_bits(const void *field,
+    uint32_t native_bits)
 {
-    *(float*)field = (float)value;
-
-    //printf("DEBUG: Writing %.6f to float field at %p\n", value, field);
+    /* The four-byte write preserves adjacent fields and performs no rounding. */
+    memcpy((void *)field, &native_bits, sizeof(native_bits));
 }
 
 /*
@@ -258,8 +272,15 @@ void property_access_dump_members(property_access_map get_property_map, const in
                     break;
 
                 case VT_DECIMAL:
-                    printf(" | %f", property_access_get_property_float(property_map.field));
+                {
+                    uint64_t decimal_bits = property_access_get_property_float_bits(property_map.field);
+                    DOUBLE displayed_value;
+
+                    /* Human-readable dumps format only after exact widening. */
+                    memcpy(&displayed_value, &decimal_bits, sizeof(decimal_bits));
+                    printf(" | %f", displayed_value);
                     break;
+                }
 
                 case VT_STR:
                     if (property_map.config_flags & PROPERTY_ACCESS_CONFIG_STATIC_LENGTH) {
@@ -359,12 +380,13 @@ HRESULT property_access_get_member(const s_property_access_map* property_map, Sc
         }
         break;
     case VT_DECIMAL:
+    {
+        uint64_t decimal_bits = property_access_get_property_float_bits(property_map->field);
 
-        //printf("\n\t VT_DECIMAL");
-        //pretvar->dblVal = *(DOUBLE*)property_map->field;
-        pretvar->dblVal = property_access_get_property_float(property_map->field);
-
+        /* Keep even signaling NaN and subnormal reads out of floating code. */
+        memcpy(&pretvar->dblVal, &decimal_bits, sizeof(decimal_bits));
         break;
+    }
     case VT_STR:        
 
         //printf("\n\t VT_STR");
@@ -412,7 +434,7 @@ HRESULT property_access_get_member(const s_property_access_map* property_map, Sc
 HRESULT property_access_set_member(const void* const acting_object, const s_property_access_map* property_map, ScriptVariant* acting_value) {
 
     LONG    temp_int;
-    DOUBLE  temp_float;
+    DOUBLE decimal_value;
     char temp_buffer[MAX_NAME_LEN] = {0};
     int64_t temp_int64;
     uint64_t temp_uint64;
@@ -471,19 +493,29 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
             return S_OK;
 
         case VT_DECIMAL:
+        {
+            uint64_t decimal_bits;
+            uint32_t native_bits;
 
-            if (FAILED(ScriptVariant_DecimalValue(acting_value, &temp_float)))
+            /* Preserve the established integer-to-decimal promotion before
+             * narrowing once to the native field's precision. */
+            if(FAILED(ScriptVariant_DecimalValue(acting_value, &decimal_value)))
+            {
                 goto invalid_value;
-            if (!isfinite(temp_float) || temp_float > FLT_MAX || temp_float < -FLT_MAX)
+            }
+            memcpy(&decimal_bits, &decimal_value, sizeof(decimal_bits));
+            if(NativeFloat_Narrow(decimal_bits, &native_bits) != NATIVE_FLOAT_OK)
             {
                 ScriptVariant_NumericError("property float conversion",
                     "decimal cannot be represented by the finite native float field",
                     acting_value, NULL);
                 return E_FAIL;
             }
+            /* Rejection cannot retire a resource generation or modify bytes. */
             script_checkpoint_before_write(property_map->field, sizeof(float));
-            property_access_set_property_float(property_map->field, temp_float);
+            property_access_set_property_float_bits(property_map->field, native_bits);
             return S_OK;
+        }
 
         case VT_STR:
 

@@ -19,6 +19,8 @@ if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
 fi
+# Match the production native floating-point execution contract.
+test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
     test_links+=("${test_extra_links[@]}")
@@ -50,6 +52,7 @@ fi
 # Copy the actual engine functions, retaining source line information. The
 # fixture supplies world/script services, while input mapping, event queues,
 # command history, and both checkpoint layers are production code.
+test_flags+=(-include engine/source/native_numeric.h)
 python3 - "$test_build_dir/native_input_checkpoint.inc" <<'PY'
 import pathlib, re, sys
 source = pathlib.Path('engine/openbor.c').read_text()
@@ -120,7 +123,7 @@ for test_mode in desktop android; do
     fi
     test_binary="$test_build_dir/test_native_input_checkpoint_$test_mode"
     "$test_compiler" "${test_flags[@]}" "${test_mode_flags[@]}" tests/test_native_input_checkpoint.c \
-        engine/sdl/joysticks.c engine/source/player_input.c engine/source/input_timeline.c \
+        engine/sdl/joysticks.c engine/source/native_numeric.c engine/source/player_input.c engine/source/input_timeline.c \
         engine/source/input_recording.c engine/source/input_recording_file.c \
         engine/source/input_recording_session.c engine/source/gamelib/entity_pool.c \
         "${test_sdl_libs[@]}" "${test_links[@]}" -o "$test_binary"
