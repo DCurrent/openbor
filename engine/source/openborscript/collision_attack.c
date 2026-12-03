@@ -485,6 +485,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->guardcost, sizeof(handle->guardcost));
                 handle->guardcost = temp_int;
             }
             break;
@@ -493,6 +494,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->no_block, sizeof(handle->no_block));
                 handle->no_block = temp_int;
             }
             break;
@@ -501,6 +503,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->counterattack, sizeof(handle->counterattack));
                 handle->counterattack = temp_int;
             }
             break;
@@ -509,6 +512,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->attack_force, sizeof(handle->attack_force));
                 handle->attack_force = temp_int;
             }
             break;
@@ -517,6 +521,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->damage_on_landing.attack_force, sizeof(handle->damage_on_landing.attack_force));
                 handle->damage_on_landing.attack_force = temp_int;
             }
             break;
@@ -525,6 +530,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->blast, sizeof(handle->blast));
                 handle->blast = temp_int;
             }
             break;
@@ -533,6 +539,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->no_kill, sizeof(handle->no_kill));
                 handle->no_kill = temp_int;
             }
             break;
@@ -541,6 +548,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->steal, sizeof(handle->steal));
                 handle->steal = temp_int;
             }
             break;
@@ -549,6 +557,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->attack_type, sizeof(handle->attack_type));
                 handle->attack_type = temp_int;
             }
             break;
@@ -597,6 +606,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->flash.model_block, sizeof(handle->flash.model_block));
                 handle->flash.model_block = temp_int;
             }
             break;
@@ -605,6 +615,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->blocksound, sizeof(handle->blocksound));
                 handle->blocksound = temp_int;
             }
             break;
@@ -613,6 +624,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->flash.model_hit, sizeof(handle->flash.model_hit));
                 handle->flash.model_hit = temp_int;
             }
             break;
@@ -621,6 +633,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->no_flash, sizeof(handle->no_flash));
                 handle->no_flash = temp_int;
             }
             break;
@@ -629,6 +642,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->hitsound, sizeof(handle->hitsound));
                 handle->hitsound = temp_int;
             }
             break;
@@ -637,6 +651,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->otg, sizeof(handle->otg));
                 handle->otg = temp_int;
             }
             break;
@@ -645,6 +660,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->forcemap, sizeof(handle->forcemap));
                 handle->forcemap = temp_int;
             }
             break;
@@ -653,6 +669,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->maptime, sizeof(handle->maptime));
                 handle->maptime = temp_int;
             }
             break;
@@ -661,6 +678,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->attack_drop, sizeof(handle->attack_drop));
                 handle->attack_drop = temp_int;
             }
 
@@ -670,6 +688,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             // Reassign sub structure memory address
             // to new handle.
+            script_checkpoint_before_write(&handle->dropv, sizeof(handle->dropv));
             handle->dropv = *(s_axis_principal_float *)varlist[ARG_VALUE]->ptrVal;
 
             break;
@@ -678,6 +697,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->freeze, sizeof(handle->freeze));
                 handle->freeze = temp_int;
             }
             break;
@@ -686,6 +706,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->freezetime, sizeof(handle->freezetime));
                 handle->freezetime = temp_int;
             }
             break;
@@ -694,6 +715,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->next_hit_time, sizeof(handle->next_hit_time));
                 handle->next_hit_time = temp_int;
             }
             break;
@@ -702,6 +724,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->no_pain, sizeof(handle->no_pain));
                 handle->no_pain = temp_int;
             }
             break;
@@ -710,6 +733,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->pause_add, sizeof(handle->pause_add));
                 handle->pause_add = temp_int;
             }
             break;
@@ -718,6 +742,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->force_direction, sizeof(handle->force_direction));
                 handle->force_direction = temp_int;
             }
             break;
@@ -726,6 +751,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->grab_distance, sizeof(handle->grab_distance));
                 handle->grab_distance = temp_int;
             }
             break;
@@ -734,6 +760,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->grab, sizeof(handle->grab));
                 handle->grab = temp_int;
             }
             break;
@@ -742,6 +769,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->seal, sizeof(handle->seal));
                 handle->seal = temp_int;
             }
             break;
@@ -750,6 +778,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->sealtime, sizeof(handle->sealtime));
                 handle->sealtime = temp_int;
             }
             break;
@@ -758,6 +787,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->staydown.rise, sizeof(handle->staydown.rise));
                 handle->staydown.rise = temp_int;
             }
             break;
@@ -766,6 +796,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->staydown.riseattack, sizeof(handle->staydown.riseattack));
                 handle->staydown.riseattack = temp_int;
             }
             break;
@@ -774,6 +805,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->meta_tag, sizeof(handle->meta_tag));
                 handle->meta_tag = temp_int;
             }
             break;

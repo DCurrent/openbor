@@ -4888,6 +4888,8 @@ void do_item_script(entity *ent, entity *item);
 int attack_id_check_match(entity* acting_entity, s_attack* attack_object, int attack_id, int multihit);
 void attack_id_update(entity* acting_entity, int attack_id);
 void do_attack(entity *e);
+/* Native collision ID allocator; restored only by coordinated entity state. */
+extern uint64_t entity_attack_id_next;
 
 int do_energy_charge(entity *ent);
 void adjust_base(entity *e, entity **pla);

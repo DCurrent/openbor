@@ -214,6 +214,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->backlayer, sizeof(handle->backlayer));
                 handle->backlayer = temp_int;
             }
 
@@ -223,6 +224,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->borderlayer, sizeof(handle->borderlayer));
                 handle->borderlayer = temp_int;
             }
 
@@ -238,6 +240,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->config_flags, sizeof(handle->config_flags));
                 handle->config_flags = temp_int;
             }
 
@@ -247,6 +250,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->barlayer, sizeof(handle->barlayer));
                 handle->barlayer = temp_int;
             }
 
@@ -256,6 +260,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->graph_position.x, sizeof(handle->graph_position.x));
                 handle->graph_position.x = temp_int;
             }
 
@@ -265,6 +270,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->graph_position.y, sizeof(handle->graph_position.y));
                 handle->graph_position.y = temp_int;
             }
 
@@ -274,6 +280,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->size.x, sizeof(handle->size.x));
                 handle->size.x = temp_int;
             }
 
@@ -283,6 +290,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->size.y, sizeof(handle->size.y));
                 handle->size.y = temp_int;
             }
 
@@ -292,6 +300,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->name_position.x, sizeof(handle->name_position.x));
                 handle->name_position.x = temp_int;
             }
 
@@ -301,6 +310,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->name_position.y, sizeof(handle->name_position.y));
                 handle->name_position.y = temp_int;
             }
 
@@ -310,6 +320,7 @@ HRESULT openbor_set_status_dial_property(ScriptVariant **varlist, ScriptVariant 
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->shadowlayer, sizeof(handle->shadowlayer));
                 handle->shadowlayer = temp_int;
             }
 

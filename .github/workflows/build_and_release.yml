@@ -73,6 +73,10 @@ jobs:
       if: runner.os == 'Linux'
       shell: bash
       run: bash tests/run_entity_pool_tests.sh
+    - name: Native fixed-population entity checkpoint regression tests
+      if: runner.os == 'Linux'
+      shell: bash
+      run: bash tests/run_native_entity_checkpoint_tests.sh
     - name: Native script variable checkpoint regression tests
       if: runner.os == 'Linux'
       shell: bash

@@ -278,6 +278,7 @@ HRESULT openbor_set_body_collision_property(ScriptVariant **varlist, ScriptVaria
             // Coordinates are now inline storage in the
             // collision instance. Copy incoming values.
             temp_coords = (s_hitbox *)varlist[ARG_VALUE]->ptrVal;
+            script_checkpoint_before_write(&handle->coords, sizeof(handle->coords));
             handle->coords = *temp_coords;
 
             break;
@@ -295,6 +296,7 @@ HRESULT openbor_set_body_collision_property(ScriptVariant **varlist, ScriptVaria
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->meta_tag, sizeof(handle->meta_tag));
                 handle->meta_tag = temp_int;
             }
             break;

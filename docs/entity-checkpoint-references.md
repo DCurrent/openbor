@@ -6,8 +6,10 @@ them. [Variable checkpoints](script-variable-checkpoints.md),
 [simulation coordinator](simulation-checkpoints.md) accept these references
 only while that same entity lifetime remains active.
 
-This is an in-process reference policy for surviving entities. Entity fields,
-level state, spawning and destruction are still owned by the world. References
+This is an in-process reference policy for surviving entities. The separate
+[native entity checkpoint](native-entity-checkpoints.md) now restores entity
+fields within a fixed population/resource window. Level state, spawning and
+destruction remain owned by the world. References
 do not resurrect destroyed entities or make checkpoints portable across
 processes or network peers.
 

@@ -180,6 +180,7 @@ HRESULT openbor_set_colorset_property(ScriptVariant **varlist, ScriptVariant **p
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->burn, sizeof(object->burn));
                 object->burn = temp_int;
             }
 
@@ -189,6 +190,7 @@ HRESULT openbor_set_colorset_property(ScriptVariant **varlist, ScriptVariant **p
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->frozen, sizeof(object->frozen));
                 object->frozen = temp_int;
             }
 
@@ -198,6 +200,7 @@ HRESULT openbor_set_colorset_property(ScriptVariant **varlist, ScriptVariant **p
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->hide_end, sizeof(object->hide_end));
                 object->hide_end = temp_int;
             }
 
@@ -207,6 +210,7 @@ HRESULT openbor_set_colorset_property(ScriptVariant **varlist, ScriptVariant **p
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->hide_start, sizeof(object->hide_start));
                 object->hide_start = temp_int;
             }
 
@@ -216,6 +220,7 @@ HRESULT openbor_set_colorset_property(ScriptVariant **varlist, ScriptVariant **p
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->ko, sizeof(object->ko));
                 object->ko = temp_int;
             }
 
@@ -225,6 +230,7 @@ HRESULT openbor_set_colorset_property(ScriptVariant **varlist, ScriptVariant **p
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->kotype, sizeof(object->kotype));
                 object->kotype = temp_int;
             }
 
@@ -234,6 +240,7 @@ HRESULT openbor_set_colorset_property(ScriptVariant **varlist, ScriptVariant **p
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->shock, sizeof(object->shock));
                 object->shock = temp_int;
             }
 

@@ -506,6 +506,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->attack_one, sizeof(handle->attack_one));
 				handle->attack_one = (bool)temp_int;
 			}
 
@@ -515,6 +516,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 			{
+				script_checkpoint_before_write(&handle->bounce_factor, sizeof(handle->bounce_factor));
 				handle->bounce_factor = (float)temp_float;
 			}
 
@@ -524,6 +526,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->cancel, sizeof(handle->cancel));
 				handle->cancel = (int)temp_int;
 			}
 
@@ -533,6 +536,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->charge_time, sizeof(handle->charge_time));
 				handle->charge_time = (unsigned int)temp_int;
 			}
 
@@ -542,6 +546,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->counter_action.condition, sizeof(handle->counter_action.condition));
 				handle->counter_action.condition = (e_counter_action_condition_logic)temp_int;
 			}
 
@@ -551,6 +556,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->counter_action.frame.max, sizeof(handle->counter_action.frame.max));
 				handle->counter_action.frame.max = (int)temp_int;
 			}
 
@@ -560,6 +566,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->counter_action.frame.min, sizeof(handle->counter_action.frame.min));
 				handle->counter_action.frame.min = (int)temp_int;
 			}
 
@@ -569,6 +576,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->counter_action.damaged, sizeof(handle->counter_action.damaged));
 				handle->counter_action.damaged = (e_counter_action_take_damage)temp_int;
 			}
 
@@ -578,6 +586,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->dropframe.frame, sizeof(handle->dropframe.frame));
 				handle->dropframe.frame = (int)temp_int;
 			}
 
@@ -587,6 +596,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->dropframe.model_index, sizeof(handle->dropframe.model_index));
 				handle->dropframe.model_index = (int)temp_int;
 			}
 
@@ -596,6 +606,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->energy_cost.cost, sizeof(handle->energy_cost.cost));
 				handle->energy_cost.cost = (int)temp_int;
 			}
 
@@ -605,6 +616,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->energy_cost.disable, sizeof(handle->energy_cost.disable));
 				handle->energy_cost.disable = (e_entity_type)temp_int;
 			}
 
@@ -614,6 +626,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->energy_cost.mponly, sizeof(handle->energy_cost.mponly));
 				handle->energy_cost.mponly = (e_cost_type)temp_int;
 			}
 
@@ -623,6 +636,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->flipframe, sizeof(handle->flipframe));
 				handle->flipframe = (int)temp_int;
 			}
 
@@ -630,6 +644,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->followup.animation, sizeof(handle->followup.animation));
 				handle->followup.animation = (unsigned int)temp_int;
 			}
 
@@ -637,6 +652,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->followup.condition, sizeof(handle->followup.condition));
 				handle->followup.condition = (e_follow_condition_logic)temp_int;
 			}
 
@@ -644,6 +660,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->numframes, sizeof(handle->numframes));
 				handle->numframes = (int)temp_int;
 			}
 
@@ -653,6 +670,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->hit_count, sizeof(handle->hit_count));
 				handle->hit_count = (int)temp_int;
 			}
 
@@ -662,6 +680,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->index, sizeof(handle->index));
 				handle->index = (int)temp_int;
 			}
 
@@ -671,6 +690,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->jumpframe.frame, sizeof(handle->jumpframe.frame));
 				handle->jumpframe.frame = (int)temp_int;
 			}
 
@@ -680,6 +700,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->jumpframe.model_index, sizeof(handle->jumpframe.model_index));
 				handle->jumpframe.model_index = (int)temp_int;
 			}
 
@@ -689,6 +710,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 			{
+				script_checkpoint_before_write(&handle->jumpframe.velocity.x, sizeof(handle->jumpframe.velocity.x));
 				handle->jumpframe.velocity.x = (float)temp_float;
 			}
 
@@ -698,6 +720,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 			{
+				script_checkpoint_before_write(&handle->jumpframe.velocity.y, sizeof(handle->jumpframe.velocity.y));
 				handle->jumpframe.velocity.y = (float)temp_float;
 			}
 
@@ -707,6 +730,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 			{
+				script_checkpoint_before_write(&handle->jumpframe.velocity.z, sizeof(handle->jumpframe.velocity.z));
 				handle->jumpframe.velocity.z = (float)temp_float;
 			}
 
@@ -716,6 +740,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->landframe.frame, sizeof(handle->landframe.frame));
 				handle->landframe.frame = (int)temp_int;
 			}
 
@@ -725,6 +750,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->landframe.model_index, sizeof(handle->landframe.model_index));
 				handle->landframe.model_index = (int)temp_int;
 			}
 
@@ -734,6 +760,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->loop.frame.max, sizeof(handle->loop.frame.max));
 				handle->loop.frame.max = (int)temp_int;
 			}
 
@@ -743,6 +770,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->loop.frame.min, sizeof(handle->loop.frame.min));
 				handle->loop.frame.min = (int)temp_int;
 			}
 
@@ -752,6 +780,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->loop.mode, sizeof(handle->loop.mode));
 				handle->loop.mode = (int)temp_int;
 			}
 
@@ -760,6 +789,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 		case _ANIMATION_PROP_PROJECTILE:
 
 			
+			script_checkpoint_before_write(&handle->projectile, sizeof(handle->projectile));
 			handle->projectile = (s_projectile*)varlist[ARG_VALUE]->ptrVal;
 			
 			break;
@@ -769,6 +799,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->quakeframe.framestart, sizeof(handle->quakeframe.framestart));
 				handle->quakeframe.framestart = (int)temp_int;
 			}
 
@@ -778,6 +809,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->quakeframe.v, sizeof(handle->quakeframe.v));
 				handle->quakeframe.v = (int)temp_int;
 			}
 
@@ -787,6 +819,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->quakeframe.cnt, sizeof(handle->quakeframe.cnt));
 				handle->quakeframe.cnt = (int)temp_int;
 			}
 
@@ -796,6 +829,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->quakeframe.repeat, sizeof(handle->quakeframe.repeat));
 				handle->quakeframe.repeat = (int)temp_int;
 			}
 
@@ -805,6 +839,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->range.base.max, sizeof(handle->range.base.max));
 				handle->range.base.max = (int)temp_int;
 			}
 
@@ -814,6 +849,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->range.base.min, sizeof(handle->range.base.min));
 				handle->range.base.min = (int)temp_int;
 			}
 
@@ -823,6 +859,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->range.x.max, sizeof(handle->range.x.max));
 				handle->range.x.max = (int)temp_int;
 			}
 
@@ -832,6 +869,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->range.x.min, sizeof(handle->range.x.min));
 				handle->range.x.min = (int)temp_int;
 			}
 
@@ -841,6 +879,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->range.y.max, sizeof(handle->range.y.max));
 				handle->range.y.max = (int)temp_int;
 			}
 
@@ -850,6 +889,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->range.y.min, sizeof(handle->range.y.min));
 				handle->range.y.min = (int)temp_int;
 			}
 
@@ -859,6 +899,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->range.z.max, sizeof(handle->range.z.max));
 				handle->range.z.max = (int)temp_int;
 			}
 
@@ -868,6 +909,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->range.z.min, sizeof(handle->range.z.min));
 				handle->range.z.min = (int)temp_int;
 			}
 
@@ -877,6 +919,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->size.x, sizeof(handle->size.x));
 				handle->size.x = (int)temp_int;
 			}
 
@@ -886,6 +929,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->size.y, sizeof(handle->size.y));
 				handle->size.y = (int)temp_int;
 			}
 
@@ -895,6 +939,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->sub_entity_model_index, sizeof(handle->sub_entity_model_index));
 				handle->sub_entity_model_index = (int)temp_int;
 			}
 
@@ -902,12 +947,14 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 		case _ANIMATION_PROP_SUB_ENTITY_SPAWN:
 
+			script_checkpoint_before_write(&handle->sub_entity_spawn, sizeof(handle->sub_entity_spawn));
 			handle->sub_entity_spawn = (s_sub_entity*)varlist[ARG_VALUE]->ptrVal;
 
 			break;
 
 		case _ANIMATION_PROP_SUB_ENTITY_SUMMON:
 
+			script_checkpoint_before_write(&handle->sub_entity_summon, sizeof(handle->sub_entity_summon));
 			handle->sub_entity_summon = (s_sub_entity*)varlist[ARG_VALUE]->ptrVal;
 
 			break;
@@ -916,6 +963,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 
 			if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 			{
+				script_checkpoint_before_write(&handle->sub_entity_unsummon, sizeof(handle->sub_entity_unsummon));
 				handle->sub_entity_unsummon = (int)temp_int;
 			}
 
@@ -1198,6 +1246,7 @@ HRESULT openbor_set_sub_entity_property(ScriptVariant** varlist, ScriptVariant**
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->frame, sizeof(handle->frame));
 			handle->frame = (int)temp_int;
 		}
 
@@ -1207,6 +1256,7 @@ HRESULT openbor_set_sub_entity_property(ScriptVariant** varlist, ScriptVariant**
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->placement, sizeof(handle->placement));
 			handle->placement = (e_sub_entity_placement)temp_int;
 		}
 
@@ -1216,6 +1266,7 @@ HRESULT openbor_set_sub_entity_property(ScriptVariant** varlist, ScriptVariant**
 
 		if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 		{
+			script_checkpoint_before_write(&handle->position.x, sizeof(handle->position.x));
 			handle->position.x = temp_float;
 		}
 
@@ -1225,6 +1276,7 @@ HRESULT openbor_set_sub_entity_property(ScriptVariant** varlist, ScriptVariant**
 
 		if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 		{
+			script_checkpoint_before_write(&handle->position.y, sizeof(handle->position.y));
 			handle->position.y = temp_float;
 		}
 
@@ -1234,6 +1286,7 @@ HRESULT openbor_set_sub_entity_property(ScriptVariant** varlist, ScriptVariant**
 
 		if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 		{
+			script_checkpoint_before_write(&handle->position.z, sizeof(handle->position.z));
 			handle->position.z = temp_float;
 		}
 

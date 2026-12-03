@@ -32,6 +32,7 @@ int maxentities = 5000, spawnoverride = INT_MAX, currentspawnplayer;
 int max_attack_types = 1;
 uint64_t _time = 1;
 static uint64_t entity_unique_id_counter;
+uint64_t entity_attack_id_next = UINT64_C(1);
 s_level *level;
 s_savedata savedata;
 s_modelcache *model_cache;
@@ -52,6 +53,7 @@ static size_t drawmethod_count;
 static jmp_buf fatal_boundary;
 static int expecting_fatal;
 static char fatal_message[256];
+static uint64_t expected_script_allocation_epoch;
 
 void borShutdown(int status, const char *format, ...)
 {
@@ -102,7 +104,12 @@ void free_ent(entity *e)
 }
 
 void meshmap_entity_initialize(entity *e) { e->meshmap.support_id = -1; }
-void recursive_effect_free_collection(entity *e) { (void)e; }
+Script *alloc_script(void)
+{
+    if(expected_script_allocation_epoch)
+        assert(entity_checkpoint_resource_epoch() > expected_script_allocation_epoch);
+    return calloc(1, sizeof(Script));
+}
 void clear_all_scripts(s_scripts *scripts, int method) { (void)scripts; (void)method; }
 void copy_all_scripts(s_scripts *src, s_scripts *dst, int method)
 {
@@ -387,6 +394,187 @@ static void reference_contract(void)
     puts("Entity references passed: opaque lookup, foreign/interior rejection, growth, revival, registration reuse and reset.");
 }
 
+static void checkpoint_epoch_contract(void)
+{
+    entity first = {0}, second = {0}, foreign = {0};
+    s_entity_reference reference;
+    uint64_t population = entity_pool_checkpoint_epoch();
+    uint64_t resources = entity_checkpoint_resource_epoch();
+    assert(population && resources);
+
+    /* Storage reservation and rejected/no-op API calls do not change the
+     * population. A registration is independent of active lifetime. */
+    assert(entity_pool_reserve(2));
+    assert(entity_pool_reserve(2));
+    assert(!entity_pool_reserve(SIZE_MAX));
+    assert(entity_pool_set(0, NULL));
+    assert(!entity_pool_set(2, &first));
+    assert(entity_pool_checkpoint_epoch() == population);
+    assert(entity_pool_set(0, &first));
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    assert(entity_pool_set(0, &first));
+    assert(!entity_pool_set(0, &second));
+    assert(!entity_pool_set(1, &first));
+    assert(!entity_pool_begin_lifetime(0, &foreign, 1));
+    assert(!entity_pool_begin_lifetime(0, &first, 0));
+    assert(!entity_pool_begin_lifetime(0, &first, UINT64_MAX));
+    entity_pool_end_lifetime(0, &first);
+    assert(entity_pool_checkpoint_epoch() == population);
+
+    assert(entity_pool_begin_lifetime(0, &first, 10));
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    assert(entity_reference_capture(&first, &reference));
+    assert(entity_pool_reserve(8));
+    entity_pool_end_lifetime(0, &foreign);
+    entity_pool_end_lifetime(8, &first);
+    assert(entity_pool_checkpoint_epoch() == population);
+
+    /* An unrelated transient actor leaves the saved reference valid, but
+     * must still make a fixed-population checkpoint obsolete. */
+    assert(entity_pool_set(1, &second));
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    assert(entity_pool_begin_lifetime(1, &second, 11));
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    entity_pool_end_lifetime(1, &second);
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    entity_pool_end_lifetime(1, &second);
+    assert(entity_pool_checkpoint_epoch() == population);
+    assert(entity_reference_resolve(&reference) == &first);
+    assert(entity_pool_set(1, NULL));
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    assert(entity_pool_set(1, NULL));
+    assert(entity_pool_checkpoint_epoch() == population);
+
+    /* Beginning another lifetime at the same address and spawn ID remains a
+     * population mutation even if a caller omitted its explicit end. */
+    assert(entity_pool_begin_lifetime(0, &first, 10));
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    assert(!entity_reference_resolve(&reference));
+    assert(entity_checkpoint_resource_epoch() == resources);
+    entity_checkpoint_resources_changed();
+    assert(entity_checkpoint_resource_epoch() == ++resources);
+    assert(entity_pool_checkpoint_epoch() == population);
+
+    entity_pool_reset();
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    entity_pool_reset();
+    assert(entity_pool_checkpoint_epoch() == ++population);
+    assert(entity_checkpoint_resource_epoch() == resources);
+    puts("Entity checkpoint epochs passed: transient population changes, no-op calls, growth, resets and independent resource invalidation.");
+}
+
+static void checkpoint_epoch_exhaustion_contract(void)
+{
+    entity first = {0};
+    s_entity_reference reference;
+    assert(entity_pool_reserve(1));
+    entity_pool_population_epoch = UINT64_MAX - UINT64_C(1);
+    entity_resource_epoch = UINT64_MAX - UINT64_C(1);
+    assert(entity_pool_set(0, &first));
+    assert(entity_pool_checkpoint_epoch() == UINT64_MAX);
+    assert(entity_pool_begin_lifetime(0, &first, 1));
+    assert(!entity_pool_checkpoint_epoch());
+    assert(entity_reference_capture(&first, &reference));
+    assert(entity_reference_resolve(&reference) == &first);
+    entity_pool_end_lifetime(0, &first);
+    assert(!entity_pool_checkpoint_epoch());
+    assert(entity_pool_begin_lifetime(0, &first, 2));
+    assert(!entity_pool_checkpoint_epoch());
+    assert(!entity_reference_resolve(&reference));
+    entity_pool_reset();
+    assert(!entity_pool_checkpoint_epoch());
+    assert(entity_pool_reserve(1) && entity_pool_set(0, &first));
+    assert(entity_pool_begin_lifetime(0, &first, 3));
+    assert(entity_reference_capture(&first, &reference));
+    assert(!entity_pool_checkpoint_epoch());
+    entity_checkpoint_resources_changed();
+    assert(entity_checkpoint_resource_epoch() == UINT64_MAX);
+    entity_checkpoint_resources_changed();
+    assert(!entity_checkpoint_resource_epoch());
+    entity_checkpoint_resources_changed();
+    assert(!entity_checkpoint_resource_epoch());
+    entity_pool_reset();
+    assert(!entity_pool_checkpoint_epoch() && !entity_checkpoint_resource_epoch());
+    puts("Entity checkpoint epoch exhaustion passed: terminal zero prevents checkpoint reuse while ordinary lifetimes and cleanup continue.");
+}
+
+static void attack_identity_contract(void)
+{
+    /* Preserve the engine's historical first issued ID while making the
+     * allocator visible to fixed-population checkpoint restoration. */
+    assert(entity_attack_id_next == UINT64_C(1));
+    assert(entity_attack_id_allocate() == UINT64_C(2));
+    assert(entity_attack_id_allocate() == UINT64_C(3));
+    entity_attack_id_next = UINT64_MAX - UINT64_C(1);
+    assert(entity_attack_id_allocate() == UINT64_MAX);
+    expecting_fatal = 1;
+    if(!setjmp(fatal_boundary))
+    {
+        (void)entity_attack_id_allocate();
+        assert(!"Exhausted attack identity did not stop allocation");
+    }
+    expecting_fatal = 0;
+    assert(strstr(fatal_message, "attack identity exhausted"));
+    assert(entity_attack_id_next == UINT64_MAX);
+    puts("Entity attack identity passed: historical initial sequence, last valid ID and loud nonwrapping exhaustion.");
+}
+
+static void native_resource_epoch_contract(void)
+{
+    entity object = {0};
+    s_spawn_entry entry = {0};
+    s_scripts *scripts = NULL;
+    s_anim animation = {0};
+    s_drawmethod first = {0}, second = {0};
+    s_drawmethod *methods[1] = {NULL};
+    uint64_t population = entity_pool_checkpoint_epoch();
+    uint64_t resources = entity_checkpoint_resource_epoch();
+
+    expected_script_allocation_epoch = resources;
+    alloc_all_scripts(&scripts);
+    expected_script_allocation_epoch = 0;
+    assert(scripts && entity_checkpoint_resource_epoch() == ++resources);
+    alloc_all_scripts(&scripts);
+    assert(entity_checkpoint_resource_epoch() == resources);
+    free_all_scripts(&scripts);
+    assert(!scripts && entity_checkpoint_resource_epoch() == ++resources);
+
+    animation.numframes = 1;
+    animation.drawmethods = methods;
+    setDrawMethod(&animation, 0, &first);
+    assert(methods[0] == &first && entity_checkpoint_resource_epoch() == ++resources);
+    setDrawMethod(&animation, 0, &first);
+    assert(entity_checkpoint_resource_epoch() == resources);
+    setDrawMethod(&animation, 0, &second);
+    assert(methods[0] == &second && entity_checkpoint_resource_epoch() == ++resources);
+
+    entry.item_properties.index = 7;
+    entry.item_properties.health = 90;
+    strcpy(entry.item_properties.alias, "checkpoint-item");
+    initialize_item_carry(&object, &entry);
+    assert(entity_checkpoint_resource_epoch() == ++resources);
+    assert(object.item_properties && object.item_properties->index == 7);
+    assert(object.item_properties->health == 90);
+    assert(!strcmp(object.item_properties->alias, "checkpoint-item"));
+    initialize_item_carry(&object, NULL);
+    assert(entity_checkpoint_resource_epoch() == ++resources);
+    assert(object.item_properties && !object.item_properties->health);
+    free(object.item_properties);
+
+    recursive_effect_free_collection(&object);
+    assert(entity_checkpoint_resource_epoch() == resources);
+    object.recursive_effect_collection = calloc(1, sizeof(*object.recursive_effect_collection));
+    assert(object.recursive_effect_collection);
+    object.recursive_effect_active = 1;
+    recursive_effect_free_collection(&object);
+    assert(entity_checkpoint_resource_epoch() == ++resources);
+    assert(!object.recursive_effect_collection && !object.recursive_effect_active);
+    recursive_effect_free_collection(&object);
+    assert(entity_checkpoint_resource_epoch() == resources);
+    assert(entity_pool_checkpoint_epoch() == population);
+    puts("Entity native resource guards passed: script owners, animation methods, carried-item replacement and recursive collection release.");
+}
+
 static void unique_exhaustion_contract(void)
 {
     entity *first, *last;
@@ -463,6 +651,10 @@ int main(int argc, char **argv)
     assert(argc == 2);
     if(!strcmp(argv[1], "references")) reference_contract();
     else if(!strcmp(argv[1], "lifecycle")) native_lifecycle_contract();
+    else if(!strcmp(argv[1], "epochs")) checkpoint_epoch_contract();
+    else if(!strcmp(argv[1], "epoch_exhaustion")) checkpoint_epoch_exhaustion_contract();
+    else if(!strcmp(argv[1], "attack_identity")) attack_identity_contract();
+    else if(!strcmp(argv[1], "resource_epochs")) native_resource_epoch_contract();
     else if(!strcmp(argv[1], "unique_exhaustion")) unique_exhaustion_contract();
     else if(!strcmp(argv[1], "lifetime_exhaustion")) lifetime_exhaustion_contract();
     else assert(!"Unknown entity pool test case");

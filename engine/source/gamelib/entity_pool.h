@@ -48,6 +48,19 @@ int entity_pool_begin_lifetime(uint64_t pool_id, struct entity *object,
     uint64_t unique_id);
 void entity_pool_end_lifetime(uint64_t pool_id, const struct entity *object);
 
+/* Damon V. Caskey - 2026-12-02
+ * Fixed-population checkpoints also reject transient population changes which
+ * leave their original actors intact. The population epoch advances on actual
+ * registration/lifetime changes and every reset; reserve growth and no-op or
+ * failed calls preserve it. Resource owners invalidate their separate epoch
+ * before replacing, releasing or editing borrowed assets that the checkpoint
+ * does not own. Neither epoch is simulation state or may be restored/reset.
+ * Zero is terminal exhaustion: checkpoints fail closed, engine cleanup works.
+ */
+uint64_t entity_pool_checkpoint_epoch(void);
+uint64_t entity_checkpoint_resource_epoch(void);
+void entity_checkpoint_resources_changed(void);
+
 /* Reserve the pointer directory without changing existing entries. New slots
  * are empty. The directory owns no entity objects, and growth is transactional. */
 int entity_pool_reserve(size_t capacity);

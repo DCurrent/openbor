@@ -20,6 +20,8 @@
 #undef realloc
 
 s_level *level;
+/* No indexed defense/offense collections are owned by this fixture. */
+int max_attack_types = 0;
 char packfile[MAX_FILENAME_LEN] = "";
 int BGHEIGHT;
 animation_id_t *animspecials, *animattacks, *animfollows, *animpains;
@@ -1359,7 +1361,14 @@ static void test_entity_and_draw(void)
     assert(returned.vt == VT_UINTEGER64 && returned.ullVal == ENTITY_POOL_ID_NONE);
     check_constant("ENTITY_PROPERTY_POOL_ID", ENTITY_PROPERTY_POOL_ID);
     check_constant("ENTITY_POOL_ID_NONE", ENTITY_POOL_ID_NONE);
+    /* The read-only sentinel probe above is not a live allocation. Establish
+     * the same registered incarnation as engine spawn before toggling EXISTS. */
+    actor.pool_id = 149;
+    actor.unique_id = 900;
     actor.exists = 1;
+    assert(entity_pool_reserve(150));
+    assert(entity_pool_set(actor.pool_id, &actor));
+    assert(entity_pool_begin_lifetime(actor.pool_id, &actor, actor.unique_id));
     prepare(); pointer(0, &actor); integer(1, ENTITY_PROPERTY_EXISTS); integer(2, 0);
     expect(1, openbor_set_entity_property(argument_pointers, &result, 3));
     assert(!actor.exists && event_entity_removals == 1);
@@ -1402,6 +1411,9 @@ static void test_entity_and_draw(void)
     expect(0, openbor_draw_meshmap_projected(argument_pointers, &result, 17));
     assert(draw_calls == 2);
     depth_target = NULL;
+    entity_pool_end_lifetime(actor.pool_id, &actor);
+    assert(entity_pool_set(actor.pool_id, NULL));
+    entity_pool_reset();
 }
 
 static void test_depth_authoring(const char *directory)

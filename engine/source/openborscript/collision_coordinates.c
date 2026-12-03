@@ -146,6 +146,7 @@ HRESULT openbor_set_collision_coordinates_property(ScriptVariant **varlist, Scri
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->z_background, sizeof(handle->z_background));
                 handle->z_background = temp_int;
             }
 
@@ -155,6 +156,7 @@ HRESULT openbor_set_collision_coordinates_property(ScriptVariant **varlist, Scri
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->z_foreground, sizeof(handle->z_foreground));
                 handle->z_foreground = temp_int;
             }
             break;
@@ -163,6 +165,7 @@ HRESULT openbor_set_collision_coordinates_property(ScriptVariant **varlist, Scri
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->height, sizeof(handle->height));
                 handle->height = temp_int;
             }
             break;
@@ -171,6 +174,7 @@ HRESULT openbor_set_collision_coordinates_property(ScriptVariant **varlist, Scri
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->width, sizeof(handle->width));
                 handle->width = temp_int;
             }
             break;
@@ -179,6 +183,7 @@ HRESULT openbor_set_collision_coordinates_property(ScriptVariant **varlist, Scri
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->x, sizeof(handle->x));
                 handle->x = temp_int;
             }
             break;
@@ -187,6 +192,7 @@ HRESULT openbor_set_collision_coordinates_property(ScriptVariant **varlist, Scri
 
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle->y, sizeof(handle->y));
                 handle->y = temp_int;
             }
             break;

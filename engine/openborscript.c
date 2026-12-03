@@ -493,6 +493,7 @@ void Script_Global_Init()
 
 void _freeheapnode(void *ptr)
 {
+    entity_checkpoint_resources_changed();
     if(((Script *)ptr)->magic == script_magic)
     {
         Script_Clear((Script *)ptr, 2);
@@ -522,6 +523,7 @@ void _freeheapnode(void *ptr)
 //this function should only be called when the engine is shutting down
 void Script_Global_Clear()
 {
+    entity_checkpoint_resources_changed();
     int i, size;
 #ifdef WEBM
     movie_playback_shutdown();
@@ -587,6 +589,13 @@ Script *alloc_script()
 
 void Script_Init(Script *pscript, char *theName, char *comment, int first)
 {
+    /* Damon V. Caskey - 2026-12-02
+     * Native entity checkpoints borrow script context/code ownership. Retire
+     * their resource window before reinitialization, compilation, copying or
+     * teardown can reuse an address or invoke lifecycle callbacks. Ordinary
+     * execution and variable-value cleanup retain the existing window.
+     */
+    entity_checkpoint_resources_changed();
     if(first)
     {
         memset(pscript, 0, sizeof(*pscript));
@@ -653,6 +662,7 @@ void Script_Copy(Script *pdest, Script *psrc, int localclear)
     {
         return;
     }
+    entity_checkpoint_resources_changed();
     if(pdest->initialized)
     {
         Script_Clear(pdest, localclear);
@@ -671,6 +681,7 @@ void Script_Copy(Script *pdest, Script *psrc, int localclear)
 
 void Script_Clear(Script *pscript, int localclear)
 {
+    entity_checkpoint_resources_changed();
     Script *temp;
     Varlist *pvars;
 
@@ -744,6 +755,7 @@ int Script_AppendText(Script *pscript, char *text, char *path)
     int success;
 
     //printf(text);
+    entity_checkpoint_resources_changed();
     Interpreter_Reset(pscript->pinterpreter);
 
     success = SUCCEEDED(Interpreter_ParseText(pscript->pinterpreter, text, 1, path));
@@ -845,6 +857,7 @@ int Script_Compile(Script *pscript)
     {
         return 1;
     }
+    entity_checkpoint_resources_changed();
     //Interpreter_OutputPCode(pscript->pinterpreter, "code");
     result = SUCCEEDED(Interpreter_CompileInstructions(pscript->pinterpreter));
     if(!result)
@@ -2398,6 +2411,7 @@ HRESULT openbor_changemodelproperty(ScriptVariant **varlist , ScriptVariant **pr
     {
         if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
         {
+            entity_checkpoint_resources_changed();
             model_cache[iArg].selectable = (LONG)ltemp;
         }
         else
@@ -6494,6 +6508,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         {
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[4], &ltemp)))
             {               
+                entity_checkpoint_resources_changed();
                 ent->modeldata.animation[i]->energy_cost.cost = ltemp;
             }
             break;
@@ -6502,6 +6517,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         {
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[4], &ltemp)))
             {
+				entity_checkpoint_resources_changed();
 				ent->modeldata.animation[i]->energy_cost.disable = ltemp;
             }
             break;
@@ -6510,6 +6526,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         {
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[4], &ltemp)))
             {
+				entity_checkpoint_resources_changed();
 				ent->modeldata.animation[i]->energy_cost.mponly = ltemp;
             }
             break;
@@ -6853,10 +6870,12 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         {
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
             {
+                entity_checkpoint_resources_changed();
                 ent->modeldata.hud_popup->graph_position.x = (LONG)ltemp;
             }
             if (paramCount > 3 && SUCCEEDED(ScriptVariant_IntegerValue(varlist[3], &ltemp)))
             {
+                entity_checkpoint_resources_changed();
                 ent->modeldata.hud_popup->graph_position.y = (LONG)ltemp;
             }
         }
@@ -7052,10 +7071,12 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         {
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
             {
+                entity_checkpoint_resources_changed();
                 ent->modeldata.hud_popup->name_position.x = (LONG)ltemp;
             }
             if (paramCount > 3 && SUCCEEDED(ScriptVariant_IntegerValue(varlist[3], &ltemp)))
             {
+                entity_checkpoint_resources_changed();
                 ent->modeldata.hud_popup->name_position.y = (LONG)ltemp;
             }
         }
@@ -7486,6 +7507,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         {
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[5], &ltemp)))
             {
+                entity_checkpoint_resources_changed();
                 sprite_map[i].centerx = (LONG)ltemp;
             }
 
@@ -7495,6 +7517,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         {
             if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[5], &ltemp)))
             {
+                entity_checkpoint_resources_changed();
                 sprite_map[i].centery = (LONG)ltemp;
             }
             break;
@@ -7506,6 +7529,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
                 printf("You must provide a string value for file name.\n");
                 goto changeentityproperty_error;
             }
+            entity_checkpoint_resources_changed();
             strcpy(sprite_map[i].node->filename, (char *)StrCache_Get(varlist[5]->strVal));
             break;
         }
@@ -7530,6 +7554,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         }*/
         case _ep_spritea_sprite:
         {
+            entity_checkpoint_resources_changed();
             sprite_map[i].node->sprite = (VOID *)varlist[5]->ptrVal;
 
             break;
@@ -10030,6 +10055,7 @@ int changesyspropertybyindex(int index, ScriptVariant *value)
 
         if (SUCCEEDED(ScriptVariant_IntegerValue(value, &ltemp)))
         {
+            entity_checkpoint_resources_changed();
             lasthit.attack->attack_type = (LONG)ltemp;
         }
         break;
@@ -15392,6 +15418,8 @@ HRESULT openbor_changedrawmethod(ScriptVariant **varlist , ScriptVariant **pretv
         pmethod = &(drawmethod);
     }
 
+    script_checkpoint_before_write(pmethod, sizeof(*pmethod));
+
     if(varlist[1]->vt == VT_INTEGER && varlist[1]->lVal >= _dm_curve &&
        varlist[1]->lVal <= _dm_curvewrap)
     {
@@ -15672,6 +15700,9 @@ HRESULT openbor_changedrawmethod(ScriptVariant **varlist , ScriptVariant **pretv
         }
         if(temp)
         {
+            if(pmethod->table != plainmethod.table ||
+               pmethod->depth_source != plainmethod.depth_source)
+                entity_checkpoint_resources_changed();
             *pmethod = plainmethod;
         }
         break;
@@ -15708,6 +15739,8 @@ HRESULT openbor_changedrawmethod(ScriptVariant **varlist , ScriptVariant **pretv
         {
             return E_FAIL;
         }
+        if(pmethod->table != (unsigned char *)varlist[2]->ptrVal)
+            entity_checkpoint_resources_changed();
         pmethod->table = (void *)varlist[2]->ptrVal;
         break;
     case _dm_tintmode:
@@ -16103,6 +16136,8 @@ HRESULT openbor_setdrawmethod(ScriptVariant **varlist , ScriptVariant **pretvar,
         pmethod = &(drawmethod);
     }
 
+    script_checkpoint_before_write(pmethod, sizeof(*pmethod));
+
     memset(value, 0, sizeof(value));
     for(i = 1; i < paramCount && i < 13; i++)
     {
@@ -16143,6 +16178,8 @@ HRESULT openbor_setdrawmethod(ScriptVariant **varlist , ScriptVariant **pretvar,
     
     if(paramCount >= 14)
     {
+        if(pmethod->table != (unsigned char *)varlist[13]->ptrVal)
+            entity_checkpoint_resources_changed();
         pmethod->table = (unsigned char *)varlist[13]->ptrVal;
     }
     pmethod->centerx = (int)value[12];
@@ -16969,6 +17006,7 @@ HRESULT openbor_waypoints(ScriptVariant **varlist , ScriptVariant **pretvar, int
             }
         }
 
+        entity_checkpoint_resources_changed();
         if(e->waypoints)
         {
             free(e->waypoints);
@@ -16978,6 +17016,7 @@ HRESULT openbor_waypoints(ScriptVariant **varlist , ScriptVariant **pretvar, int
     }
     else
     {
+        entity_checkpoint_resources_changed();
         e->numwaypoints = 0;
         if(e->waypoints)
         {

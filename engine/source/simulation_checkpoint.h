@@ -4,8 +4,8 @@
  *
  * Damon V. Caskey
  * 2026-12-02
- * Coordinate the existing input, script-value and RNG checkpoint owners at
- * one idle engine boundary. Entity/world restoration is a separate owner.
+ * Coordinate native entity state, input, script-value and RNG checkpoint
+ * owners at one idle engine boundary. Remaining world state is caller-owned.
  */
 #ifndef SIMULATION_CHECKPOINT_H
 #define SIMULATION_CHECKPOINT_H
@@ -26,7 +26,8 @@ typedef enum e_simulation_checkpoint_result
     SIMULATION_CHECKPOINT_INPUT_REJECTED,
     SIMULATION_CHECKPOINT_VARIABLES_REJECTED,
     SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED,
-    SIMULATION_CHECKPOINT_RNG_REJECTED
+    SIMULATION_CHECKPOINT_RNG_REJECTED,
+    SIMULATION_CHECKPOINT_ENTITIES_REJECTED
 } e_simulation_checkpoint_result;
 
 /*
@@ -44,9 +45,12 @@ typedef enum e_simulation_checkpoint_result
  * container lifetimes. Native callers must preserve this owner contract too;
  * arbitrary freed or reassigned resources cannot be inferred from a pointer.
  *
- * Every live compiled interpreter and every RNG node are captured, while only
- * the explicitly enrolled variable containers are included. Tagged entity
- * references are supported only while their recorded incarnation/lifetime
+ * The fixed native entity population, every live compiled interpreter and
+ * every RNG node are captured, while only the explicitly enrolled variable
+ * containers are included. Entity creation/removal, incarnation changes,
+ * resource rebinding and unsupported entity resources invalidate the native
+ * entity owner; consult native_entity_checkpoint.h for its bounded contract.
+ * Tagged entity references are supported only while their recorded incarnation/lifetime
  * remains active; other non-NULL script pointers remain unsupported. Stored,
  * staged and current values include retained interpreter temporaries. Script
  * compilation, owner creation or destruction, RNG membership changes and
@@ -56,8 +60,10 @@ typedef enum e_simulation_checkpoint_result
  * Call on the engine thread outside update(), script execution, callbacks and
  * borrowed string views. Existing native-input eligibility applies, including
  * controlled-live input and no active recording/playback session. Restore
- * requires the matching world/clock to have been prepared by its owner; this
- * checkpoint does not rewind entity state, levels, clocks or external effects.
+ * requires the matching external world/clock to have been prepared by its
+ * owner. This checkpoint restores eligible native entity state, including
+ * input's facing and shared stalltime dependencies, but does not rewind
+ * levels, clocks, player scores/lives or external effects.
  *
  * Restore stages every fallible allocation and validates every component
  * before publishing any live value. Rejection leaves all participating logical

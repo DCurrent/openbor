@@ -190,6 +190,7 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle[index].position.x, sizeof(handle[index].position.x));
                 handle[index].position.x = temp_int;
             }
 
@@ -199,6 +200,7 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle[index].position.y, sizeof(handle[index].position.y));
                 handle[index].position.y = temp_int;
             }
 
@@ -208,6 +210,7 @@ HRESULT openbor_set_spawn_hud_property(ScriptVariant **varlist, ScriptVariant **
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&handle[index].sprite, sizeof(handle[index].sprite));
                 handle[index].sprite = temp_int;
             }
 

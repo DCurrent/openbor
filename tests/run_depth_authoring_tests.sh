@@ -96,7 +96,8 @@ pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_depth_authoring.c \
-    engine/openborscript.c engine/source/gamelib/bitmap.c engine/source/gamelib/loadimg.c \
+    engine/openborscript.c engine/source/openborscript/varlist_checkpoint.c \
+    engine/source/gamelib/bitmap.c engine/source/gamelib/loadimg.c \
     engine/source/gamelib/sprite.c engine/source/gamelib/screen.c engine/source/gamelib/font.c \
     engine/source/gamelib/depthmap.c engine/source/gamelib/entity_pool.c engine/source/scriptlib/ScriptVariant.c \
     engine/source/scriptlib/ScriptVariantInteger.c engine/source/scriptlib/List.c \

@@ -3,6 +3,86 @@
 #include <inttypes.h>
 #include <math.h>
 
+extern int max_attack_types;
+
+/* Damon V. Caskey - 2026-12-02
+ * Compare integer address intervals rather than ordering or subtracting
+ * unrelated C pointers. The supported 64-bit targets provide uintptr_t;
+ * subtraction happens only after the lower bound check and never wraps.
+ * No candidate resource is dereferenced to determine its ownership.
+ */
+static int checkpoint_field_within(const void *field, size_t size,
+    const void *owner, size_t owner_size)
+{
+    uintptr_t first, base;
+    if(!field || !owner || !size || size > owner_size) return 0;
+    first = (uintptr_t)field;
+    base = (uintptr_t)owner;
+    return first >= base && first - base <= owner_size - size;
+}
+
+void script_checkpoint_before_write(const void *field, size_t size)
+{
+    size_t slot;
+    size_t attack_slots = max_attack_types >= 0 ? (size_t)max_attack_types + 1 : 0;
+    for(slot = 0; slot < entity_pool_capacity(); ++slot)
+    {
+        entity *owner = entity_pool_get((uint64_t)slot);
+        if(!owner || !owner->exists) continue;
+        if(checkpoint_field_within(field, size, owner, sizeof(*owner))
+           || checkpoint_field_within(field, size, owner->drawmethod,
+                sizeof(*owner->drawmethod))
+           || checkpoint_field_within(field, size, owner->item_properties,
+                sizeof(*owner->item_properties))
+           || checkpoint_field_within(field, size, owner->recursive_effect_collection,
+                MAX_RECURSIVE_EFFECTS * sizeof(*owner->recursive_effect_collection)))
+            return;
+        if(attack_slots && attack_slots <= SIZE_MAX / sizeof(*owner->defense)
+           && checkpoint_field_within(field, size, owner->defense,
+                attack_slots * sizeof(*owner->defense))) return;
+        if(attack_slots && attack_slots <= SIZE_MAX / sizeof(*owner->offense)
+           && checkpoint_field_within(field, size, owner->offense,
+                attack_slots * sizeof(*owner->offense))) return;
+    }
+    entity_checkpoint_resources_changed();
+}
+
+void script_checkpoint_before_pointer_write(const void *field)
+{
+    size_t slot, effect;
+    for(slot = 0; slot < entity_pool_capacity(); ++slot)
+    {
+        entity *owner = entity_pool_get((uint64_t)slot);
+        if(!owner || !owner->exists) continue;
+        /* Native callbacks and entity relationships are captured as typed
+         * selections. Resource and allocation pointers deliberately are not.
+         */
+#define CHECKPOINT_RELATION(member) if(field == &owner->member) return
+        CHECKPOINT_RELATION(collided_entity);
+        CHECKPOINT_RELATION(custom_target);
+        CHECKPOINT_RELATION(grabbing);
+        CHECKPOINT_RELATION(hithead);
+        CHECKPOINT_RELATION(landed_on_platform);
+        CHECKPOINT_RELATION(lasthit);
+        CHECKPOINT_RELATION(link);
+        CHECKPOINT_RELATION(opponent);
+        CHECKPOINT_RELATION(owner);
+        CHECKPOINT_RELATION(parent);
+        CHECKPOINT_RELATION(subentity);
+        CHECKPOINT_RELATION(weapent);
+        CHECKPOINT_RELATION(binding.target);
+        CHECKPOINT_RELATION(takeaction);
+        CHECKPOINT_RELATION(think);
+        CHECKPOINT_RELATION(takedamage);
+        CHECKPOINT_RELATION(trymove);
+#undef CHECKPOINT_RELATION
+        if(owner->recursive_effect_collection)
+            for(effect = 0; effect < MAX_RECURSIVE_EFFECTS; ++effect)
+                if(field == &owner->recursive_effect_collection[effect].owner) return;
+    }
+    entity_checkpoint_resources_changed();
+}
+
 /*
  * Damon V. Caskey
  * 2026-11-29
@@ -351,6 +431,11 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
 
             if (FAILED(ScriptVariant_IntegerValue(acting_value, &temp_int)))
                 goto invalid_value;
+            script_checkpoint_before_write(property_map->field,
+                property_map->config_flags & PROPERTY_ACCESS_CONFIG_UNSIGNED_BYTE
+                    ? sizeof(unsigned char)
+                    : property_map->config_flags & PROPERTY_ACCESS_CONFIG_BOOLEAN
+                        ? sizeof(bool) : sizeof(LONG));
             property_access_set_property_integer(property_map, temp_int);
             return S_OK;
 
@@ -358,6 +443,7 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
 
             if (FAILED(ScriptVariant_Integer64Value(acting_value, &temp_int64)))
                 goto invalid_value;
+            script_checkpoint_before_write(property_map->field, sizeof(int64_t));
             *(int64_t*)property_map->field = temp_int64;
             return S_OK;
 
@@ -365,6 +451,7 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
 
             if (FAILED(ScriptVariant_Unsigned64Value(acting_value, &temp_uint64)))
                 goto invalid_value;
+            script_checkpoint_before_write(property_map->field, sizeof(uint64_t));
             *(uint64_t*)property_map->field = temp_uint64;
             return S_OK;
 
@@ -372,6 +459,7 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
 
             if (acting_value->vt != VT_PTR)
                 goto invalid_value;
+            script_checkpoint_before_pointer_write(property_map->field);
             *(void**)property_map->field = acting_value->ptrVal;
             return S_OK;
 
@@ -386,6 +474,7 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
                     acting_value, NULL);
                 return E_FAIL;
             }
+            script_checkpoint_before_write(property_map->field, sizeof(float));
             property_access_set_property_float(property_map->field, temp_float);
             return S_OK;
 
@@ -399,6 +488,7 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
 
                 if (text.length >= sizeof(temp_buffer))
                     goto invalid_value;
+                script_checkpoint_before_write(property_map->field, MAX_NAME_LEN);
                 memcpy(temp_buffer, text.string, text.length);
                 memcpy((void*)property_map->field, temp_buffer, MAX_NAME_LEN);
             }
@@ -410,6 +500,7 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
                 destination = *(char**)property_map->field;
                 if (!destination || text.length > strlen(destination))
                     goto invalid_value;
+                entity_checkpoint_resources_changed();
                 memmove(destination, text.string, text.length + 1);
             }
 

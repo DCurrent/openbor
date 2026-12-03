@@ -851,6 +851,11 @@ entity             *self;
 int                 ent_count			= 0;					// log count of entites
 int                 ent_max				= 0;
 static uint64_t     entity_unique_id_counter = ENTITY_UNIQUE_ID_NONE;
+/* Damon V. Caskey - 2026-12-02
+ * Attack de-duplication is simulation state. Keep its allocator visible to
+ * the native entity checkpoint instead of hiding it inside do_attack().
+ */
+uint64_t           entity_attack_id_next = UINT64_C(1);
 
 s_player            player[MAX_PLAYERS];
 key_mask_t  bothkeys;
@@ -1323,6 +1328,7 @@ struct s_native_input_checkpoint
 struct s_native_input_checkpoint_restore
 {
     const s_native_input_checkpoint *checkpoint;
+    const s_native_entity_checkpoint_restore *entities;
     s_input_applied_checkpoint_restore *applied;
     s_playercontrols *controls[MAX_PLAYERS];
 };
@@ -1352,6 +1358,18 @@ static int native_input_checkpoint_boundary(void)
     }
     return control_input_registration_matches(inputs, MAX_PLAYERS,
         player_input_early_callback, player_input_event_callback, NULL);
+}
+
+int native_input_checkpoint_idle(void)
+{
+    /* Checkpoint lifecycle requests cannot silently succeed inside a repeated
+     * execution scope, including requests from another native component. */
+    if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
+    {
+        control_input_execution_fail();
+        return 0;
+    }
+    return native_input_checkpoint_boundary();
 }
 
 static int native_input_checkpoint_capture_player(
@@ -1398,7 +1416,8 @@ static int native_input_checkpoint_capture_player(
 }
 
 static int native_input_checkpoint_world_matches(
-    const s_native_player_checkpoint *saved, int index)
+    const s_native_player_checkpoint *saved, int index,
+    const s_native_entity_checkpoint_restore *entities)
 {
     const entity *current;
     if(!saved->owner_reference.lifetime) return player[index].ent == NULL;
@@ -1407,10 +1426,21 @@ static int native_input_checkpoint_world_matches(
      * same slot cannot inherit the old entity's pending command expiration.
      * Reject retirement before evaluating the saved allocation's pointer. */
     if(!current) return 0;
-    return current == saved->owner && player[index].ent == current && current->exists &&
-        current->pool_id == saved->owner_reference.pool_id &&
-        current->unique_id == saved->owner_reference.unique_id && current->playerindex == index &&
-        current->direction == saved->direction && current->stalltime == saved->stalltime;
+    if(current != saved->owner || player[index].ent != current || !current->exists ||
+       current->pool_id != saved->owner_reference.pool_id ||
+       current->unique_id != saved->owner_reference.unique_id || current->playerindex != index)
+        return 0;
+    if(entities)
+    {
+        /* Damon V. Caskey - 2026-12-02
+         * Validate the proposed entity image instead of publishing direction
+         * and charge timing early. Later component rejection must preserve
+         * both the advanced entity state and the advanced input state. */
+        return native_entity_checkpoint_player_matches(entities,
+            &saved->owner_reference, index, saved->direction, saved->stalltime,
+            saved->command_time);
+    }
+    return current->direction == saved->direction && current->stalltime == saved->stalltime;
 }
 
 static void native_input_checkpoint_restore_player(
@@ -1483,7 +1513,8 @@ failed:
     return 0;
 }
 
-static int native_input_checkpoint_restore_matches(const s_native_input_checkpoint *checkpoint)
+static int native_input_checkpoint_restore_matches(const s_native_input_checkpoint *checkpoint,
+    const s_native_entity_checkpoint_restore *entities)
 {
     int index;
     if(control_input_execution_mode() == INPUT_EXECUTION_REPEAT)
@@ -1494,8 +1525,9 @@ static int native_input_checkpoint_restore_matches(const s_native_input_checkpoi
     if(!checkpoint || !native_input_checkpoint_boundary() ||
        checkpoint->time != _time || checkpoint->level != level ||
        checkpoint->current_set != current_set) return 0;
+    if(entities && !native_entity_checkpoint_validate(entities)) return 0;
     for(index = 0; index < MAX_PLAYERS; ++index)
-        if(!native_input_checkpoint_world_matches(&checkpoint->players[index], index))
+        if(!native_input_checkpoint_world_matches(&checkpoint->players[index], index, entities))
             return 0;
     return 1;
 }
@@ -1522,17 +1554,19 @@ void native_input_checkpoint_discard(s_native_input_checkpoint_restore **owner)
     *owner = NULL;
 }
 
-int native_input_checkpoint_prepare(const s_native_input_checkpoint *checkpoint,
+static int native_input_checkpoint_prepare_world(const s_native_input_checkpoint *checkpoint,
+    const s_native_entity_checkpoint_restore *entities,
     s_native_input_checkpoint_restore **owner)
 {
     s_native_input_checkpoint_restore *plan;
     int index;
     /* Preserve the existing repeat-scope violation even for an invalid owner
      * argument; ignoring a rejected operation cannot make repetition valid. */
-    if(!native_input_checkpoint_restore_matches(checkpoint) || !owner) return 0;
+    if(!native_input_checkpoint_restore_matches(checkpoint, entities) || !owner) return 0;
     plan = (calloc)(1, sizeof(*plan));
     if(!plan) return 0;
     plan->checkpoint = checkpoint;
+    plan->entities = entities;
     for(index = 0; index < MAX_PLAYERS; ++index)
         plan->controls[index] = playercontrolpointers[index];
     if(!control_input_checkpoint_prepare(checkpoint->applied,
@@ -1546,10 +1580,30 @@ int native_input_checkpoint_prepare(const s_native_input_checkpoint *checkpoint,
     return 1;
 }
 
+int native_input_checkpoint_prepare(const s_native_input_checkpoint *checkpoint,
+    s_native_input_checkpoint_restore **owner)
+{
+    return native_input_checkpoint_prepare_world(checkpoint, NULL, owner);
+}
+
+int native_input_checkpoint_prepare_entities(const s_native_input_checkpoint *checkpoint,
+    const s_native_entity_checkpoint_restore *entities,
+    s_native_input_checkpoint_restore **owner)
+{
+    if(!entities)
+    {
+        /* Preserve scope failure for malformed coordinated requests too. */
+        (void)native_input_checkpoint_idle();
+        return 0;
+    }
+    return native_input_checkpoint_prepare_world(checkpoint, entities, owner);
+}
+
 int native_input_checkpoint_validate(const s_native_input_checkpoint_restore *plan)
 {
     int index;
-    if(!native_input_checkpoint_restore_matches(plan ? plan->checkpoint : NULL)) return 0;
+    if(!native_input_checkpoint_restore_matches(plan ? plan->checkpoint : NULL,
+        plan ? plan->entities : NULL)) return 0;
     for(index = 0; index < MAX_PLAYERS; ++index)
         if(plan->controls[index] != playercontrolpointers[index]) return 0;
     return control_input_checkpoint_validate(plan->applied);
@@ -1566,7 +1620,7 @@ void native_input_checkpoint_commit(s_native_input_checkpoint_restore **owner)
 
 int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint)
 {
-    if(!native_input_checkpoint_restore_matches(checkpoint)) return 0;
+    if(!native_input_checkpoint_restore_matches(checkpoint, NULL)) return 0;
     /* The immediate wrapper uses the same backend prepare/validate/commit
      * implementation with its stack-backed plan. Keep the established zero-
      * allocation path when working queues fit; no callback or world mutation
@@ -1584,6 +1638,7 @@ void setDrawMethod(s_anim *a, ptrdiff_t index, s_drawmethod *m)
     assert(a != NULL);
     assert(m != NULL);
     assert(index < a->numframes);
+    if(a->drawmethods[index] != m) entity_checkpoint_resources_changed();
     a->drawmethods[index] = m;
 }
 
@@ -2201,6 +2256,7 @@ void alloc_all_scripts(s_scripts **s)
 
     if(!(*s))
     {
+        entity_checkpoint_resources_changed();
         *s = (s_scripts *)malloc(sizeof(s_scripts));
         for (i = 0; i < scripts_membercount; i++)
         {
@@ -2224,6 +2280,12 @@ void free_all_scripts(s_scripts **s)
 {
     size_t i;
     Script **ps = (Script **) (*s);
+
+    /* Damon V. Caskey - 2026-12-02
+     * Retire borrowed script collection addresses before their storage can
+     * be freed and reused, independently of each interpreter's lifetime.
+     */
+    entity_checkpoint_resources_changed();
 
     for (i = 0; i < scripts_membercount; i++)
     {
@@ -6291,6 +6353,7 @@ int load_colourmap(s_model *model, char *image1, char *image2)
         return 0;
     }
 
+    entity_checkpoint_resources_changed();
     __realloc(model->colourmap, model->maps_loaded);
     k = model->maps_loaded++;
 
@@ -6371,6 +6434,7 @@ int convert_map_to_palette(s_model *model, unsigned mapflag[])
             p2 = model->palette + oldmap[i] * pb;
             memcpy(p1, p2, pb);
         }
+        entity_checkpoint_resources_changed();
         model->colourmap[c] = newmap;
         free(oldmap);
         oldmap = NULL;
@@ -6403,6 +6467,7 @@ int load_palette(unsigned char *palette, char *filename)
         /* 
         * Reset the palette. 
         */
+        entity_checkpoint_resources_changed();
         memset(palette, 0, MAX_PAL_SIZE);
 
 
@@ -6436,6 +6501,7 @@ int load_palette(unsigned char *palette, char *filename)
     }
     else
     {
+        entity_checkpoint_resources_changed();
         return loadimagepalette(filename, packfile, palette);
     }
 }
@@ -7108,6 +7174,7 @@ s_sprite *loadsprite_node(s_sprite_list *node)
     if(!node) { return NULL; }
     if(!node->sprite)
     {
+        entity_checkpoint_resources_changed();
         node->sprite = loadsprite_with_companions(node->filename, node->alpha_filename,
                                                   node->depth_filename, node->pixelformat,
                                                   error, sizeof(error));
@@ -7134,6 +7201,7 @@ void freesprites()
 {
     unsigned i;
     s_sprite_list *head;
+    if(sprite_list || sprite_map) entity_checkpoint_resources_changed();
     for(i = 0; i <= sprites_loaded; i++)
     {
         if(sprite_list != NULL)
@@ -7162,6 +7230,7 @@ void prepare_sprite_map(size_t size)
 {
     if(sprite_map == NULL || size + 1 > sprite_map_max_items )
     {
+        entity_checkpoint_resources_changed();
 #ifdef VERBOSE
         printf("%s %p\n", "prepare_sprite_map was", sprite_map);
 #endif
@@ -7247,6 +7316,7 @@ void cachesprite(int index, int load) {
 
                         // Free the target sprite's resources, then remove
                         // its pointer from sprite map.
+                        entity_checkpoint_resources_changed();
                         freesprite(sprite);
                         map_node->sprite = NULL;
 
@@ -7340,6 +7410,7 @@ int loadsprite_cached(const char *filename, int offset_x, int offset_y,
             if(error && error_capacity) { snprintf(error, error_capacity, "Unable to allocate sprite cache entry."); }
             return -1;
         }
+        entity_checkpoint_resources_changed();
         node->sprite = sprite;
         sprite->centerx = offset_x - sprite->offsetx;
         sprite->centery = offset_y - sprite->offsety;
@@ -7450,8 +7521,11 @@ static int loadframe_palette(s_model *model, int sprite_index,
             free(palette);
             return 0;
         }
+        entity_checkpoint_resources_changed();
         model->palette = palette;
     }
+    if(sprite->palette != model->palette || sprite->pixelformat != PIXEL_x8)
+        entity_checkpoint_resources_changed();
     sprite->palette = model->palette;
     sprite->pixelformat = PIXEL_x8;
     return 1;
@@ -8502,6 +8576,7 @@ static bool alloc_specials(s_model* newchar)
     */
 
     if(owns_special_table) {
+        entity_checkpoint_resources_changed();
         expanded_specials = realloc(
             newchar->special,
             sizeof(*expanded_specials) * expanded_count
@@ -8526,6 +8601,7 @@ static bool alloc_specials(s_model* newchar)
         return false;
     }
 
+    if(!owns_special_table) entity_checkpoint_resources_changed();
     newchar->special = expanded_specials;
     newchar->freetypes |= MF_SPECIAL;
 
@@ -8540,6 +8616,7 @@ static bool alloc_specials(s_model* newchar)
 
 void alloc_frames(s_anim *anim, int fcount)
 {
+    entity_checkpoint_resources_changed();
     anim->sprite = malloc(fcount * sizeof(*anim->sprite));
     anim->delay = malloc(fcount * sizeof(*anim->delay));
     anim->vulnerable = malloc(fcount * sizeof(*anim->vulnerable));
@@ -8550,6 +8627,8 @@ void alloc_frames(s_anim *anim, int fcount)
 
 void free_frames(s_anim *anim) {
     int i;
+
+    entity_checkpoint_resources_changed();
 
     if(anim->offset) {
         for(i = 0; i < anim->numframes; i++) {
@@ -8914,6 +8993,11 @@ int free_model(s_model *model)
         return 0;
     }
 
+    /* Damon V. Caskey - 2026-12-02
+     * Invalidate before creator callbacks as well as native destruction.
+     * Reusing a model or animation address cannot revive an old checkpoint.
+     */
+    entity_checkpoint_resources_changed();
     cache->lifecycle = MODEL_LIFECYCLE_UNLOAD_EVENT;
     execute_model_unload_scripts(model);
     cache->lifecycle = MODEL_LIFECYCLE_UNLOADING;
@@ -9027,6 +9111,8 @@ int free_model(s_model *model)
 void free_models()
 {
     s_model *temp;
+
+    entity_checkpoint_resources_changed();
 
     while((temp = getFirstModel()))
     {
@@ -9153,6 +9239,7 @@ s_anim *alloc_anim()
     {
         return NULL;
     }
+    entity_checkpoint_resources_changed();
     memset(curr->anim, 0, sizeof(*curr->anim));
     curr->anim->index = animindex++;
     if(anim_list == NULL)
@@ -9178,6 +9265,7 @@ s_anim *alloc_anim()
 // TODO (2020-04-09): List not yet implemented. 
 void meta_data_free_list(s_meta_data* head)
 {
+    if(head) entity_checkpoint_resources_changed();
     free(head);
 }
 
@@ -9225,6 +9313,7 @@ s_child_follow* child_follow_getsert_property(s_child_follow** acting_object)
 {
     if (!(*acting_object))
     {
+        entity_checkpoint_resources_changed();
         *acting_object = child_follow_allocate_object();
     }
 
@@ -9495,6 +9584,8 @@ s_child_spawn* child_spawn_append_node(s_child_spawn* head)
     s_child_spawn* new_node = child_spawn_allocate_object();
     s_child_spawn* last = head;
 
+    entity_checkpoint_resources_changed();
+
     /*
     * New node is going to be the last node in
     * list, so set its next as NULL.
@@ -9744,6 +9835,7 @@ void child_spawn_free_list(s_child_spawn* head)
 */
 void child_spawn_free_node(s_child_spawn* target)
 {
+    entity_checkpoint_resources_changed();
     /* Free sub objects. */
 
     if (target->bind)
@@ -10486,6 +10578,7 @@ void frame_sound_free(s_frame_sound* const sound) {
         return;
     }
 
+    entity_checkpoint_resources_changed();
     free(sound->source);
     sound->source = NULL;
     free(sound);
@@ -10510,6 +10603,7 @@ static void frame_sound_set_source(s_frame_sound* const sound, const char* const
         source_copy = strdup(source);
     }
 
+    entity_checkpoint_resources_changed();
     free(sound->source);
     sound->source = source_copy;
     sound->sample = SAMPLE_ID_NONE;
@@ -10546,6 +10640,8 @@ void frame_sound_collection_free(s_frame_sound_collection* const collection) {
     if (!collection) {
         return;
     }
+
+    entity_checkpoint_resources_changed();
 
     for (sound_index = 0; sound_index < MAX_FRAME_SOUNDS_PER_FRAME; sound_index++) {
         frame_sound_free(collection->slots[sound_index]);
@@ -10648,6 +10744,8 @@ s_frame_sound* frame_sound_upsert_index(s_frame_sound_collection** const collect
     if (!collection || !frame_sound_validate_slot_index(sound_index)) {
         return NULL;
     }
+
+    entity_checkpoint_resources_changed();
 
     if (!*collection) {
         *collection = frame_sound_collection_allocate();
@@ -11319,6 +11417,8 @@ void collision_collection_free(s_collision_collection* const collection) {
         return;
     }
 
+    entity_checkpoint_resources_changed();
+
     /*
     * Free every collision instance in the collection.
     * 
@@ -11575,6 +11675,8 @@ s_collision_instance* collision_upsert_index(s_collision_collection** const coll
         return NULL;
     }
 
+    entity_checkpoint_resources_changed();
+
     /*
     * Allocate the collection on demand. This avoids
     * burning memory for frames or parser scratch data
@@ -11812,6 +11914,8 @@ void collision_instance_free(s_collision_instance* const collision) {
     if (!collision) {
         return;
     }
+
+    entity_checkpoint_resources_changed();
 
     if (collision->attack) {
         attack_free_object(collision->attack);
@@ -12129,6 +12233,8 @@ void attack_free_object(s_attack* target) {
         return;
     }
 
+    entity_checkpoint_resources_changed();
+
     if (target->recursive) {
         free(target->recursive);
         target->recursive = NULL;
@@ -12229,6 +12335,8 @@ void body_free_object(s_body* target) {
         return;
     }
 
+    entity_checkpoint_resources_changed();
+
     if (target->defense) {
         defense_free_object(target->defense);
         target->defense = NULL;
@@ -12311,6 +12419,8 @@ void space_free_object(s_space* target) {
     if (!target) {
         return;
     }
+
+    entity_checkpoint_resources_changed();
 
     free(target);
 }
@@ -12498,6 +12608,7 @@ static void recursive_effect_free_collection(entity* target) {
         return;
     }
 
+    if(target->recursive_effect_collection) entity_checkpoint_resources_changed();
     free(target->recursive_effect_collection);
 
     target->recursive_effect_collection = NULL;
@@ -12544,6 +12655,7 @@ void recursive_effect_check_apply(entity* ent, entity* other, s_attack* attack) 
     * first recursive effect is applied.
     */
     if (!ent->recursive_effect_collection) {
+        entity_checkpoint_resources_changed();
         ent->recursive_effect_collection = recursive_effect_allocate_collection();
 
         if (!ent->recursive_effect_collection) {
@@ -13130,6 +13242,8 @@ int addframe(s_addframe_data* data) {
 
     ptrdiff_t currentframe;
 
+    entity_checkpoint_resources_changed();
+
     if(data->framecount > 0) {
         alloc_frames(data->animation, data->framecount);
     } else {
@@ -13267,6 +13381,7 @@ void _peek_model_name(int index)
             if(cmd == CMD_MODEL_NAME)
             {
                 value = GET_ARG(1);
+                entity_checkpoint_resources_changed();
                 free(model_cache[index].name);
                 model_cache[index].name = NULL;
                 len = strlen(value);
@@ -13290,6 +13405,7 @@ void prepare_cache_map(size_t size)
 {
     if(model_cache == NULL || size + 1 > cache_map_max_items )
     {
+        entity_checkpoint_resources_changed();
 #ifdef VERBOSE
         printf("%s %p\n", "prepare_cache_map was", model_cache);
 #endif
@@ -13310,6 +13426,7 @@ void prepare_cache_map(size_t size)
 void cache_model(char *name, char *path, int flag)
 {
     int len;
+    entity_checkpoint_resources_changed();
     printf("Caching '%s' from %s\n", name, path);
     prepare_cache_map(models_cached + 1);
     memset(&model_cache[models_cached], 0, sizeof(model_cache[models_cached]));
@@ -13337,6 +13454,7 @@ void free_modelcache()
 {
     if(model_cache != NULL)
     {
+        entity_checkpoint_resources_changed();
         while(models_cached)
         {
             --models_cached;
@@ -16067,6 +16185,7 @@ void lcmHandleCommandWeapons(
         weapon_index++;
     }
 
+    entity_checkpoint_resources_changed();
     if(hasFreetype(newchar, MF_WEAPONS)
         && newchar->weapon_properties.weapon_list) {
         free(newchar->weapon_properties.weapon_list);
@@ -16508,6 +16627,7 @@ s_model *init_model(const int cacheindex, const int unload)
     {
         borShutdown(1, (char *)E_OUT_OF_MEMORY);
     }
+    entity_checkpoint_resources_changed();
     newchar->object_type = OBJECT_TYPE_MODEL;
     newchar->test_pointer = model_cache[cacheindex].name;    
     strcpy(newchar->test_fixed, model_cache[cacheindex].name);
@@ -16694,6 +16814,7 @@ s_model *init_model(const int cacheindex, const int unload)
 
 void update_model_loadflag(s_model *model, char unload)
 {
+    if(model->unload != unload) entity_checkpoint_resources_changed();
     model->unload = unload;
 }
 
@@ -16899,6 +17020,7 @@ s_model *load_cached_model(char *name, char *owner, char unload)
         borShutdown(1, "Fatal: No cache entry for '%s' within '%s'\n\n", name, owner);
     }
 
+    entity_checkpoint_resources_changed();
     model_cache[cacheindex].lifecycle = MODEL_LIFECYCLE_LOADING;
 
     // Get the text file name of model.
@@ -24652,6 +24774,8 @@ void free_level(s_level *lv)
         return;
     }
 
+    entity_checkpoint_resources_changed();
+
     /* Queued mesh draws resolve their ID through this level's store. Retire
      * those queue entries before releasing the collection and its textures. */
     if(lv->meshmaps)
@@ -29593,6 +29717,7 @@ void ent_set_model(entity *ent, char *modelname, int syncAnim)
         borShutdown(1, "Model not found: '%s'", modelname);
     }
 
+    entity_checkpoint_resources_changed();
     s_model oldmodel = ent->modeldata;
     ent->model = m;
     ent->modeldata = *m;
@@ -32626,6 +32751,19 @@ static void do_attack_invoke_didfind_item(entity* target_entity, entity* item_en
     self = previous_self;
 }
 
+/* Damon V. Caskey - 2026-12-02
+ * Reusing a wrapped ID would silently suppress or repeat collisions. Keep
+ * checked advancement separate so exhaustion precedes any actor mutation.
+ */
+static uint64_t entity_attack_id_allocate(void)
+{
+    if(!entity_attack_id_next || entity_attack_id_next == UINT64_MAX) {
+        borShutdown(1, "Entity attack identity exhausted.\n");
+        return 0;
+    }
+    return ++entity_attack_id_next;
+}
+
 void do_attack(entity *attacking_entity) {
     int i = 0;
     int64_t force = 0;
@@ -32646,7 +32784,6 @@ void do_attack(entity *attacking_entity) {
 
 
 #define followed (current_anim!=attacking_entity->animation)
-    static uint64_t new_attack_id = 1;
 
     // Can't get hit after this
     if(level_completed) {
@@ -32666,11 +32803,9 @@ void do_attack(entity *attacking_entity) {
     current_attack_id = attacking_entity->attack_id_outgoing;
 
     if(!current_attack_id) {
-        ++new_attack_id;
-        if(new_attack_id == 0) {
-            new_attack_id = 1;
-        }
-        attacking_entity->attack_id_outgoing = current_attack_id = new_attack_id;
+        current_attack_id = entity_attack_id_allocate();
+        if(!current_attack_id) return;
+        attacking_entity->attack_id_outgoing = current_attack_id;
     }
 
 
@@ -34643,6 +34778,7 @@ void bind_dump_object(s_bind* object) {
 */
 void bind_free_object(s_bind* object)
 {
+    if(object) entity_checkpoint_resources_changed();
     free(object);
 }
 
@@ -36628,6 +36764,8 @@ void set_model_ex(entity *ent, char *modelname, int index, s_model *newmodel, in
     {
         return;
     }
+
+    entity_checkpoint_resources_changed();
 
     if(!(newmodel->model_flag & MODEL_COPY_FLAG_NO_BASIC))
     {
@@ -39418,6 +39556,8 @@ void defense_free_object(s_defense* target)
         return;
     }
 
+    entity_checkpoint_resources_changed();
+
     free(target);
 }
 
@@ -40071,6 +40211,8 @@ void offense_free_object(s_offense* target)
     {
         return;
     }
+
+    entity_checkpoint_resources_changed();
 
     free(target);
 }
@@ -42804,6 +42946,7 @@ int checkpathblocked()
                     //printf("pathfind: (%f %f)-(%f %f) %d steps\n", self->position.x, self->position.z, self->destx, self->destz, pathfind(self, self->destx, self->destz));
                     if((wpc = astar(self, target->position.x, target->position.z, self->modeldata.pathfindstep, &wp)) > 0)
                     {
+                        entity_checkpoint_resources_changed();
                         //printf("wp %d\n", wp);
                         self->numwaypoints = wpc;
                         if(self->waypoints)
@@ -44700,6 +44843,7 @@ int common_move()
         }
         if (acting_entity->numwaypoints == 0 && acting_entity->waypoints)
         {
+            entity_checkpoint_resources_changed();
             free(acting_entity->waypoints);
             acting_entity->waypoints = NULL;
         }
@@ -50938,6 +51082,7 @@ int obstacle_takedamage(entity* target_entity, entity* attacking_entity, s_attac
 // to a dropped item.
 void initialize_item_carry(entity *ent, s_spawn_entry *spawn_entry)
 {
+    entity_checkpoint_resources_changed();
     // It's possible to call this from script, so if
     // there is already memory for an item allocated
     // here, clear it out to make sure we don't end up

@@ -25,6 +25,7 @@ int drawmethod_depth_property_set(s_drawmethod *method,
     {
         return 0;
     }
+    script_checkpoint_before_write(method, sizeof(*method));
     if(count == 1 && (values[0]->vt == VT_EMPTY ||
        (values[0]->vt == VT_PTR && !values[0]->ptrVal) ||
        (values[0]->vt == VT_STR &&
@@ -144,6 +145,7 @@ int drawmethod_curve_property_set(s_drawmethod *method, int property,
     {
         return 0;
     }
+    script_checkpoint_before_write(method, sizeof(*method));
     if(property == DM_CURVE_ENABLED)
     {
         if(count != 1 || !values[0] || values[0]->vt != VT_INTEGER ||
@@ -236,6 +238,7 @@ int drawmethod_resample_property_set(s_drawmethod *method,
     {
         return 0;
     }
+    script_checkpoint_before_write(method, sizeof(*method));
     method->resample = (e_drawmethod_resample)values[0]->lVal;
     return 1;
 }
@@ -269,6 +272,7 @@ int drawmethod_color_property_set(s_drawmethod *method, int property,
         return 0;
     }
 
+    script_checkpoint_before_write(method, sizeof(*method));
     /* NULL disables one slot without overloading numeric RGB black. */
     if(property >= DM_CHROMA_KEY_A && property <= DM_CHROMA_KEY_E)
     {
@@ -854,7 +858,15 @@ HRESULT openbor_copy_drawmethod(ScriptVariant **varlist, ScriptVariant **pretvar
 	}
 
 	// Copy values into target drawmethod.
-	memcpy(target, source, sizeof(*target));
+    if(target->table != source->table || target->depth_source != source->depth_source)
+    {
+        entity_checkpoint_resources_changed();
+    }
+    else
+    {
+        script_checkpoint_before_write(target, sizeof(*target));
+    }
+    memcpy(target, source, sizeof(*target));
 
 	return S_OK;
 }
@@ -1176,6 +1188,7 @@ HRESULT openbor_copy_palette(ScriptVariant **varlist, ScriptVariant **pretvar, c
         return E_FAIL;
     }
 
+    entity_checkpoint_resources_changed();
     memmove(varlist[ARG_TARGET]->ptrVal, varlist[ARG_SOURCE]->ptrVal, PAL_BYTES);
     return S_OK;
 }
@@ -1342,6 +1355,7 @@ HRESULT openbor_set_palette_property(ScriptVariant **varlist, ScriptVariant **co
     component_id = COLOR_COMPONENT_END * (size_t)varlist[ARG_COLOR_INDEX]->lVal
                  + (size_t)varlist[ARG_COLOR_COMPONENT]->lVal;
 
+    entity_checkpoint_resources_changed();
     palette[component_id] = (unsigned char)varlist[ARG_VALUE]->lVal;
     return S_OK;
 }

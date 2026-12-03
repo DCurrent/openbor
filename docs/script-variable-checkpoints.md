@@ -160,9 +160,11 @@ separate owners. Calling several component restores in succession does not
 provide an atomic world restore: a later component can reject after an earlier
 one succeeds. The [simulation checkpoint coordinator](simulation-checkpoints.md)
 now prepares and validates an explicit manifest of these containers together
-with input, every compiled interpreter and RNG, then commits all participating
-components without further failure points. Matching world state and stable
-outer owner lifetimes remain the caller's responsibility.
+with input, [fixed-population native entity state](native-entity-checkpoints.md),
+every compiled interpreter and RNG, then commits all participating components
+without further failure points. Matching external world state and stable outer
+owner lifetimes remain the caller's responsibility. Entity containers still
+require explicit enrollment in the Varlist manifest.
 
 Controlled `OBORTICK` recordings still contain input rather than world or
 script snapshots. This change adds no recording format, module-facing

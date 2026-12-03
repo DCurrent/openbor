@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Damon V. Caskey
 # 2026-12-02
-# Exercise atomic script, RNG and input restoration through real compiled callbacks.
+# Exercise atomic native entity, script, RNG and input restoration.
 set -euo pipefail
 test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$test_root"
@@ -102,13 +102,13 @@ PY
 # Copy the actual engine functions, retaining source line information. The
 # fixture supplies controlled world fields and callback bridges; compiled
 # script execution, input mapping, queues and command history use production code.
-python3 - "$test_build_dir/simulation_checkpoint_input.inc" <<'PY'
+python3 - "$test_build_dir/simulation_checkpoint_input.inc" "$test_build_dir/simulation_checkpoint_entities.inc" <<'PY'
 import pathlib, re, sys
 source = pathlib.Path('engine/openbor.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
 parts = []
 def function(name):
-    matches = list(re.finditer(r'(?m)^(?:static )?(?:void|int|uint64_t|key_mask_t) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
+    matches = list(re.finditer(r'(?m)^(?:static )?(?:void|int|uint64_t|key_mask_t|float|bool|int64_t|e_direction) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected one production definition of {name}, found {len(matches)}')
     match = matches[0]
@@ -157,10 +157,23 @@ if source.count(begin) != 1 or source.count(end) != 1:
 start = source.index(begin) + len(begin)
 parts.append(f'#line {source.count(chr(10), 0, start) + 1} "engine/openbor.c"\n' + source[start:source.index(end)])
 pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
+parts.clear()
+table = re.search(r'(?ms)^static const int special_attack_table\[MAX_ATKS\] = \{.*?^\};', source)
+if not table: raise SystemExit('Missing production special attack lookup')
+parts.append(table.group())
+for name in ('diff', 'inair', 'animation_timestamp_add_bounded',
+             'animation_timestamp_from_delay', 'calculate_edelay', 'update_frame',
+             'colorset_timed_expire', 'update_animation', 'check_move', 'common_drop',
+             'direction_get_adjustment_result', 'adjust_bind', 'offense_result_damage',
+             'defense_result_damage', 'calculate_force_damage', 'is_attack_type_special',
+             'checkdamage'):
+    function(name)
+pathlib.Path(sys.argv[2]).write_text('\n'.join(parts))
 PY
 
 test_sources=(tests/test_simulation_checkpoint.c
     engine/source/simulation_checkpoint.c
+    engine/source/native_entity_checkpoint.c
     engine/source/openborscript/varlist_checkpoint.c
     engine/source/scriptlib/InterpreterCheckpoint.c
     engine/sdl/joysticks.c engine/source/player_input.c engine/source/input_timeline.c
@@ -195,7 +208,7 @@ for test_source in "${test_sources[@]}"; do
     test_objects+=("$test_object")
 done
 "$test_compiler" "${test_objects[@]}" "${test_sdl_libs[@]}" "${test_links[@]}" -o "$test_build_dir/test_simulation_checkpoint"
-test_cases=(continuation capture_failures restore_failures guards entities)
+test_cases=(continuation capture_failures restore_failures guards entity_plans entities)
 if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
 ulimit -c 0
 for test_case in "${test_cases[@]}"; do

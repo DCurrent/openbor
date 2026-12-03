@@ -602,12 +602,14 @@ HRESULT openbor_set_axis_plane_lateral_float_property(ScriptVariant **varlist, S
 
         case _AXIS_PLANE_LATERAL_X:
 
+            script_checkpoint_before_write(&handle->x, sizeof(handle->x));
             handle->x = temp_double;
 
             break;
 
         case _AXIS_PLANE_LATERAL_Z:
 
+            script_checkpoint_before_write(&handle->z, sizeof(handle->z));
             handle->z = temp_double;
 
             break;
@@ -691,12 +693,14 @@ HRESULT openbor_set_axis_plane_lateral_int_property(ScriptVariant **varlist, Scr
 
         case _AXIS_PLANE_LATERAL_X:
 
+            script_checkpoint_before_write(&handle->x, sizeof(handle->x));
             handle->x = temp_int;
 
             break;
 
         case _AXIS_PLANE_LATERAL_Z:
 
+            script_checkpoint_before_write(&handle->z, sizeof(handle->z));
             handle->z = temp_int;
 
             break;
@@ -780,18 +784,21 @@ HRESULT openbor_set_axis_principal_float_property(ScriptVariant **varlist, Scrip
 
         case _AXIS_PRINCIPAL_X:
 
+            script_checkpoint_before_write(&handle->x, sizeof(handle->x));
             handle->x = temp_double;
 
             break;
 
         case _AXIS_PRINCIPAL_Y:
 
+            script_checkpoint_before_write(&handle->y, sizeof(handle->y));
             handle->y = temp_double;
 
             break;
 
         case _AXIS_PRINCIPAL_Z:
 
+            script_checkpoint_before_write(&handle->z, sizeof(handle->z));
             handle->z = temp_double;
 
             break;
@@ -875,18 +882,21 @@ HRESULT openbor_set_axis_principal_int_property(ScriptVariant **varlist, ScriptV
 
         case _AXIS_PRINCIPAL_X:
 
+            script_checkpoint_before_write(&handle->x, sizeof(handle->x));
             handle->x = temp_int;
 
             break;
 
         case _AXIS_PRINCIPAL_Y:
 
+            script_checkpoint_before_write(&handle->y, sizeof(handle->y));
             handle->y = temp_int;
 
             break;
 
         case _AXIS_PRINCIPAL_Z:
 
+            script_checkpoint_before_write(&handle->z, sizeof(handle->z));
             handle->z = temp_int;
 
             break;
@@ -970,12 +980,14 @@ HRESULT openbor_set_axis_plane_vertical_int_property(ScriptVariant **varlist, Sc
 
         case _AXIS_PLANE_VERTICAL_X:
 
+            script_checkpoint_before_write(&handle->x, sizeof(handle->x));
             handle->x = temp_int;
 
             break;
 
         case _AXIS_PLANE_VERTICAL_Y:
 
+            script_checkpoint_before_write(&handle->y, sizeof(handle->y));
             handle->y = temp_int;
 
             break;

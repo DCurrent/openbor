@@ -1,12 +1,13 @@
-# Coordinated input, script and RNG checkpoints
+# Coordinated entity, input, script and RNG checkpoints
 
-The C-only `s_simulation_checkpoint` owner restores native/applied input,
+The C-only `s_simulation_checkpoint` owner restores native entity state, native/applied input,
 explicitly enrolled script variable containers, all retained compiled
 interpreter state, and every RNG node as one transaction. Declarations are in
 `engine/source/simulation_checkpoint.h`.
 
 This is a component checkpoint at an idle engine boundary. Its caller still
-owns the matching world, entity state, clocks and external effects. Recording,
+owns the matching external world, clocks and effects. Native entities are
+included within the fixed-population and resource contract below. Recording,
 playback and ordinary simulation do not call it automatically. There is no new
 script command, recording format or network protocol.
 
@@ -15,12 +16,14 @@ script command, recording format or network protocol.
 | Component | Included state | Identity requirement |
 | --- | --- | --- |
 | Native and applied input | Player queues, mapping/admission state, action masks, command history, pending native opportunities and hold bookkeeping | Existing input registrations, context lifetime and native world guards must match. |
+| Native entities | Inline simulation values, relationships, owned defense/offense/drawmethod/item/recursive values, shared animation counters, attack-ID frontier and native actor globals | Same complete population, traversal order, incarnation/lifetimes and resource generation. |
 | Variable manifest | Exact indexed and named values, types, strings, membership, order and cursors for each enrolled `Varlist` | Same ordered set of initialized containers, their lifetimes and their unchanged outer owners. |
 | Compiled interpreters | Retained instruction values, locals, parameters, call results, temporaries and idle control state across all registered compiled owners | Same compiled-owner registry epoch and string-cache lifetime. |
 | RNG | Gameplay, audio and every creator node's state | Same registry lifetime, allocation frontier and live node IDs. |
 
 Each component retains the scope and restrictions documented in
 [native input checkpoints](player-input.md#engine-native-input-checkpoints),
+[native entity checkpoints](native-entity-checkpoints.md),
 [variable checkpoints](script-variable-checkpoints.md),
 [interpreter checkpoints](script-interpreter-checkpoints.md), and
 [RNG checkpoints](random-nodes.md#native-rng-checkpoints).
@@ -31,7 +34,7 @@ Capture and restore take `Varlist *const *variables` and `size_t variable_count`
 This is an ordered manifest of distinct, valid, live container objects. The
 coordinator copies the entries on capture; it does not retain the caller's
 array. Restore requires the same entries in the same order. Zero entries with
-a null array are valid and still checkpoint input, interpreters and RNG.
+a null array are valid and still checkpoint native entities, input, interpreters and RNG.
 Null entries, duplicate destinations and unrepresentable counts are rejected.
 
 There is no registry of all live `Varlist` owners. The caller must enroll every
@@ -60,16 +63,17 @@ values are restored in place so their compiled operand links remain valid.
 ## Transaction behavior
 
 Capture builds a complete independent owner and publishes it only after all
-four component captures succeed. Failure preserves both the previous owner
+five component captures succeed. Failure preserves both the previous owner
 and the live state. Checkpoints remain reusable after successful restore.
 Freeing it clears the caller's pointer and remains safe after source teardown.
 
 Restore follows one uninterrupted engine-thread operation:
 
 1. Validate the caller's manifest and the input execution boundary.
-2. Prepare replacement input queues, variable storage and interpreter values.
+2. Prepare an entity plan, input queues against that proposed entity state,
+   variable storage and interpreter values.
 3. Validate every prepared component and the saved RNG registry together.
-4. Commit variable values, interpreter values, RNG and input without further
+4. Commit variable values, interpreter values, RNG, input and entities without further
    allocation, scripts, host callbacks or recoverable failure points.
 5. Release the temporary preparation owners.
 
@@ -93,7 +97,9 @@ contexts. They require the same idle thread and stable owner lifetimes from
 preparation through final validation and commit. Native input plans also
 borrow their immutable checkpoint, which must remain alive until the plan is
 committed or discarded. The coordinator satisfies these requirements within
-one call.
+one call. Entity plans retain their immutable snapshot independently. An
+entity-aware input plan borrows its entity plan until input commit/discard;
+the coordinator commits input before consuming the entity plan.
 
 ## Eligibility and world boundary
 
@@ -122,12 +128,18 @@ invalidates the RNG checkpoint. Cache teardown invalidates script-value
 checkpoints. These operations remain valid in ordinary execution; they place
 a continuation outside this checkpoint's supported window.
 
-Native input requires the captured clock, level/set, player entity identities,
-facing and shared `stalltime` to match before restore. It does not restore those
-values. The world owner must establish them before calling the coordinator.
-Those guards check immediate input dependencies, not complete world equality.
-No rollback of that separate world preparation is provided when this
-transaction rejects.
+The native entity component requires the complete fixed population and resource
+window described in [its contract](native-entity-checkpoints.md). Transient
+spawn/removal, resource replacement and unsupported asset edits invalidate it.
+Meshmap worlds, waypoint buffers and unsupported metadata remain ineligible.
+
+Native input still requires the captured clock, level/set and player entity
+associations. The world owner must establish that external state before calling
+the coordinator. Facing, shared `stalltime` and overlapping `command_time` are
+validated against the prepared entity image and restored within the transaction.
+Standalone input restore keeps its original live-facing/timer requirements.
+These guards do not certify complete world equality. No rollback of separate
+world preparation is provided when the transaction rejects.
 
 Forward input collection, queued future packets, timeline identities,
 recording ownership and event-token lifetimes are not rewound. Restoring audio
@@ -165,6 +177,7 @@ rejected restore.
 | `SIMULATION_CHECKPOINT_VARIABLES_REJECTED` | The manifest owners changed, or a container rejected its lifetime, values or staging allocation. |
 | `SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED` | Compiled owners rejected their registry, execution boundary, values or staging allocation. |
 | `SIMULATION_CHECKPOINT_RNG_REJECTED` | RNG capture allocation failed or the saved registry no longer matches. |
+| `SIMULATION_CHECKPOINT_ENTITIES_REJECTED` | Fixed population, resources, references or native entity capture/plan allocation were rejected. |
 
 The component result identifies the failing domain, not a finer allocator or
 lifetime diagnosis. `simulation_checkpoint_result_name()` supplies a static
@@ -175,10 +188,11 @@ as if the checkpoint had been applied.
 ## Regression coverage
 
 Run `bash tests/run_simulation_checkpoint_tests.sh`. The combined fixture uses
-the production native/applied input code, compiler/interpreter, variable
-containers, RNG and coordinator. It supplies the platform services and a small
+the production entity checkpoint, native movement/animation/damage/action/binding
+functions, native/applied input code, compiler/interpreter, variable containers,
+RNG and coordinator. It supplies the platform services and a small
 explicitly owned test world. This is not a complete SDL game session or a
-general entity/world rollback test.
+general world rollback test.
 
 The regression captures after an input prefix, executes supplied continuation
 ticks through compiled callbacks, restores, and repeats. Canonical component
@@ -186,6 +200,11 @@ observations and callback traces are compared after each tick, including exact
 variant types and string contents. Addresses, padding and string-cache slot
 numbers are not logical-state comparisons. Short-circuit expressions exercise
 conditional RNG draws during the repeated compiled execution.
+
+The external-world helper rewinds only `_time` and player score/lives; native
+entity fields are restored exclusively by the entity checkpoint. The
+`entity_plans` mode verifies that preparation publishes nothing, retains its
+snapshot safely, and rejects mismatched entity/input projections.
 
 Allocation failures and incompatible lifetimes must preserve every live
 component and the previous captured owner. The fixture also checks manifest
@@ -195,11 +214,11 @@ remain necessary for their detailed storage and lifecycle contracts.
 
 ## Further world integration
 
-Entity reference identity now provides a guarded connection to surviving
-entities. The next expansion still requires entity/world state ownership,
+Entity reference identity and native state now provide a guarded checkpoint for
+surviving entities. The next expansion still requires complete world ownership,
 creation/destruction policies, additional object-reference kinds and
-repeated-effect handling. Restoring a reference does not restore entity fields
-or resurrect a retired incarnation. Raw addresses never gain identity merely
+repeated-effect handling. References alone do not restore entity fields;
+neither component resurrects a retired incarnation. Raw addresses never gain identity merely
 because they currently match a registered allocation.
 
 The `entities` regression mode exercises successful tagged-reference

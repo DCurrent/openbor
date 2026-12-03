@@ -20,6 +20,9 @@
 #include <unistd.h>
 #include "scriptcommon.h"
 
+/* No indexed defense/offense collections are owned by this fixture. */
+int max_attack_types = 0;
+
 typedef HRESULT (*storage_getter)(const ScriptVariant *const *, ScriptVariant **const, const int);
 typedef HRESULT (*storage_setter)(ScriptVariant **, ScriptVariant **const, const int);
 static unsigned storage_roundtrips;

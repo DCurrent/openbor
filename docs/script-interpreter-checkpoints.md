@@ -194,11 +194,12 @@ both ownership layers matter when replaying those scripts.
 Calling several component restores in succession does not make the combined
 operation atomic. One component can reject after another has already restored
 its state. The [simulation checkpoint coordinator](simulation-checkpoints.md)
-now prepares and validates input, explicitly enrolled variable containers,
-every compiled interpreter and RNG before committing any of them. Its
+now prepares and validates input, [native entity state](native-entity-checkpoints.md),
+explicitly enrolled variable containers, every compiled interpreter and RNG
+before committing any of them. Its
 contract retains these reference, lifetime and idle-boundary restrictions.
-General rollback still needs other object-reference policies, entity and level
-state, object creation/destruction, and policies for repeated external effects.
+General rollback still needs other object-reference policies, complete level
+and world state, object creation/destruction, and policies for repeated external effects.
 
 Controlled `OBORTICK` recordings remain input recordings. This component adds
 no recording format, creator-facing checkpoint command, network protocol, or

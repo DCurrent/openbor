@@ -4,7 +4,7 @@
  *
  * Damon V. Caskey
  * 2026-12-02
- * One transaction for the existing input, script and RNG checkpoint owners.
+ * One transaction for native entity, input, script and RNG checkpoint owners.
  * Component restores cannot simply be called in sequence: a later allocation
  * or lifetime rejection would leave the earlier components already rewound.
  * Prepare everything first, validate the whole set, then publish without any
@@ -28,6 +28,7 @@ typedef struct s_simulation_checkpoint_variable
 struct s_simulation_checkpoint
 {
     s_native_input_checkpoint *input;
+    s_native_entity_checkpoint *entities;
     s_interpreter_checkpoint *interpreters;
     s_random_node_checkpoint *random;
     size_t variable_count;
@@ -83,6 +84,7 @@ void simulation_checkpoint_free(s_simulation_checkpoint **owner)
     Interpreter_Checkpoint_Free(&checkpoint->interpreters);
     random_node_checkpoint_free(&checkpoint->random);
     native_input_checkpoint_free(&checkpoint->input);
+    native_entity_checkpoint_free(&checkpoint->entities);
     free(checkpoint);
     *owner = NULL;
 }
@@ -110,6 +112,8 @@ e_simulation_checkpoint_result simulation_checkpoint_capture(
      * so the same boundary holds until the complete owner is published. */
     result = SIMULATION_CHECKPOINT_INPUT_REJECTED;
     if(!native_input_checkpoint_capture(&captured->input)) goto failed;
+    result = SIMULATION_CHECKPOINT_ENTITIES_REJECTED;
+    if(!native_entity_checkpoint_capture(&captured->entities)) goto failed;
     result = SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
     for(index = 0; index < variable_count; ++index)
     {
@@ -136,6 +140,7 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
     size_t variable_count)
 {
     s_native_input_checkpoint_restore *input = NULL;
+    s_native_entity_checkpoint_restore *entities = NULL;
     s_interpreter_checkpoint_restore *interpreters = NULL;
     s_varlist_checkpoint_restore **prepared = NULL;
     e_simulation_checkpoint_result result;
@@ -155,7 +160,11 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
     }
 
     result = SIMULATION_CHECKPOINT_INPUT_REJECTED;
-    if(!native_input_checkpoint_prepare(checkpoint->input, &input)) goto finished;
+    if(!native_input_checkpoint_idle()) goto finished;
+    result = SIMULATION_CHECKPOINT_ENTITIES_REJECTED;
+    if(!native_entity_checkpoint_prepare(checkpoint->entities, &entities)) goto finished;
+    result = SIMULATION_CHECKPOINT_INPUT_REJECTED;
+    if(!native_input_checkpoint_prepare_entities(checkpoint->input, entities, &input)) goto finished;
     if(variable_count)
     {
         prepared = (calloc)(variable_count, sizeof(*prepared));
@@ -184,6 +193,8 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
      * essential: validation is not a lock and these plans do not suspend a
      * running script. No live pointers into variable storage may be borrowed.
      */
+    result = SIMULATION_CHECKPOINT_ENTITIES_REJECTED;
+    if(!native_entity_checkpoint_validate(entities)) goto finished;
     result = SIMULATION_CHECKPOINT_INPUT_REJECTED;
     if(!native_input_checkpoint_validate(input)) goto finished;
     result = SIMULATION_CHECKPOINT_VARIABLES_REJECTED;
@@ -202,6 +213,10 @@ e_simulation_checkpoint_result simulation_checkpoint_restore(
     Interpreter_Checkpoint_Commit(&interpreters);
     random_node_checkpoint_commit(checkpoint->random);
     native_input_checkpoint_commit(&input);
+    /* Input borrows the entity plan through its final validation/commit.
+     * Publish entities last; their captured command_time agrees with input's
+     * value because both owners were captured at the same idle boundary. */
+    native_entity_checkpoint_commit(&entities);
     result = SIMULATION_CHECKPOINT_OK;
 
 finished:
@@ -213,6 +228,7 @@ finished:
     }
     Interpreter_Checkpoint_Discard(&interpreters);
     native_input_checkpoint_discard(&input);
+    native_entity_checkpoint_discard(&entities);
     return result;
 }
 
@@ -227,6 +243,7 @@ const char *simulation_checkpoint_result_name(e_simulation_checkpoint_result res
     case SIMULATION_CHECKPOINT_VARIABLES_REJECTED: return "variable checkpoint rejected";
     case SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED: return "interpreter checkpoint rejected";
     case SIMULATION_CHECKPOINT_RNG_REJECTED: return "RNG checkpoint rejected";
+    case SIMULATION_CHECKPOINT_ENTITIES_REJECTED: return "native entity checkpoint rejected";
     default: return "unknown checkpoint result";
     }
 }

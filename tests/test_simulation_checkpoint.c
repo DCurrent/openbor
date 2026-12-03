@@ -5,9 +5,10 @@
  * Damon V. Caskey
  * 2026-12-02
  * Exercise one coordinated checkpoint against actual compiled callbacks,
- * variable containers, RNG nodes, native input and the applied SDL backend.
- * The fixture owns a small explicit world image separately. Fixed entity and
- * script owner populations do not constitute general world rollback.
+ * variable containers, RNG nodes, native entity/input state and the applied
+ * SDL backend. Only the external clock and player counters are fixture-owned;
+ * actual movement, animation, action, damage and binding functions consume
+ * restored native state. This is not general world rollback.
  */
 #include "openbor.h"
 #include "bitmask.h"
@@ -15,6 +16,7 @@
 #include "ImportCache.h"
 #include "InterpreterCheckpoint.h"
 #include "simulation_checkpoint.h"
+#include "meshmap_events_runtime.h"
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -174,6 +176,25 @@ static s_playercontrols controls[MAX_PLAYERS];
 s_playercontrols *playercontrolpointers[MAX_PLAYERS];
 static entity fixture_entities[MAX_PLAYERS];
 static entity fixture_reference_entity;
+static entity *fixture_population[MAX_PLAYERS + 1];
+entity **ent_list = fixture_population;
+int ent_list_size, ent_max, ent_count, ent_stack_size;
+int max_animations = 1, max_attack_types = MAX_ATKS;
+uint64_t entity_attack_id_next = 1;
+entity *self, *stalker, *firstplayer;
+int stalking;
+s_lasthit lasthit;
+static s_anim fixture_animation;
+static s_scripts fixture_entity_scripts;
+static s_anim *fixture_animation_table[] = {&fixture_animation};
+static s_move fixture_moves[4];
+static s_move *fixture_move_table[4];
+static uint64_t fixture_delays[] = {1, 1, 1, 1};
+s_attack emptyattack = {0};
+const s_defense default_defense = {.factor = 1.0f,
+    .damage_min = INT_MIN, .damage_max = INT_MAX};
+s_axis_principal_float default_model_dropv;
+float scrolldx, scrolldy;
 static s_com hold_command;
 static s_level fixture_level, other_level;
 s_level *level;
@@ -239,6 +260,50 @@ void get_now_string(char buffer[], unsigned size, char *pattern)
 { (void)pattern; snprintf(buffer, size, "simulation-checkpoint-test"); }
 int is_frozen(entity *object) { (void)object; return 0; }
 
+/* These services are outside the exercised native state paths. Unexpected
+ * lifecycle/resource work fails loudly; optional script hooks are observers
+ * only. The mutation functions themselves are copied from openbor.c. */
+void meshmap_events_runtime_move(entity *object, float *x, float *z)
+{ (void)object; (void)x; (void)z; CHECK(!level->meshmaps); }
+void execute_onmovea_script(entity *object) { (void)object; CHECK(0); }
+void check_link_move(float x, float z) { (void)x; (void)z; CHECK(0); }
+void execute_animation_script(entity *object) { CHECK(object == &fixture_entities[0]); }
+void execute_takedamage_script(entity *object, entity *other, s_attack *attack)
+{ CHECK(object == &fixture_entities[0]); CHECK(other == &fixture_entities[2]); CHECK(attack->attack_force == 1); }
+void execute_ondeath_script(entity *object, entity *other, s_attack *attack)
+{ (void)object; (void)other; (void)attack; CHECK(0); }
+void execute_on_bind_update_other_to_self(entity *object, entity *other, s_bind *bind)
+{ CHECK(object == &fixture_entities[0]); CHECK(other == &fixture_entities[1]); CHECK(bind == &other->binding); }
+void execute_on_bind_update_self_to_other(entity *object, entity *other, s_bind *bind)
+{ CHECK(object == &fixture_entities[1]); CHECK(other == &fixture_entities[0]); CHECK(bind == &object->binding); }
+const s_defense *defense_find_current_object(const entity *object, const s_body *body, attack_type_t type)
+{ (void)object; (void)body; (void)type; return &default_defense; }
+void unfrozen(entity *object) { (void)object; CHECK(0); }
+void ent_set_colourmap(entity *object, uint64_t which) { (void)object; (void)which; CHECK(0); }
+void kill_entity(entity *object, e_kill_entity_trigger trigger) { (void)object; (void)trigger; CHECK(0); }
+void ent_set_anim(entity *object, animation_id_t animation, int resetable)
+{ (void)object; (void)animation; (void)resetable; CHECK(0); }
+void dropweapon(entity *object, int flag) { (void)object; (void)flag; CHECK(0); }
+void set_weapon(entity *object, int weapon, int animation)
+{ (void)object; (void)weapon; (void)animation; CHECK(0); }
+int set_idle(entity *object) { (void)object; CHECK(0); return 0; }
+void ent_spawn_ent(entity *object) { (void)object; CHECK(0); }
+void ent_summon_ent(entity *object) { (void)object; CHECK(0); }
+void child_spawn_execute_list(s_child_spawn *head, entity *parent)
+{ (void)head; (void)parent; CHECK(0); }
+void frame_sound_execute_collection(const s_frame_sound_collection *sounds, uint64_t owner)
+{ (void)sounds; (void)owner; CHECK(0); }
+bool check_jumpframe(entity *object, uint64_t frame)
+{ (void)object; (void)frame; return false; }
+int star_spawn(entity *parent, s_projectile *projectile)
+{ (void)parent; (void)projectile; CHECK(0); return 0; }
+entity *knife_spawn(entity *parent, s_projectile *projectile)
+{ (void)parent; (void)projectile; CHECK(0); return NULL; }
+entity *bomb_spawn(entity *parent, s_projectile *projectile)
+{ (void)parent; (void)projectile; CHECK(0); return NULL; }
+
+#include "simulation_checkpoint_entities.inc"
+
 #include "simulation_checkpoint_engine.inc"
 static void player_input_early_callback(s_player_input *input,
     s_player_input_event *event, void *context);
@@ -288,6 +353,7 @@ typedef struct s_fixture_image
 {
     s_player players[MAX_PLAYERS];
     entity entities[MAX_PLAYERS];
+    entity reference_entity;
     s_player_input_event queued[MAX_PLAYERS][QUEUE_LIMIT];
     s_playercontrols controls[MAX_PLAYERS], defaults;
     s_input_device_state safe, last;
@@ -309,6 +375,7 @@ static void image_capture(s_fixture_image *image, int normalize)
     memset(image, 0, sizeof(*image));
     memcpy(image->players, player, sizeof(player));
     memcpy(image->entities, fixture_entities, sizeof(fixture_entities));
+    image->reference_entity = fixture_reference_entity;
     memcpy(image->controls, controls, sizeof(controls));
     image->defaults = default_control;
     for(index = 0; index < MAX_PLAYERS; ++index)
@@ -438,9 +505,9 @@ static void compare_player(const s_player *left, const s_player *right)
 
 static void compare_world_entity(const entity *left, const entity *right)
 {
-    SAME(exists); SAME(unique_id); SAME(pool_id); SAME(playerindex); SAME(direction);
-    SAME(stalltime); SAME(command_time); SAME(energy_state.health_current);
-    SAME_BYTES(position.x); SAME_BYTES(position.y); SAME_BYTES(position.z);
+    /* Fixed outer owners and resource addresses make the complete entity
+     * image comparable, including fields absent from the input checkpoint. */
+    CHECK(memcmp(left, right, sizeof(*left)) == 0);
 }
 
 static void image_matches(const s_fixture_image *expected, int normalize)
@@ -450,6 +517,7 @@ static void image_matches(const s_fixture_image *expected, int normalize)
     int index;
     size_t event;
     image_capture(&actual, normalize);
+    compare_world_entity(&expected->reference_entity, &actual.reference_entity);
     if(!normalize)
     {
         CHECK(memcmp(&actual, expected, sizeof(actual)) == 0);
@@ -813,10 +881,25 @@ static void setup_input(void)
     hold_command.input[1].hold_trigger = FLAG_ATTACK;
     hold_command.input[1].hold_time = 3;
     global_config.command_time = 100;
+    global_config.game_speed = 100;
     fixture_sets[0].maxplayers = MAX_PLAYERS;
     fixture_sets[1].maxplayers = MAX_PLAYERS;
     _time = fixture_time;
     level = &fixture_level;
+    ent_list_size = ent_max = ent_count = MAX_PLAYERS + 1;
+    fixture_animation.numframes = 4;
+    fixture_animation.move = fixture_move_table;
+    fixture_animation.delay = fixture_delays;
+    fixture_animation.loop.mode = 1;
+    fixture_animation.flipframe = 2;
+    fixture_animation.quakeframe.framestart = -100;
+    fixture_animation.sub_entity_unsummon = -1;
+    for(index = 0; index < 4; ++index)
+    {
+        fixture_move_table[index] = &fixture_moves[index];
+        fixture_moves[index].axis.x = index + 1;
+        fixture_moves[index].axis.z = 1;
+    }
     CHECK(entity_pool_reserve(MAX_PLAYERS + 1));
     for(key = 0; key < JOY_MAX_INPUTS; ++key) default_control.settings[key] = CONTROL_NONE;
     for(index = 0; index < MAX_PLAYERS; ++index)
@@ -831,6 +914,13 @@ static void setup_input(void)
         object->stalltime = _time - 100;
         object->position.x = 20.0f + index;
         object->energy_state.health_current = 100 + index;
+        object->modeldata.health = 100 + index;
+        object->animation = &fixture_animation;
+        object->modeldata.animation = fixture_animation_table;
+        object->modeldata.edelay.range.max = -1;
+        object->animating = ANIMATING_FORWARD;
+        object->nextanim = fixture_time + 1;
+        fixture_population[index] = object;
         object->modeldata.special = &hold_command;
         object->modeldata.specials_loaded = 1;
         CHECK(entity_pool_set(index, object));
@@ -852,6 +942,14 @@ static void setup_input(void)
     fixture_reference_entity.pool_id = MAX_PLAYERS;
     fixture_reference_entity.unique_id = UINT64_C(0x123456789abc);
     fixture_reference_entity.exists = 1;
+    fixture_reference_entity.playerindex = -1;
+    fixture_population[MAX_PLAYERS] = &fixture_reference_entity;
+    fixture_entities[1].binding.target = &fixture_entities[0];
+    fixture_entities[1].binding.config = BIND_CONFIG_AXIS_X_TARGET |
+        BIND_CONFIG_AXIS_Y_TARGET | BIND_CONFIG_AXIS_Z_TARGET;
+    fixture_entities[1].binding.direction_adjust = DIRECTION_ADJUST_SAME;
+    fixture_entities[1].binding.offset.x = 4;
+    fixture_entities[2].takeaction = common_drop;
     CHECK(entity_pool_set(MAX_PLAYERS, &fixture_reference_entity));
     CHECK(entity_pool_begin_lifetime(MAX_PLAYERS, &fixture_reference_entity,
         fixture_reference_entity.unique_id));
@@ -1120,14 +1218,11 @@ static void seed_forward_input(void)
     CHECK(input_tick_timeline.future.fence_count > 0);
 }
 
-/* Only these fixture world values change during the suffix. Restore them
- * explicitly before the checkpoint: native input validates clock, facing and
- * charge ownership, and does not rewind position, health, scores or lives. */
+/* The coordinator deliberately excludes the external world clock and player
+ * counters. Every entity value is restored by its production native owner. */
 typedef struct s_fixture_world
 {
-    uint64_t time, stall[MAX_PLAYERS], score[MAX_PLAYERS], lives[MAX_PLAYERS];
-    int direction[MAX_PLAYERS], health[MAX_PLAYERS];
-    s_axis_principal_float position[MAX_PLAYERS];
+    uint64_t time, score[MAX_PLAYERS], lives[MAX_PLAYERS];
 } s_fixture_world;
 
 typedef struct s_state_image
@@ -1149,10 +1244,6 @@ static void world_capture(s_fixture_world *image)
     memset(image, 0, sizeof(*image)); image->time = _time;
     for(index = 0; index < MAX_PLAYERS; ++index)
     {
-        image->stall[index] = fixture_entities[index].stalltime;
-        image->direction[index] = fixture_entities[index].direction;
-        image->health[index] = fixture_entities[index].energy_state.health_current;
-        image->position[index] = fixture_entities[index].position;
         image->score[index] = player[index].score;
         image->lives[index] = player[index].lives;
     }
@@ -1164,10 +1255,6 @@ static void world_restore(const s_fixture_world *image)
     _time = image->time;
     for(index = 0; index < MAX_PLAYERS; ++index)
     {
-        fixture_entities[index].stalltime = image->stall[index];
-        fixture_entities[index].direction = image->direction[index];
-        fixture_entities[index].energy_state.health_current = image->health[index];
-        fixture_entities[index].position = image->position[index];
         player[index].score = image->score[index];
         player[index].lives = image->lives[index];
     }
@@ -1416,6 +1503,10 @@ static void setup(void)
     CHECK(input_script.interpreterowner && !input_alias.interpreterowner);
     manifest[0] = &global_var_list; manifest[1] = input_script.varlist;
     manifest[2] = input_alias.varlist; manifest[3] = event_script.varlist;
+    fixture_entities[0].varlist = input_script.varlist;
+    fixture_entities[0].scripts = &fixture_entity_scripts;
+    fixture_entity_scripts.update_script = &input_script;
+    fixture_entity_scripts.think_script = &input_alias;
     seed_variables(manifest[0], 0); seed_variables(manifest[1], 10);
     seed_variables(manifest[2], 100); seed_variables(manifest[3], 1000);
     CHECK(Varlist_SetByName(&global_var_list, "total", &value));
@@ -1471,15 +1562,42 @@ static void run_tick(int step)
     if(step == 1) command_input_history_consume_latest_press(&player[0]);
     if(step == 2) CHECK(player_native_input_charge_ready(&player[0], player[0].ent, 1));
     for(index = 0; index < MAX_PLAYERS; ++index) player_native_input_finish(&player[index]);
-    fixture_entities[0].position.x += 0.5f;
-    --fixture_entities[0].energy_state.health_current;
+    /* Advance actual native code from the restored entity image. Services
+     * that could spawn, kill, rebind resources or emit host effects assert
+     * above if accidentally reached by this fixed-population suffix. */
+    {
+        s_attack attack = {.attack_force = 1, .attack_type = ATK_NORMAL, .no_kill = 1};
+        entity *acting = &fixture_entities[0];
+        int64_t previous_health = acting->energy_state.health_current;
+        uint64_t expected_frame = acting->animpos;
+        if(acting->nextanim <= _time)
+            expected_frame = (expected_frame + 1) % (uint64_t)acting->animation->numframes;
+        CHECK(self == NULL);
+        self = acting;
+        acting->update_mark = UPDATE_MARK_NONE;
+        acting->movex = acting->movez = 0;
+        update_animation();
+        check_move(acting);
+        checkdamage(acting, &fixture_entities[2], &attack, &default_defense);
+        adjust_bind(&fixture_entities[1]);
+        self = &fixture_entities[2];
+        if(self->takeaction) self->takeaction();
+        CHECK(!self->takeaction && self->idling == IDLING_PREPARED);
+        self = NULL;
+        CHECK(acting->energy_state.health_current == previous_health - 1);
+        CHECK(fixture_entities[1].binding.target == acting);
+        CHECK(fixture_entities[1].direction == acting->direction);
+        CHECK(fixture_entities[1].position.z == acting->position.z);
+        CHECK(acting->animpos == expected_frame);
+    }
     player[0].score += 3;
 }
 
 static void mutate_all(void)
 {
     reset_trace(); run_tick(0); run_tick(1);
-    /* The future world owner supplies its matching boundary before restore. */
+    /* Supply only the external world boundary. Native entities remain at the
+     * advanced state until the complete transaction commits successfully. */
     world_restore(&saved_world);
 }
 
@@ -1499,6 +1617,9 @@ static void continuation_contract(void)
         for(step = 0; step < SUFFIX_COUNT; ++step)
         {
             run_tick(step);
+            CHECK(fixture_entities[0].energy_state.health_current == 99 - step);
+            CHECK(fixture_entities[0].animpos == (uint64_t)step + 1);
+            CHECK(fixture_entities[0].position.z == (float)step + 1);
             if(!round)
             {
                 take_state_image(&expected[step], 0);
@@ -1549,7 +1670,7 @@ static void capture_failures_contract(void)
 {
     static s_state_image origin, changed;
     s_simulation_checkpoint *temporary = NULL, *previous = checkpoint;
-    unsigned total, failure, rejected[SIMULATION_CHECKPOINT_RNG_REJECTED + 1] = {0};
+    unsigned total, failure, rejected[SIMULATION_CHECKPOINT_ENTITIES_REJECTED + 1] = {0};
     size_t references, allocations;
     s_host_counts host;
     take_state_image(&origin, 0); mutate_all(); take_state_image(&changed, 1);
@@ -1564,7 +1685,7 @@ static void capture_failures_contract(void)
         allocation_begin(failure);
         result = simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT);
         CHECK(allocation_end() >= failure);
-        CHECK(result > SIMULATION_CHECKPOINT_OK && result <= SIMULATION_CHECKPOINT_RNG_REJECTED);
+        CHECK(result > SIMULATION_CHECKPOINT_OK && result <= SIMULATION_CHECKPOINT_ENTITIES_REJECTED);
         ++rejected[result]; ++failure_cases;
         CHECK(checkpoint == previous && tracked_count == allocations);
         CHECK(string_references() == references); compare_state_image(&changed, 1);
@@ -1575,6 +1696,7 @@ static void capture_failures_contract(void)
     CHECK(rejected[SIMULATION_CHECKPOINT_VARIABLES_REJECTED]);
     CHECK(rejected[SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED]);
     CHECK(rejected[SIMULATION_CHECKPOINT_RNG_REJECTED]);
+    CHECK(rejected[SIMULATION_CHECKPOINT_ENTITIES_REJECTED]);
     restore_checkpoint(); compare_state_image(&origin, 0);
     /* Replacement succeeds only after all new owners are complete. */
     mutate_all(); release_state_image(&changed); take_state_image(&changed, 0);
@@ -1589,7 +1711,7 @@ static void capture_failures_contract(void)
 static void restore_failures_contract(void)
 {
     static s_state_image origin, changed;
-    unsigned total, failure, rejected[SIMULATION_CHECKPOINT_RNG_REJECTED + 1] = {0};
+    unsigned total, failure, rejected[SIMULATION_CHECKPOINT_ENTITIES_REJECTED + 1] = {0};
     size_t references;
     s_host_counts host;
     take_state_image(&origin, 0);
@@ -1607,7 +1729,7 @@ static void restore_failures_contract(void)
         allocation_begin(failure);
         result = simulation_checkpoint_restore(checkpoint, manifest, MANIFEST_COUNT);
         CHECK(allocation_end() >= failure);
-        CHECK(result > SIMULATION_CHECKPOINT_OK && result <= SIMULATION_CHECKPOINT_RNG_REJECTED);
+        CHECK(result > SIMULATION_CHECKPOINT_OK && result <= SIMULATION_CHECKPOINT_ENTITIES_REJECTED);
         ++rejected[result]; ++failure_cases;
         CHECK(string_references() == references); compare_state_image(&changed, 1);
         host_unchanged(host); forward_matches(&saved_forward);
@@ -1616,6 +1738,7 @@ static void restore_failures_contract(void)
     CHECK(rejected[SIMULATION_CHECKPOINT_ALLOCATION_FAILED]);
     CHECK(rejected[SIMULATION_CHECKPOINT_VARIABLES_REJECTED]);
     CHECK(rejected[SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED]);
+    CHECK(rejected[SIMULATION_CHECKPOINT_ENTITIES_REJECTED]);
     restore_checkpoint(); compare_state_image(&origin, 0);
     release_state_image(&origin); release_state_image(&changed);
 }
@@ -1660,6 +1783,7 @@ static void guards_contract(void)
     Interpreter transient;
     ScriptVariant saved, *slot = NULL;
     s_simulation_checkpoint *empty = NULL, *previous = checkpoint;
+    s_native_input_checkpoint *strict_input = NULL;
     uint64_t transient_rng;
     int index;
     CHECK(simulation_checkpoint_capture(NULL, manifest, MANIFEST_COUNT) == SIMULATION_CHECKPOINT_INVALID_ARGUMENT);
@@ -1684,11 +1808,18 @@ static void guards_contract(void)
     simulation_checkpoint_free(&empty); simulation_checkpoint_free(&empty); simulation_checkpoint_free(NULL);
     CHECK(checkpoint == previous);
 
+    CHECK(native_input_checkpoint_capture(&strict_input));
     mutate_all();
     ++_time; restore_refused(SIMULATION_CHECKPOINT_INPUT_REJECTED); --_time;
     fixture_entities[0].direction = DIRECTION_LEFT;
-    restore_refused(SIMULATION_CHECKPOINT_INPUT_REJECTED); world_restore(&saved_world);
-    level = &other_level; restore_refused(SIMULATION_CHECKPOINT_INPUT_REJECTED); level = &fixture_level;
+    ++fixture_entities[0].stalltime;
+    CHECK(!native_input_checkpoint_restore(strict_input));
+    restore_checkpoint();
+    CHECK(fixture_entities[0].direction == DIRECTION_RIGHT);
+    CHECK(native_input_checkpoint_restore(strict_input));
+    native_input_checkpoint_free(&strict_input);
+    mutate_all();
+    level = &other_level; restore_refused(SIMULATION_CHECKPOINT_ENTITIES_REJECTED); level = &fixture_level;
     update(1, 0); CHECK(update_calls == 1);
     /* Reject a pointer in the final enrolled Varlist after earlier lists
      * have already prepared their replacements. */
@@ -1737,9 +1868,78 @@ static void guards_contract(void)
     Varlist_Clear(manifest[MANIFEST_COUNT - 1]); Varlist_Init(manifest[MANIFEST_COUNT - 1], 8);
     seed_variables(manifest[MANIFEST_COUNT - 1], 2000);
     restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
-    for(index = SIMULATION_CHECKPOINT_OK; index <= SIMULATION_CHECKPOINT_RNG_REJECTED; ++index)
+    for(index = SIMULATION_CHECKPOINT_OK; index <= SIMULATION_CHECKPOINT_ENTITIES_REJECTED; ++index)
         CHECK(simulation_checkpoint_result_name((e_simulation_checkpoint_result)index)[0]);
     CHECK(strcmp(simulation_checkpoint_result_name((e_simulation_checkpoint_result)999), "unknown checkpoint result") == 0);
+}
+
+/* Input's proposed-world path must depend on an actual validated entity plan.
+ * Pairing unrelated snapshots or losing a live association cannot turn it
+ * into a general bypass for the strict standalone guards. */
+static void entity_plans_contract(void)
+{
+    static s_state_image origin, changed;
+    s_native_input_checkpoint *input = NULL;
+    s_native_input_checkpoint_restore *input_plan = NULL;
+    s_native_entity_checkpoint *entities = NULL, *different = NULL;
+    s_native_entity_checkpoint_restore *entity_plan = NULL, *different_plan = NULL;
+    s_host_counts host;
+
+    take_state_image(&origin, 0);
+    CHECK(native_input_checkpoint_capture(&input));
+    CHECK(native_entity_checkpoint_capture(&entities));
+    /* Both components restore command_time. Matching facing/stalltime alone
+     * cannot permit a newer entity image to overwrite the input expiration. */
+    ++fixture_entities[0].command_time;
+    CHECK(native_entity_checkpoint_capture(&different));
+    CHECK(native_entity_checkpoint_prepare(different, &different_plan));
+    CHECK(!native_input_checkpoint_prepare_entities(input, different_plan, &input_plan));
+    CHECK(!input_plan);
+    native_entity_checkpoint_discard(&different_plan);
+    native_entity_checkpoint_free(&different);
+    CHECK(native_entity_checkpoint_restore(entities));
+    compare_state_image(&origin, 0);
+    mutate_all();
+    ++fixture_entities[0].stalltime;
+    take_state_image(&changed, 1);
+    host = host_counts();
+    CHECK(!native_input_checkpoint_prepare(input, &input_plan) && !input_plan);
+    CHECK(!native_input_checkpoint_prepare_entities(input, NULL, &input_plan) && !input_plan);
+
+    /* The advanced entity snapshot is valid in isolation, but cannot satisfy
+     * the older input owner's facing and shared charge timer. */
+    CHECK(native_entity_checkpoint_capture(&different));
+    CHECK(native_entity_checkpoint_prepare(different, &different_plan));
+    CHECK(!native_input_checkpoint_prepare_entities(input, different_plan, &input_plan));
+    CHECK(!input_plan);
+    native_entity_checkpoint_discard(&different_plan);
+    native_entity_checkpoint_free(&different);
+    compare_state_image(&changed, 1);
+
+    CHECK(native_entity_checkpoint_prepare(entities, &entity_plan));
+    CHECK(native_input_checkpoint_prepare_entities(input, entity_plan, &input_plan));
+    /* Entity plans retain their immutable images independently of the public
+     * snapshot owner. Input continues borrowing the still-live plan itself. */
+    native_entity_checkpoint_free(&entities);
+    CHECK(native_input_checkpoint_validate(input_plan));
+    compare_state_image(&changed, 1);
+    player[0].ent = NULL;
+    CHECK(!native_input_checkpoint_validate(input_plan));
+    player[0].ent = &fixture_entities[0];
+    ++_time; CHECK(!native_input_checkpoint_validate(input_plan)); --_time;
+    CHECK(native_entity_checkpoint_validate(entity_plan));
+    CHECK(native_input_checkpoint_validate(input_plan));
+    compare_state_image(&changed, 1);
+
+    native_input_checkpoint_commit(&input_plan);
+    native_entity_checkpoint_commit(&entity_plan);
+    CHECK(!input_plan && !entity_plan);
+    image_matches(&origin.input, 1);
+    host_unchanged(host);
+    forward_matches(&saved_forward);
+    native_input_checkpoint_free(&input);
+    release_state_image(&origin);
+    release_state_image(&changed);
 }
 
 /* Damon V. Caskey - 2026-12-02
@@ -1792,25 +1992,27 @@ static void entity_references_contract(void)
     mutate_all();
     fixture_reference_entity.energy_state.health_current = 1234;
     restore_checkpoint();
-    CHECK(fixture_reference_entity.energy_state.health_current == 1234);
+    CHECK(fixture_reference_entity.energy_state.health_current == 0);
     CHECK(ScriptVariant_Eq(&saved, manifest[MANIFEST_COUNT - 1]->vars + 8)->lVal);
     mutate_all();
 
     fixture_reference_entity.exists = 0;
     entity_pool_end_lifetime(MAX_PLAYERS, &fixture_reference_entity);
-    /* The last manifest entry rejects after earlier variables and input have
-     * been staged. Complete state images include all domains and forward I/O. */
+    ent_max = ent_count = MAX_PLAYERS;
+    /* Capturing the smaller coherent population reaches stale script values;
+     * restoring the original fixed population rejects at the entity owner. */
     recapture_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
-    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_ENTITIES_REJECTED);
     clear_entity_values();
-    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_ENTITIES_REJECTED);
 
     fixture_reference_entity.exists = 1;
     ++fixture_reference_entity.unique_id;
     CHECK(entity_pool_begin_lifetime(MAX_PLAYERS, &fixture_reference_entity,
         fixture_reference_entity.unique_id));
+    ent_max = ent_count = MAX_PLAYERS + 1;
     CHECK(!ScriptVariant_ValidateEntityReference(&saved));
-    restore_refused(SIMULATION_CHECKPOINT_VARIABLES_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_ENTITIES_REJECTED);
     /* Fresh native production is explicit. VM slots now retain the new
      * incarnation; containers deliberately keep their scalar replacements. */
     CHECK(Script_Execute(&input_script));
@@ -1820,8 +2022,9 @@ static void entity_references_contract(void)
     mutate_all();
     entity_pool_end_lifetime(MAX_PLAYERS, &fixture_reference_entity);
     fixture_reference_entity.exists = 0;
+    ent_max = ent_count = MAX_PLAYERS;
     clear_entity_values();
-    restore_refused(SIMULATION_CHECKPOINT_INTERPRETERS_REJECTED);
+    restore_refused(SIMULATION_CHECKPOINT_ENTITIES_REJECTED);
     CHECK(simulation_checkpoint_capture(&checkpoint, manifest, MANIFEST_COUNT)
         == SIMULATION_CHECKPOINT_OK);
 
@@ -1871,6 +2074,7 @@ int main(int argc, char **argv)
     else if(strcmp(argv[1], "capture_failures") == 0) capture_failures_contract();
     else if(strcmp(argv[1], "restore_failures") == 0) restore_failures_contract();
     else if(strcmp(argv[1], "guards") == 0) guards_contract();
+    else if(strcmp(argv[1], "entity_plans") == 0) entity_plans_contract();
     else if(strcmp(argv[1], "entities") == 0) entity_references_contract();
     else CHECK(0);
     cleanup(); CHECK(tracked_count == baseline);

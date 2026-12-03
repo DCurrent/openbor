@@ -193,8 +193,8 @@ and destruction retain their existing script behavior; the guarded checkpoint
 cannot undo their structural effects. There is no script checkpoint command.
 
 The [simulation checkpoint coordinator](simulation-checkpoints.md) now includes
-this owner with native/applied input, an explicit variable-container manifest
-and every compiled interpreter. It validates the RNG registry before any
+this owner with native/applied input, [native entity state](native-entity-checkpoints.md),
+an explicit variable-container manifest and every compiled interpreter. It validates the RNG registry before any
 component commits. The saved RNG checkpoint already owns its replacement
 states, so this split validation/commit remains allocation-free. Matching
 world state and stable registry membership remain prerequisites.

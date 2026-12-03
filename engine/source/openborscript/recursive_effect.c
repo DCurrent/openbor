@@ -295,6 +295,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->force, sizeof(handle->force));
 			handle->force = temp_int;
 		}
 
@@ -304,6 +305,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->index, sizeof(handle->index));
 			handle->index = temp_int;
 		}
 
@@ -313,6 +315,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->mode, sizeof(handle->mode));
 			handle->mode = temp_int;
 		}
 
@@ -320,6 +323,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 	case _RECURSIVE_EFFECT_OWNER:
 
+		script_checkpoint_before_pointer_write(&handle->owner);
 		handle->owner = (entity *)varlist[ARG_VALUE]->ptrVal;
 
 		break;
@@ -328,6 +332,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->rate, sizeof(handle->rate));
 			handle->rate = temp_int;
 		}
 
@@ -337,6 +342,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->meta_tag, sizeof(handle->meta_tag));
 			handle->meta_tag = temp_int;
 		}
 
@@ -346,6 +352,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->tick, sizeof(handle->tick));
 			handle->tick = temp_int;
 		}
 
@@ -355,6 +362,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->time, sizeof(handle->time));
 			handle->time = temp_int;
 		}
 
@@ -364,6 +372,7 @@ HRESULT openbor_set_recursive_effect_property(ScriptVariant **varlist, ScriptVar
 
 		if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
 		{
+			script_checkpoint_before_write(&handle->type, sizeof(handle->type));
 			handle->type = temp_int;
 		}
 

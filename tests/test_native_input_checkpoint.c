@@ -144,6 +144,20 @@ void jniutils_vibrate_device(void) { ++vibrations; }
 void video_handle_event(const SDL_Event *event) { (void)event; ++video_events; }
 #endif
 int is_frozen(entity *object) { (void)object; return 0; }
+/* This fixture exercises the strict standalone input API. Coordinated entity
+ * projection is covered with its production component in the simulation
+ * suite; reaching either path here would weaken standalone world guards. */
+int native_entity_checkpoint_validate(const s_native_entity_checkpoint_restore *plan)
+{
+    (void)plan; CHECK(0); return 0;
+}
+int native_entity_checkpoint_player_matches(const s_native_entity_checkpoint_restore *plan,
+    const s_entity_reference *reference, int playerindex, int direction, uint64_t stalltime,
+    uint64_t command_time)
+{
+    (void)plan; (void)reference; (void)playerindex; (void)direction; (void)stalltime; (void)command_time;
+    CHECK(0); return 0;
+}
 void execute_input_scripts(int index)
 {
     ++inputall_calls;

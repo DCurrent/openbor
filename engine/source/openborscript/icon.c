@@ -194,6 +194,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->def, sizeof(object->def));
                 object->def = temp_int;
             }
 
@@ -203,6 +204,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->die, sizeof(object->die));
                 object->die = temp_int;
             }
 
@@ -212,6 +214,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->get, sizeof(object->get));
                 object->get = temp_int;
             }
 
@@ -221,6 +224,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->mphigh, sizeof(object->mphigh));
                 object->mphigh = temp_int;
             }
 
@@ -230,6 +234,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->mplow, sizeof(object->mplow));
                 object->mplow = temp_int;
             }
 
@@ -239,6 +244,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->mpmed, sizeof(object->mpmed));
                 object->mpmed = temp_int;
             }
 
@@ -248,6 +254,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->pain, sizeof(object->pain));
                 object->pain = temp_int;
             }
 
@@ -257,6 +264,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->position.x, sizeof(object->position.x));
                 object->position.x = temp_int;
             }
 
@@ -266,6 +274,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->position.y, sizeof(object->position.y));
                 object->position.y = temp_int;
             }
 
@@ -275,6 +284,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->usemap, sizeof(object->usemap));
                 object->usemap = temp_int;
             }
 
@@ -284,6 +294,7 @@ HRESULT openbor_set_icon_property(ScriptVariant **varlist, ScriptVariant **pretv
 
             if (SUCCEEDED(ScriptVariant_IntegerValue(varlist[ARG_VALUE], &temp_int)))
             {
+                script_checkpoint_before_write(&object->weapon, sizeof(object->weapon));
                 object->weapon = temp_int;
             }
 

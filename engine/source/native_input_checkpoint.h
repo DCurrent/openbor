@@ -10,8 +10,15 @@
 #ifndef OPENBOR_NATIVE_INPUT_CHECKPOINT_H
 #define OPENBOR_NATIVE_INPUT_CHECKPOINT_H
 
+#include "native_entity_checkpoint.h"
+
 typedef struct s_native_input_checkpoint s_native_input_checkpoint;
 typedef struct s_native_input_checkpoint_restore s_native_input_checkpoint_restore;
+
+/* Engine-thread query shared by coordinated native owners. This checks the
+ * same controlled-live, idle boundary as input capture without polling input
+ * or allocating. Calling from repeated execution invalidates that scope. */
+int native_input_checkpoint_idle(void);
 
 /* Initialize the owner pointer to NULL. Capture replaces an existing owner
  * only on success; restore leaves all live input intact on failure. Both
@@ -49,6 +56,18 @@ int native_input_checkpoint_restore(const s_native_input_checkpoint *checkpoint)
  * guards, source ownership or the forward input timeline.
  */
 int native_input_checkpoint_prepare(const s_native_input_checkpoint *checkpoint,
+    s_native_input_checkpoint_restore **owner);
+/* Damon V. Caskey - 2026-12-02
+ * Coordinate input with a prepared fixed-population entity restore. Matching
+ * direction and stalltime are checked against the validated replacement
+ * entity state, and their overlapping command expiration must agree. Live
+ * identity, player association, level/set and clock guards
+ * still apply. The entity plan must remain immutable/alive until this input
+ * plan is committed or discarded. Commit input before consuming the entity
+ * plan, then publish entity state within the same callback-free transaction.
+ * Standalone prepare/restore retain their strict matching-world behavior. */
+int native_input_checkpoint_prepare_entities(const s_native_input_checkpoint *checkpoint,
+    const s_native_entity_checkpoint_restore *entities,
     s_native_input_checkpoint_restore **owner);
 int native_input_checkpoint_validate(const s_native_input_checkpoint_restore *plan);
 void native_input_checkpoint_commit(s_native_input_checkpoint_restore **owner);

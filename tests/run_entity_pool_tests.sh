@@ -43,8 +43,11 @@ python3 - "$test_build_dir/entity_pool_native_hooks.inc" <<'PY'
 import pathlib, re, sys
 source = pathlib.Path('engine/openbor.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
-parts = []
-for name in ('free_ents', 'alloc_ents', 'entity_unique_id_next', 'spawn', 'arrange_ents', 'kill_entity', 'kill_all'):
+parts = [re.search(r'(?m)^#define scripts_membercount .+$', source).group()]
+for name in ('alloc_all_scripts', 'free_all_scripts', 'setDrawMethod',
+             'recursive_effect_free_collection', 'initialize_item_carry',
+             'free_ents', 'alloc_ents', 'entity_unique_id_next', 'entity_attack_id_allocate',
+             'spawn', 'arrange_ents', 'kill_entity', 'kill_all'):
     matches = list(re.finditer(r'(?m)^(?:static )?(?:uint64_t|entity\s*\*|int|void)\s*' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected one production definition of {name}, found {len(matches)}')
@@ -65,7 +68,7 @@ PY
 
 "$test_compiler" "${test_flags[@]}" tests/test_entity_pool.c \
     "${test_links[@]}" -o "$test_build_dir/test_entity_pool"
-test_cases=(references lifecycle unique_exhaustion lifetime_exhaustion)
+test_cases=(references lifecycle epochs epoch_exhaustion resource_epochs attack_identity unique_exhaustion lifetime_exhaustion)
 if [[ $# -gt 0 ]]; then test_cases=("$@"); fi
 for test_case in "${test_cases[@]}"; do
     "$test_build_dir/test_entity_pool" "$test_case"

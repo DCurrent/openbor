@@ -179,5 +179,15 @@ void property_access_dump_members(property_access_map get_property_map, const in
 HRESULT property_access_get_member(const s_property_access_map* property_map, ScriptVariant* pretvar);
 HRESULT property_access_set_member(const void* const acting_object, const s_property_access_map* property_map, ScriptVariant* acting_value);
 
+/* Damon V. Caskey - 2026-12-02
+ * Entity checkpoints own inline and selected entity-owned values. Property
+ * writers also receive borrowed model/frame resources, so retire their
+ * checkpoint window before a write which the native snapshot cannot undo.
+ * Pointer writes have a separate contract: changing an owned allocation or
+ * borrowed resource identity is not an ordinary value edit.
+ */
+void script_checkpoint_before_write(const void *field, size_t size);
+void script_checkpoint_before_pointer_write(const void *field);
+
 #endif // SCRIPT_COMMON_H
 

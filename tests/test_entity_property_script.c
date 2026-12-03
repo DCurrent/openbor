@@ -23,6 +23,10 @@
 #undef calloc
 #undef realloc
 
+/* The checkpoint write classifier uses the configured attack-array extent.
+ * This fixture has no indexed defense/offense collections. */
+int max_attack_types = 0;
+
 /*
  * Damon V. Caskey - 2026-12-02
  * Numeric faults terminate the engine before an unsafe operation. Preserve

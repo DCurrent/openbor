@@ -17,6 +17,9 @@
 #include <math.h>
 #include "scriptcommon.h"
 
+/* No indexed defense/offense collections are owned by this fixture. */
+int max_attack_types = 0;
+
 /*
  * Damon V. Caskey - 2026-12-02
  * Numeric faults terminate the engine before an unsafe operation. Preserve
