@@ -312,8 +312,8 @@ static void android_expected_rectangle(int width, int height,
     *top = 0;
     if(savedata.hwscale > VIDEO_SCALE_AUTOMATIC)
     {
-        *output_width = MAX(1, (int)(stored_videomodes.hRes * savedata.hwscale));
-        *output_height = MAX(1, (int)(stored_videomodes.vRes * savedata.hwscale));
+        *output_width = MAX(1, (int)floor(stored_videomodes.hRes * (double)savedata.hwscale + 0.5));
+        *output_height = MAX(1, (int)floor(stored_videomodes.vRes * (double)savedata.hwscale + 0.5));
         *left = (int)floor((ANDROID_WIDTH - *output_width) / 2.0);
         *top = (int)floor((ANDROID_HEIGHT - *output_height) / 2.0);
     }
@@ -451,7 +451,7 @@ static void android_scene(s_screen *screen, unsigned *pixels)
  */
 static void android_video_controls(s_screen *screen, const unsigned *pixels)
 {
-    static const float scales[] = {0.0f, 0.25f, 1.5f, 2.25f, 8.0f};
+    static const float scales[] = {0.0f, 0.25f, 5.0f / 6.0f, 1.5f, 2.25f, 8.0f};
     s_savedata original = savedata, requested;
     unsigned expected[ANDROID_PIXELS];
     gpu_renderer_stats before = *gpu_gl_get_stats();

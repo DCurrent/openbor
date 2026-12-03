@@ -14,6 +14,7 @@
 
 #include "scriptcommon.h"
 #include "datetime.h"
+#include "font.h"
 
 // ===== openborconstant =====
 #define IICMPCONST(x) \
@@ -599,6 +600,16 @@ bool mapstrings_transconst(ScriptVariant **varlist, int paramCount)
         /* Damon V. Caskey - 2026-11-30
          * Player input uses named flags, physical keys and event properties.
          */
+        /* Damon V. Caskey - 2026-12-03: presentation selection contract. */
+        ICMPCONST(FONT_LAYER)
+        ICMPCONST(VIDEO_PROJECTION_AUTOMATIC)
+        ICMPCONST(VIDEO_PROJECTION_PROPERTY_SCALE)
+        ICMPCONST(VIDEO_PROJECTION_PROPERTY_STATUS)
+        ICMPCONST(VIDEO_PROJECTION_STATUS_IDLE)
+        ICMPCONST(VIDEO_PROJECTION_STATUS_PENDING)
+        ICMPCONST(VIDEO_PROJECTION_STATUS_APPLIED)
+        ICMPCONST(VIDEO_PROJECTION_STATUS_FAILED)
+
         ICMPCONST(INPUT_PROCESS_NONE)
         ICMPCONST(INPUT_PROCESS_GAME)
         ICMPCONST(INPUT_PROCESS_KEYBOARD_BINDINGS)

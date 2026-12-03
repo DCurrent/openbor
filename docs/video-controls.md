@@ -57,6 +57,96 @@ The scale is always relative to the original scene. Enabling a 2x Final Filter
 does not double the window or Android viewport again. Its intermediate texture
 is sampled into the same requested display size.
 
+## Script projection selector
+
+Damon V. Caskey - 2026-12-03
+
+Modules that provide their own interface can select presentation size with
+`set_video_projection(scale)`. This changes the output presentation while
+retaining the authored screen resolution, drawing coordinates, fonts and input
+coordinates. It does not change `hresolution`, `vresolution` or `data/video.txt`.
+
+| Scale | Desktop | Android |
+| --- | --- | --- |
+| `openborconstant("VIDEO_PROJECTION_AUTOMATIC")` | Enter fullscreen and use the existing aspect/stretch setting | Use Automatic display sizing and the existing Display Fit setting |
+| Finite number from `0.25` through `8.0` | Leave fullscreen and size the window relative to the authored scene | Keep the device fullscreen and center a scene of the selected scale |
+
+Positive scales do not have to be quarter-step menu values. For an authored
+1920 by 1080 scene, `2.0 / 3.0` requests 1280 by 720, `5.0 / 6.0` requests 1600 by
+900, `1.0` requests 1920 by 1080, and `2.0` requests 3840 by 2160. Scaled output
+dimensions round to the nearest whole pixel, with halves rounded upward. This
+rounding happens after the stored float multiplier is read, consistently for
+desktop windows, Android placement and absolute pointer mapping. Desktop
+window dimensions use SDL window units; a HiDPI drawable may contain more
+physical pixels. Android manual sizes use drawable pixels and can be clipped
+when larger than the device.
+
+The function returns `1` when it accepts a request and `0` when it rejects it.
+It accepts numeric values only. Strings, nonfinite values, negative values,
+positive values below 0.25, values above 8, and requests without an initialized
+RGB32 scene are rejected. Rejection does not terminate the script or replace a
+previously accepted request.
+
+Accepted requests are applied at the beginning of the next outer update,
+before input collection or drawing starts. Several requests before that point
+coalesce into the last accepted request. Context replacement never happens
+inside the calling input or drawing callback. Selecting the current mode also
+succeeds and does not rebuild its context. Recursive menu updates cannot apply
+requests while their calling update is active.
+
+Read the result with `get_video_projection_property(property)`:
+
+| Named property | Result |
+| --- | --- |
+| `VIDEO_PROJECTION_PROPERTY_SCALE` | Currently applied effective scale, as a decimal. Automatic or desktop fullscreen returns zero. Pending requests do not change this result. |
+| `VIDEO_PROJECTION_PROPERTY_STATUS` | Latest accepted request's status, using the constants below. |
+
+| Named status | Meaning |
+| --- | --- |
+| `VIDEO_PROJECTION_STATUS_IDLE` | No request since video initialization, or the pending request was canceled by video teardown/reinitialization. |
+| `VIDEO_PROJECTION_STATUS_PENDING` | Accepted and waiting for the next outer update. |
+| `VIDEO_PROJECTION_STATUS_APPLIED` | Applied successfully, including selection of the current mode. |
+| `VIDEO_PROJECTION_STATUS_FAILED` | The requested mode failed to initialize; the previous settings and presentation were restored. |
+
+Unknown properties or malformed getter arguments return an empty value.
+Failed modes log a diagnostic. If even the previous presentation cannot be
+recreated, the engine stops through its normal graphics-error path rather than
+continuing without a working renderer. The desktop backend checks fullscreen
+transition errors before reporting success.
+
+```c
+// Request a 720-line window from an authored 1080-line scene.
+int accepted = set_video_projection(2.0 / 3.0);
+
+// Read this on later updates to refresh the selector's applied label.
+int state = get_video_projection_property(
+    openborconstant("VIDEO_PROJECTION_PROPERTY_STATUS"));
+float scale = get_video_projection_property(
+    openborconstant("VIDEO_PROJECTION_PROPERTY_SCALE"));
+
+// Request desktop fullscreen or Android Automatic.
+set_video_projection(openborconstant("VIDEO_PROJECTION_AUTOMATIC"));
+```
+
+Desktop fullscreen retains the previous stored window multiplier. Returning
+to a positive scale explicitly selects the new window multiplier. Other video
+settings remain unchanged. Accepted settings follow the existing settings
+save lifecycle; the request itself does not write a configuration file.
+Projection is host presentation state, outside simulation checkpoints.
+Requests during controlled repeated-input execution are rejected and mark
+that repeat scope failed, without enqueuing a later host effect.
+
+### Selector drawing layers
+
+`openborconstant("FONT_LAYER")` exposes the engine's existing base layer for
+queued font drawing. `drawstring` treats its `z` argument as an offset above
+that layer, while `drawbox` takes an absolute layer. To make a selector popup
+cover existing text, place its background box at `FONT_LAYER + popup_offset`
+and give its own text a larger `z` offset. For example, a background at
+`openborconstant("FONT_LAYER") + 11000` sits below text drawn with `z = 11001`
+and above ordinary interface text drawn with `z = 10003`. This avoids copying
+the engine's numeric font base into module scripts.
+
 ## Scaling Filter
 
 Scaling Filter controls sampling when the completed image is fitted to its
@@ -137,6 +227,7 @@ Run the control and persistence tests without a graphics driver:
 
 ```sh
 bash tests/run_video_settings_tests.sh
+bash tests/run_video_projection_tests.sh
 ```
 
 The runner builds desktop and Android variants using the real normalization
@@ -144,6 +235,11 @@ module plus the production settings save/load/default and menu-action
 functions. It checks the old packed layout, legacy migration, default values,
 saved selection combinations, quarter-step limits through 8x, inactive final
 effect selection and independence between controls.
+
+The projection runner checks desktop and Android requests, coalescing, rejected
+values, recoverable and unrecoverable initialization failures, lifecycle
+cancellation, repeated-input guards, fractional-size rounding and pointer
+coordinates without a driver.
 
 The production desktop presenter suite verifies all three sampling modes,
 fractional and 8x presentation, final-filter activity and mode changes.

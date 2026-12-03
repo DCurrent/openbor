@@ -171,8 +171,8 @@ int video_gl_set_mode(s_videomodes videomodes)
 	displayHeight = textureHeight = videomodes.vRes;
 
 	// use the current monitor resolution in fullscreen mode to prevent aspect ratio distortion
-	viewportWidth = savedata.fullscreen ? nativeWidth : (int)(videomodes.hRes * MAX(0.25,videomodes.hScale));
-	viewportHeight = savedata.fullscreen ? nativeHeight : (int)(videomodes.vRes * MAX(0.25,videomodes.vScale));
+	viewportWidth = savedata.fullscreen ? nativeWidth : video_scaled_dimension(videomodes.hRes, MAX(0.25,videomodes.hScale));
+	viewportHeight = savedata.fullscreen ? nativeHeight : video_scaled_dimension(videomodes.vRes, MAX(0.25,videomodes.vScale));
 
 	/* Zero-sized modes close video use instead of creating a presentation target. */
 	if((viewportWidth == 0) || (viewportHeight == 0))

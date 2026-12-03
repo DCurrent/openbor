@@ -117,7 +117,12 @@ int SetVideoMode(int w, int h)
     {
         if(savedata.fullscreen)
         {
-            SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+            if(SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP) < 0)
+            {
+                gpu_log("ERROR: Could not enter fullscreen: %s.", SDL_GetError());
+                return 0;
+            }
+            SDL_ShowWindow(window);
         }
         else
         {
@@ -127,7 +132,14 @@ int SetVideoMode(int w, int h)
                 SDL_HideWindow(window);
             }
 #endif
-            SDL_SetWindowFullscreen(window, 0);
+            if(SDL_SetWindowFullscreen(window, 0) < 0)
+            {
+                /* Preserve visibility when the hide/resize workaround cannot
+                 * leave fullscreen; rollback may retain this same window. */
+                SDL_ShowWindow(window);
+                gpu_log("ERROR: Could not leave fullscreen: %s.", SDL_GetError());
+                return 0;
+            }
             SDL_SetWindowSize(window, w, h);
             SDL_SetWindowPosition(window, last_x, last_y);
             SDL_ShowWindow(window);
@@ -502,7 +514,10 @@ int video_display_yuv_frame(void)
 int video_current_refresh_rate()
 {
     SDL_DisplayMode display_mode;
-    if (SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &display_mode) != 0)
+    /* Damon V. Caskey - 2026-12-03: SDL may report an unknown rate as zero,
+     * including after display transitions. Never divide by that value. */
+    if (!window || SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(window), &display_mode) != 0 ||
+        display_mode.refresh_rate <= 0)
         return 60;
     return display_mode.refresh_rate;
 }

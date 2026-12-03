@@ -11,6 +11,20 @@
 #define OPENBOR_VIDEO_POINTER_H
 
 #include <math.h>
+#include <limits.h>
+
+/* Damon V. Caskey - 2026-12-03
+ * Persisted multipliers are floats. Round once at the presentation boundary
+ * so 5/6 of a 1080-line scene remains 900 lines on desktop and Android, with
+ * the same rectangle used for absolute pointer conversion. */
+static inline int video_scaled_dimension(int dimension, double scale)
+{
+    double rounded;
+    if(dimension <= 0 || !isfinite(scale) || scale <= 0.0) return 0;
+    rounded = floor(dimension * scale + 0.5);
+    if(!isfinite(rounded) || rounded > INT_MAX) return 0;
+    return rounded < 1.0 ? 1 : (int)rounded;
+}
 
 typedef struct s_video_scene_rectangle
 {
@@ -27,8 +41,8 @@ static inline int video_scene_rectangle(int game_width, int game_height,
 
     if(android && hardware_scale > 0.0)
     {
-        rectangle->width = fmax(1.0, floor(game_width * hardware_scale));
-        rectangle->height = fmax(1.0, floor(game_height * hardware_scale));
+        rectangle->width = video_scaled_dimension(game_width, hardware_scale);
+        rectangle->height = video_scaled_dimension(game_height, hardware_scale);
         rectangle->x = floor((drawable_width - rectangle->width) * 0.5);
         rectangle->y = floor((drawable_height - rectangle->height) * 0.5);
     }

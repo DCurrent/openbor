@@ -14,6 +14,7 @@
 #include "opengl.h"
 #include "gfx.h"
 #include "video_settings.h"
+#include <math.h>
 
 s_savedata savedata;
 extern SDL_Window *window;
@@ -295,7 +296,7 @@ static void test_returned_texture_sampling(unsigned texture)
  */
 static void test_window_scale_preservation(s_videomodes mode, s_screen *screen)
 {
-    const float scales[] = {2.25f, 8.0f, 0.25f, 1.0f};
+    const float scales[] = {2.25f, 8.0f, 0.25f, 5.0f / 6.0f, 1.0f};
     SDL_Window *original_window = window;
     size_t index;
     savedata.swfilter = BLITTER_NONE;
@@ -310,8 +311,8 @@ static void test_window_scale_preservation(s_videomodes mode, s_screen *screen)
         assert(window == original_window && gpu_is_active());
         assert(savedata.hwfilter == (int)index % VIDEO_SCALING_COUNT);
         SDL_GetWindowSize(window, &width, &height);
-        assert(width == (int)(mode.hRes * scales[index]));
-        assert(height == (int)(mode.vRes * scales[index]));
+        assert(width == (int)floor(mode.hRes * (double)scales[index] + 0.5));
+        assert(height == (int)floor(mode.vRes * (double)scales[index] + 0.5));
         assert(screen->width == 8 && screen->height == 8 && screen->pixelformat == PIXEL_32);
         assert(stored_videomodes.hRes == 8 && stored_videomodes.vRes == 8 && stored_videomodes.pixel == 4);
         assert(test_pixel(screen, 3, 3) == color);

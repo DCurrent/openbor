@@ -19,6 +19,8 @@ test_profile_sources=(engine/source/gamelib/engine_profile.c)
 # Damon V. Caskey, 2026-11-20: check the real menu actions and legacy settings
 # layout before driver-dependent tests, including every scale through 8x.
 OPENBOR_TEST_BUILD_DIR="$test_build_dir" bash tests/run_video_settings_tests.sh
+# Damon V. Caskey - 2026-12-03: deferred creator projection and recovery.
+OPENBOR_TEST_BUILD_DIR="$test_build_dir" bash tests/run_video_projection_tests.sh
 # Append optional sanitizer or diagnostic flags after the defaults so callers
 # can select the same instrumentation for both CPU and native test binaries.
 if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then

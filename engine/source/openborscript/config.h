@@ -33,6 +33,11 @@
 #include "status_dial.h"
 #include "movie.h"
 #include "meshmap.h"
+#include "video_projection.h"
+
+/* Damon V. Caskey - 2026-12-03: deferred host presentation controls. */
+HRESULT openbor_set_video_projection(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount);
+HRESULT openbor_get_video_projection_property(ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount);
 
 
 //osc

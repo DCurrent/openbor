@@ -25,6 +25,7 @@
 #include "source/gamelib/depthmap.h"
 #include "engine_profile.h"
 #include "video_settings.h"
+#include "video_projection.h"
 #include "source/bitmask.h" // Inline bitmask utility functions.
 #include "source/openborscript/player_input.h"
 #include "source/openborscript/input_recording.h"
@@ -53532,6 +53533,14 @@ static void update_internal(int ingame, int usevwait)
     /* Session control is outside gameplay admission. Blocking script helpers
      * must not recursively run an update or steal its command boundary. */
     if(input_session_control.active) return;
+    /* Damon V. Caskey - 2026-12-03
+     * Apply queued presentation requests before this frame owns profiling,
+     * input or GPU work. Recursive menu updates cannot replace its context. */
+    if(native_input_update_depth == 1 && !video_projection_apply())
+    {
+        borShutdown(1, "Unable to restore the previous video projection.\n");
+        return;
+    }
     profile_frame = engine_profile_frame_begin(ingame == 1 && !_pause, level, vscreen);
 
 #if SDL
@@ -56538,6 +56547,7 @@ int choose_mode(int *players)
 
 void term_videomodes()
 {
+    video_projection_reset();
     videomodes.hRes = 0;
     videomodes.vRes = 0;
     video_set_mode(videomodes);
@@ -56576,7 +56586,8 @@ void init_videomodes(int log)
     ArgList arglist;
     char argbuf[MAX_ARG_LEN + 1] = "";
 
-    //
+    /* Damon V. Caskey - 2026-12-03: no request survives a module/video lifetime. */
+    video_projection_reset();
 
     if(log)
     {

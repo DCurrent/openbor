@@ -12,6 +12,9 @@
 const char *Script_GetFunctionName(void *functionRef)
 {
 
+    if(functionRef == ((void *)openbor_set_video_projection)) return "set_video_projection";
+    if(functionRef == ((void *)openbor_get_video_projection_property)) return "get_video_projection_property";
+
     if (functionRef == ((void *)system_isempty))
     {
         return "isempty";
@@ -1573,6 +1576,12 @@ void Script_LoadSystemFunctions()
         (void*)openbor_load_palette, "load_palette");
     List_InsertAfter(&theFunctionList,
                      (void *)openbor_getplayerproperty, "getplayerproperty");
+
+    /* Damon V. Caskey - 2026-12-03: deferred host presentation controls. */
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_set_video_projection, "set_video_projection");
+    List_InsertAfter(&theFunctionList,
+        (void*)openbor_get_video_projection_property, "get_video_projection_property");
 
     /* Damon V. Caskey - 2026-11-30: player-owned device input API. */
     List_InsertAfter(&theFunctionList,
