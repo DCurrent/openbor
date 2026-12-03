@@ -839,7 +839,7 @@ static HRESULT fixture_evaluate_call(Interpreter *interpreter)
  * Damon V. Caskey
  * 2026-11-12
  *
- * Reproduce the original immediate scan and main-entry behavior using public
+ * Reproduce the immediate scan and main-entry behavior using public
  * single-step dispatch. Do not assume initializers run only once or replace
  * the scan with instruction-step traversal, which has different semantics.
  */
@@ -884,7 +884,9 @@ static HRESULT fixture_evaluate_immediate(Interpreter *interpreter)
             }
         }
     }
-    if(!interpreter->bMainCompleted)
+    /* Damon V. Caskey - 2026-12-03
+     * Keep an initializer error visible and stop before main can add effects. */
+    if(SUCCEEDED(status) && !interpreter->bMainCompleted)
     {
         if(interpreter->pMainEntry)
         {
@@ -1054,6 +1056,13 @@ static void fixture_compare_native_source(const char *name, const char *source,
             {
                 assert(!strstr(fixture_native_trace, "1000"));
             }
+            if(strstr(name, "immediate_failure"))
+            {
+                /* The failed initializer runs once; main must never run. */
+                assert(fixture_error_calls == 1);
+                assert(!interpreter.bMainCompleted);
+                assert(!strstr(fixture_native_trace, "sink(1:81;)"));
+            }
             fixture_finish_frame(frame);
             report = engine_profile_last_script_report();
             assert(report->sampled_frames == 1 && !report->invalid_frames);
@@ -1104,6 +1113,13 @@ static void fixture_compare_native_source(const char *name, const char *source,
             assert(fails ? FAILED(status) : SUCCEEDED(status));
             assert(fixture_clock_reads == reads);
             assert(!interpreter.pCurrentCall);
+            if(strstr(name, "immediate_failure"))
+            {
+                /* Disabling profiling must preserve the same failure boundary. */
+                assert(fixture_error_calls == 1);
+                assert(!interpreter.bMainCompleted);
+                assert(!strstr(fixture_native_trace, "sink(1:81;)"));
+            }
         }
 
         /* Legacy dispatch still owns its allocated descriptor. Restore its
@@ -1249,7 +1265,7 @@ static void fixture_native_regressions(void)
     fixture_compare_native_source("dispatch_immediate_failure.c",
         "int marker = profile_fail();\n"
         "void main() { profile_sink(81); }\n",
-        0, "sink(1:81;)");
+        1, "");
     fixture_compare_native_source("dispatch_immediate_revisit.c",
         "int marker = profile_next();\n"
         "void main() { profile_sink(marker); }\n",
