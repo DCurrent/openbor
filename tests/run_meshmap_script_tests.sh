@@ -77,7 +77,7 @@ PY
     engine/source/openborscript/common_property.c engine/source/openborscript/varlist_checkpoint.c engine/source/utils.c \
     engine/source/gamelib/meshmap.c engine/source/gamelib/meshmap_events.c engine/source/gamelib/meshmap_image.c engine/source/gamelib/depthmap.c \
     engine/source/gamelib/pixelformat.c \
-    engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptVariantInteger.c \
+    engine/source/gamelib/entity_pool.c engine/source/openborscript/varlist_registry.c engine/source/scriptlib/ScriptVariant.c engine/source/scriptlib/NumericText.c engine/source/scriptlib/ScriptDecimal.c engine/source/scriptlib/ScriptVariantInteger.c \
     engine/source/scriptlib/List.c -Wl,--gc-sections -Wl,--wrap=checkAlloc \
     "${test_link_flags[@]}" -o "$test_build_dir/test_meshmap_script"
 

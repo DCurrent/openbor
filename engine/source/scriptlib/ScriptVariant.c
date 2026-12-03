@@ -18,6 +18,7 @@
 #include "ScriptVariant.h"
 #include "ScriptVariantInteger.h"
 #include "NumericText.h"
+#include "ScriptDecimal.h"
 
 /* Engine-owned fatal exit, also supplied by standalone interpreter hosts. */
 extern void borShutdown(int status, const char *msg, ...);
@@ -30,6 +31,24 @@ extern void borShutdown(int status, const char *msg, ...);
 #error "ScriptVariant decimals require IEEE binary64 storage"
 #endif
 typedef char ScriptVariant_Binary64SizeRequired[(sizeof(DOUBLE) == sizeof(uint64_t)) ? 1 : -1];
+
+/*
+ * Function: ScriptVariant_DecimalBits
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Read decimal storage without asking the floating-point unit to
+ *          interpret subnormals, signed zero or nonfinite payloads.
+ * Parameters: value is a valid decimal variant, including packed storage.
+ * Returns: Its original binary64 encoding in an unsigned integer.
+ */
+static uint64_t ScriptVariant_DecimalBits(const ScriptVariant *value)
+{
+    uint64_t bits;
+
+    /* Copy through integer storage so packed variants need no aligned access. */
+    memcpy(&bits, &value->dblVal, sizeof(bits));
+    return bits;
+}
 
 #define STRCACHE_INC      64
 
@@ -1034,13 +1053,51 @@ HRESULT ScriptVariant_DecimalValue(ScriptVariant *var, DOUBLE *pVal)
     /* Legacy native consumers apply their own finite checks. Explicit
      * convert()/check_conversion() use the stricter shared core instead. */
     if(var->vt == VT_DECIMAL) {
-        *pVal = var->dblVal;
+        uint64_t bits = ScriptVariant_DecimalBits(var);
+        memcpy(pVal, &bits, sizeof(bits));
         return S_OK;
     }
     if(!ScriptConversion_IsAccepted(ScriptVariant_ConvertNumber(var, VT_DECIMAL, &converted, NULL))) {
         return E_FAIL;
     }
-    *pVal = converted.dblVal;
+    memcpy(pVal, &converted.dblVal, sizeof(*pVal));
+    return S_OK;
+}
+
+/*
+ * Function: ScriptVariant_NumericDecimalBits
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Prepare decimal operands without host arithmetic. Existing decimals
+ *          keep every bit; integers use the shared nearest/even conversion.
+ * Parameters: value is a numeric variant; bits receives its decimal encoding.
+ * Returns: S_OK on publication or E_FAIL with the destination unchanged.
+ */
+static HRESULT ScriptVariant_NumericDecimalBits(const ScriptVariant *value,
+    uint64_t *bits)
+{
+    ScriptVariant converted = {0};
+
+    /* Validate the storage before inspecting either numeric carrier. */
+    if(!value || !bits)
+    {
+        return E_FAIL;
+    }
+
+    /* Nonfinite decimals remain available to comparisons and truth tests. */
+    if(value->vt == VT_DECIMAL)
+    {
+        *bits = ScriptVariant_DecimalBits(value);
+        return S_OK;
+    }
+
+    /* Integer promotion is independent of the host rounding mode too. */
+    if(!ScriptConversion_IsAccepted(ScriptVariant_ConvertNumber(
+        value, VT_DECIMAL, &converted, NULL)))
+    {
+        return E_FAIL;
+    }
+    *bits = ScriptVariant_DecimalBits(&converted);
     return S_OK;
 }
 
@@ -1384,7 +1441,8 @@ BOOL ScriptVariant_IsTrue(ScriptVariant *svar) {
             return svar->ullVal != 0;
 
         case VT_DECIMAL:
-            return svar->dblVal != 0.0;
+            /* Both zero signs are false; even the smallest subnormal is true. */
+            return (ScriptVariant_DecimalBits(svar) & ~SCRIPT_DECIMAL_SIGN_MASK) != 0;
 
         case VT_PTR:
             /* Stamped references remain logically non-null even after their
@@ -1617,7 +1675,7 @@ void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild )
             break;
 
         case VT_DECIMAL:
-            svar->dblVal = rightChild->dblVal;
+            memcpy(&svar->dblVal, &rightChild->dblVal, sizeof(svar->dblVal));
             break;
 
         case VT_PTR:
@@ -1878,11 +1936,36 @@ static HRESULT ScriptVariant_CompareIntegerValues(ScriptVariant *left, ScriptVar
     return S_OK;
 }
 
+/*
+ * Function: ScriptVariant_CompareDecimalValues
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Compare numeric operands without host denormal flushing or NaN
+ *          exceptions; preserve the explicit unordered result for NaNs.
+ * Parameters: left and right are operands; result receives their ordering.
+ * Returns: S_OK on publication or E_FAIL with the destination unchanged.
+ */
+static HRESULT ScriptVariant_CompareDecimalValues(const ScriptVariant *left,
+    const ScriptVariant *right, ScriptDecimalOrder *result)
+{
+    uint64_t left_bits;
+    uint64_t right_bits;
+
+    /* Convert both operands before changing the caller's comparison result. */
+    if(!result ||
+       FAILED(ScriptVariant_NumericDecimalBits(left, &left_bits)) ||
+       FAILED(ScriptVariant_NumericDecimalBits(right, &right_bits)))
+    {
+        return E_FAIL;
+    }
+    *result = ScriptDecimal_Compare(left_bits, right_bits);
+    return S_OK;
+}
+
 /* Equality retains OpenBOR's explicit string, empty, and opaque-reference rules. */
 ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) {
 
-    DOUBLE dbl1;
-    DOUBLE dbl2;
+    ScriptDecimalOrder decimal_order;
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
@@ -1909,9 +1992,8 @@ ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) 
     * Decimal comparison keeps legacy behavior when
     * either side is actually decimal.
     */
-    if (ScriptVariant_DecimalValue(svar, &dbl1) == S_OK &&
-        ScriptVariant_DecimalValue(rightChild, &dbl2) == S_OK) {
-        retvar.lVal = (dbl1 == dbl2);
+    if (ScriptVariant_CompareDecimalValues(svar, rightChild, &decimal_order) == S_OK) {
+        retvar.lVal = (decimal_order == SCRIPT_DECIMAL_EQUAL);
 
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
         retvar.lVal = !(strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)));
@@ -1943,8 +2025,7 @@ ScriptVariant *ScriptVariant_Eq(ScriptVariant *svar, ScriptVariant *rightChild) 
 */
 ScriptVariant *ScriptVariant_Ne(ScriptVariant *svar, ScriptVariant *rightChild) {
 
-    DOUBLE dbl1;
-    DOUBLE dbl2;
+    ScriptDecimalOrder decimal_order;
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
@@ -1971,9 +2052,8 @@ ScriptVariant *ScriptVariant_Ne(ScriptVariant *svar, ScriptVariant *rightChild) 
     * Decimal comparison keeps legacy behavior when
     * either side is actually decimal.
     */
-    if (ScriptVariant_DecimalValue(svar, &dbl1) == S_OK &&
-        ScriptVariant_DecimalValue(rightChild, &dbl2) == S_OK) {
-        retvar.lVal = (dbl1 != dbl2);
+    if (ScriptVariant_CompareDecimalValues(svar, rightChild, &decimal_order) == S_OK) {
+        retvar.lVal = (decimal_order != SCRIPT_DECIMAL_EQUAL);
 
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) != 0);
@@ -2005,8 +2085,7 @@ ScriptVariant *ScriptVariant_Ne(ScriptVariant *svar, ScriptVariant *rightChild) 
 */
 ScriptVariant *ScriptVariant_Lt(ScriptVariant *svar, ScriptVariant *rightChild) {
 
-    DOUBLE dbl1;
-    DOUBLE dbl2;
+    ScriptDecimalOrder decimal_order;
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
@@ -2033,10 +2112,9 @@ ScriptVariant *ScriptVariant_Lt(ScriptVariant *svar, ScriptVariant *rightChild) 
     * Decimal comparison keeps legacy behavior when
     * either side is actually decimal.
     */
-    if (ScriptVariant_DecimalValue(svar, &dbl1) == S_OK &&
-        ScriptVariant_DecimalValue(rightChild, &dbl2) == S_OK) {
+    if (ScriptVariant_CompareDecimalValues(svar, rightChild, &decimal_order) == S_OK) {
 
-        retvar.lVal = (dbl1 < dbl2);
+        retvar.lVal = (decimal_order == SCRIPT_DECIMAL_LESS);
 
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) < 0);
@@ -2069,8 +2147,7 @@ ScriptVariant *ScriptVariant_Lt(ScriptVariant *svar, ScriptVariant *rightChild) 
 */
 ScriptVariant *ScriptVariant_Gt(ScriptVariant *svar, ScriptVariant *rightChild) {
 
-    DOUBLE dbl1;
-    DOUBLE dbl2;
+    ScriptDecimalOrder decimal_order;
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
@@ -2098,10 +2175,9 @@ ScriptVariant *ScriptVariant_Gt(ScriptVariant *svar, ScriptVariant *rightChild) 
     * Decimal comparison keeps legacy behavior when
     * either side is actually decimal.
     */
-    if (ScriptVariant_DecimalValue(svar, &dbl1) == S_OK &&
-        ScriptVariant_DecimalValue(rightChild, &dbl2) == S_OK) {
+    if (ScriptVariant_CompareDecimalValues(svar, rightChild, &decimal_order) == S_OK) {
 
-        retvar.lVal = (dbl1 > dbl2);
+        retvar.lVal = (decimal_order == SCRIPT_DECIMAL_GREATER);
 
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) > 0);
@@ -2134,8 +2210,7 @@ ScriptVariant *ScriptVariant_Gt(ScriptVariant *svar, ScriptVariant *rightChild) 
 */
 ScriptVariant *ScriptVariant_Ge(ScriptVariant *svar, ScriptVariant *rightChild) {
 
-    DOUBLE dbl1;
-    DOUBLE dbl2;
+    ScriptDecimalOrder decimal_order;
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
@@ -2162,9 +2237,9 @@ ScriptVariant *ScriptVariant_Ge(ScriptVariant *svar, ScriptVariant *rightChild) 
     * Decimal comparison keeps legacy behavior when
     * either side is actually decimal.
     */
-    if (ScriptVariant_DecimalValue(svar, &dbl1) == S_OK &&
-        ScriptVariant_DecimalValue(rightChild, &dbl2) == S_OK) {
-        retvar.lVal = (dbl1 >= dbl2);
+    if (ScriptVariant_CompareDecimalValues(svar, rightChild, &decimal_order) == S_OK) {
+        retvar.lVal = (decimal_order == SCRIPT_DECIMAL_GREATER ||
+            decimal_order == SCRIPT_DECIMAL_EQUAL);
 
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) >= 0);
@@ -2197,8 +2272,7 @@ ScriptVariant *ScriptVariant_Ge(ScriptVariant *svar, ScriptVariant *rightChild) 
 */
 ScriptVariant *ScriptVariant_Le(ScriptVariant *svar, ScriptVariant *rightChild) {
 
-    DOUBLE dbl1;
-    DOUBLE dbl2;
+    ScriptDecimalOrder decimal_order;
     int compare_result;
     static ScriptVariant retvar = {{.lVal = 0}, VT_INTEGER};
 
@@ -2225,9 +2299,9 @@ ScriptVariant *ScriptVariant_Le(ScriptVariant *svar, ScriptVariant *rightChild) 
     * Decimal comparison keeps legacy behavior when
     * either side is actually decimal.
     */
-    if (ScriptVariant_DecimalValue(svar, &dbl1) == S_OK &&
-        ScriptVariant_DecimalValue(rightChild, &dbl2) == S_OK) {
-        retvar.lVal = (dbl1 <= dbl2);
+    if (ScriptVariant_CompareDecimalValues(svar, rightChild, &decimal_order) == S_OK) {
+        retvar.lVal = (decimal_order == SCRIPT_DECIMAL_LESS ||
+            decimal_order == SCRIPT_DECIMAL_EQUAL);
 
     } else if (svar->vt == VT_STR && rightChild->vt == VT_STR) {
         retvar.lVal = (strcmp(StrCache_Get(svar->strVal), StrCache_Get(rightChild->strVal)) <= 0);
@@ -2311,71 +2385,60 @@ ScriptVariant *ScriptVariant_Shr(ScriptVariant *left, ScriptVariant *right)
 }
 
 /*
- * Guard finite binary64 arithmetic before performing it. Exponent reduction
- * keeps multiplication/division probes in [0.25, 1], far from overflow. fma()
- * supplies the exact rounding residual when a probe lands on the range limit.
- * This also avoids falsely rejecting representable boundary products such as
- * (DBL_MAX / 2) * 2, which a conservatively rounded quotient check would reject.
+ * Function: ScriptVariant_DecimalArithmetic
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Calculate finite binary64 operators with nearest/even rounding and
+ *          gradual underflow while preserving the host floating environment.
+ * Parameters: left and right are operands; operation selects the calculation;
+ *             name identifies its script diagnostic on failure.
+ * Returns: Result bits on success; faults stop before any result publication.
  */
-static int ScriptVariant_DecimalOverflow(DOUBLE left, DOUBLE right, char operation)
+static uint64_t ScriptVariant_DecimalArithmetic(ScriptVariant *left,
+    ScriptVariant *right, char operation, const char *name)
 {
-    DOUBLE a, b, probe, limit;
-    int exponent_a, exponent_b, exponent;
-    if(operation == '+' || operation == '-') {
-        if(operation == '-') right = -right;
-        if((left > 0.0 && right > 0.0) || (left < 0.0 && right < 0.0)) {
-            a = fabs(left);
-            b = fabs(right);
-            if(a < b) { DOUBLE swap = a; a = b; b = swap; }
-            /* For a > DBL_MAX/2 the subtraction is exact (Sterbenz's lemma). */
-            return a > DBL_MAX / 2 && b > DBL_MAX - a;
-        }
-        return 0;
-    }
-    if(left == 0.0 || (operation == '*' && right == 0.0)) return 0;
-    a = frexp(fabs(left), &exponent_a);
-    b = frexp(fabs(right), &exponent_b);
-    if(operation == '*') {
-        exponent = exponent_a + exponent_b;
-        if(exponent <= DBL_MAX_EXP) return 0;
-        if(exponent > DBL_MAX_EXP + 1) return 1;
-        limit = 0x1.fffffffffffffp-2;
-        probe = a * b;
-        return probe > limit || (probe == limit && fma(a, b, -probe) > 0.0);
-    }
-    exponent = exponent_a - exponent_b;
-    if(exponent < DBL_MAX_EXP) return 0;
-    if(exponent > DBL_MAX_EXP) return 1;
-    limit = 0x1.fffffffffffffp-1;
-    probe = b * limit;
-    return a > probe || (a == probe && fma(b, limit, -probe) < 0.0);
-}
+    uint64_t left_bits;
+    uint64_t right_bits;
+    uint64_t result_bits = 0;
+    ScriptDecimalStatus status;
 
-static DOUBLE ScriptVariant_DecimalArithmetic(ScriptVariant *left, ScriptVariant *right,
-                                             char operation, const char *name)
-{
-    DOUBLE a, b, result = 0.0;
-    ScriptVariant_DecimalValue(left, &a);
-    ScriptVariant_DecimalValue(right, &b);
-    if(!isfinite(a) || !isfinite(b)) {
+    /* Promote integer operands with the same contract used by convert(). */
+    if(FAILED(ScriptVariant_NumericDecimalBits(left, &left_bits)) ||
+       FAILED(ScriptVariant_NumericDecimalBits(right, &right_bits)))
+    {
+        ScriptVariant_NumericError(name, "numeric operands required", left, right);
+    }
+
+    /* Translate core failures before publishing any live variant value. */
+    status = ScriptDecimal_Calculate(left_bits, right_bits, operation, &result_bits);
+    switch(status)
+    {
+    case SCRIPT_DECIMAL_OK:
+    {
+        return result_bits;
+    }
+    case SCRIPT_DECIMAL_NONFINITE:
+    {
         ScriptVariant_NumericError(name, "finite decimal operands required", left, right);
+        break;
     }
-    if(operation == '/' && b == 0.0) {
+    case SCRIPT_DECIMAL_DIVIDE_BY_ZERO:
+    {
         ScriptVariant_NumericError(name, "division by zero", left, right);
+        break;
     }
-    if(ScriptVariant_DecimalOverflow(a, b, operation)) {
+    case SCRIPT_DECIMAL_OVERFLOW:
+    {
         ScriptVariant_NumericError(name, "decimal result exceeds the finite binary64 range", left, right);
+        break;
     }
-    switch(operation) {
-    case '+': result = a + b; break;
-    case '-': result = a - b; break;
-    case '*': result = a * b; break;
-    case '/': result = a / b; break;
+    default:
+    {
+        ScriptVariant_NumericError(name, "invalid decimal operation", left, right);
+        break;
     }
-    if(!isfinite(result)) {
-        ScriptVariant_NumericError(name, "non-finite decimal result", left, right);
     }
-    return result;
+    return result_bits;
 }
 
 /*
@@ -2392,9 +2455,9 @@ static void ScriptVariant_Arithmetic(ScriptVariant *out, ScriptVariant *left,
     }
     if(operation == '%') ScriptVariant_RequireInteger(name, left, right);
     if(ScriptVariant_IsDecimalMath(left, right)) {
-        DOUBLE result = ScriptVariant_DecimalArithmetic(left, right, operation, name);
+        uint64_t result_bits = ScriptVariant_DecimalArithmetic(left, right, operation, name);
         ScriptVariant_ChangeType(out, VT_DECIMAL);
-        out->dblVal = result;
+        memcpy(&out->dblVal, &result_bits, sizeof(result_bits));
     } else if(ScriptVariant_IsUnsignedMath(left, right)) {
         uint64_t a, b, result = 0;
         ScriptVariant_Unsigned64Value(left, &a);
@@ -2565,7 +2628,9 @@ void ScriptVariant_Pos(ScriptVariant *var)
     if(!ScriptVariant_IsNumericType(var)) {
         ScriptVariant_NumericError("unary +", "numeric operand required", var, NULL);
     }
-    if(var->vt == VT_DECIMAL && !isfinite(var->dblVal)) {
+    /* Damon V. Caskey - 2026-12-03
+     * Inspect stored bits so finite subnormals retain their value. */
+    if(var->vt == VT_DECIMAL && !ScriptDecimal_IsFinite(ScriptVariant_DecimalBits(var))) {
         ScriptVariant_NumericError("unary +", "finite decimal operand required", var, NULL);
     }
     ScriptVariant_ClearReference(var);
@@ -2590,9 +2655,18 @@ void ScriptVariant_Neg(ScriptVariant *var)
         var->ullVal = UINT64_C(0) - var->ullVal;
         break;
     case VT_DECIMAL:
-        if(!isfinite(var->dblVal)) ScriptVariant_NumericError("unary -", "finite decimal operand required", var, NULL);
-        var->dblVal = -var->dblVal;
+    {
+        uint64_t bits = ScriptVariant_DecimalBits(var);
+
+        /* Negation only changes the sign, including for either zero sign. */
+        if(!ScriptDecimal_IsFinite(bits))
+        {
+            ScriptVariant_NumericError("unary -", "finite decimal operand required", var, NULL);
+        }
+        bits ^= SCRIPT_DECIMAL_SIGN_MASK;
+        memcpy(&var->dblVal, &bits, sizeof(bits));
         break;
+    }
     default: break;
     }
 }

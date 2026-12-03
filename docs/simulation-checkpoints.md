@@ -234,6 +234,24 @@ RNG changes future draws; it does not undo submitted sounds. Repeated execution
 must still use the scoped input policy and provide policies for any additional
 world, audio, file or other external effects.
 
+### Numerical execution boundary
+
+Checkpoint restoration preserves numeric storage; it cannot make a later
+host-dependent calculation deterministic. Script decimal arithmetic,
+comparisons, Boolean tests and unary signs now use the
+[engine-owned binary64 contract](script-numeric-contract.md#decimal-arithmetic),
+alongside the existing defined integer operations and numeric conversions.
+Those script operators do not depend on the host rounding mode or subnormal
+flushing settings and do not require checkpointing the floating-point
+environment.
+
+Native world arithmetic, narrowing to native `float`, and host math-library
+functions remain outside that guarantee. The continuation fixture below
+checks selected native paths within one process; it does not certify complete
+cross-platform world replay. Full repeated world execution also needs an
+external-effect policy and recoverable rejection before unsupported resource
+or lifetime changes occur.
+
 ## Native API and failure handling
 
 ```c

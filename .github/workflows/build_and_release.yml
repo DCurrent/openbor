@@ -71,6 +71,11 @@ jobs:
       run: bash tests/run_script_numeric_contract_tests.sh
     - name: Portable numeric text conformance tests
       run: bash tests/run_numeric_text_tests.sh
+    - name: Portable script decimal conformance tests
+      run: bash tests/run_script_decimal_tests.sh
+    - name: Verify independent decimal test vectors
+      if: runner.os == 'Linux'
+      run: python3 tests/generate_script_decimal_vectors.py --check
     - name: Native entity reference lifetime regression tests
       if: runner.os == 'Linux'
       shell: bash

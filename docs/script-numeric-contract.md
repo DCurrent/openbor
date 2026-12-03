@@ -187,26 +187,60 @@ round-to-nearest, ties-to-even result. This defines the conversion independently
 of the current floating-point rounding mode, but cannot preserve every integer
 above the precision available in `double`.
 
-The arithmetic profile requires finite operands and a finite result. It checks
-zero divisors and overflow before the corresponding operation, then validates
-the result. NaN and infinity produce a numeric error in these arithmetic paths.
-Their rejection is an engine profile rule; it does not mean every use of NaN
-or infinity constitutes undefined C behavior.
+Decimal `+`, `-`, `*`, and `/` use the engine's integer-only binary64 core in
+`engine/source/scriptlib/ScriptDecimal.c`. The core reads the stored encoding,
+computes the result with fixed-width unsigned integers, and constructs the
+result encoding directly. Host floating-point rounding modes, intermediate
+precision, fused multiply-add contraction, and input/output subnormal flushing
+do not select these operators' results. The same path serves compound
+assignment and decimal increment/decrement.
 
-The finite profile rejects mathematical results outside the finite `double`
-range before performing the operation. This is stricter than allowing a
-slightly larger mathematical result to round back down to `DBL_MAX`.
+Each operator rounds once to the nearest binary64 value, with ties going to
+the value whose last retained significand bit is even. Expressions preserve
+their script evaluation order and round at each operator. Multiplication
+followed by addition remains two operations. The arithmetic uses all bits of
+its input values; it does not impose a six-fractional-digit text limit.
 
-These checks do not make every decimal calculation or native transcendental
-math function bit-identical across platforms. Floating-point environment and
-math-library behavior remain relevant to broader replay determinism.
+| Case | Defined result |
+| --- | --- |
+| Finite representable result | Round to nearest, ties to even, at the operator boundary. |
+| Tiny result | Preserve subnormal values; a result below their rounding threshold becomes signed zero. |
+| Exact cancellation of opposite nonzero values | Positive zero. |
+| Addition of two negative zeros | Negative zero. Other combinations of zero signs follow the same nearest/even rule. Subtraction reverses the right operand's sign before addition. |
+| Multiplication or division producing zero | Preserve the exclusive-or of the operand signs, including underflow to zero. |
+| Either signed zero divisor | Numeric error. |
+| NaN or infinity operand | Numeric error, checked before the zero-divisor rule. |
+| Exact mathematical magnitude greater than `DBL_MAX` | Numeric error before rounding, even if ordinary hardware rounding would return `DBL_MAX`. |
+
+The finite-range rule is the existing engine profile, not IEEE overflow to
+infinity. It applies to the exact mathematical operation on the represented
+operands. For example, `DBL_MAX +` any positive nonzero decimal is rejected,
+while `(DBL_MAX / 2) * 2` remains accepted. Arithmetic underflow may round to
+zero; the string parser's separate rule still rejects nonzero text that would
+round all the way to zero.
+
+Decimal comparisons, Boolean truth checks, and unary signs also operate on
+stored bits. Subnormal values remain nonzero for branches even when the host
+would flush their arithmetic inputs. Positive and negative zero compare
+equal and are both false. Existing nonfinite comparison semantics are
+retained: infinities are ordered, NaNs are unequal to every value, ordered
+comparisons involving NaN are false, and a NaN is true in a Boolean context.
+Unary numeric operators still reject nonfinite operands. Classification and
+comparison do not raise host floating-point exceptions for signaling NaNs.
+
+The core has no allocations, mutable global state, floating-point operations,
+or host math-library calls. It leaves the host rounding mode, control state,
+and exception flags unchanged. Rejected native core calls leave their output
+storage unchanged; script operators retain the existing numeric-error path.
 
 Builds require IEEE binary64 decimal storage. The numeric implementation checks
 its radix, precision, and exponent limits and rejects fast-math or
-finite-math-only compilation modes that could remove required finite/range
-guards. These build requirements protect the error checks; they are not a
-claim that every floating-point operation is independent of the host's
-floating-point environment.
+finite-math-only compilation modes that could remove required checks elsewhere.
+These requirements do not establish determinism for all native C arithmetic.
+Native entity physics, native `float` narrowing, and math-library functions
+such as `sqrt`, `pow`, and continuous trigonometry still have separate host
+dependencies. Their results can enter the deterministic operators, but the
+operators cannot repair a difference already present in those inputs.
 
 ## Native integer conversions
 
@@ -524,7 +558,22 @@ and flags. The latter suite runs in the Windows,
 Linux, and macOS build jobs. Native property storage and rejected writes are
 covered by `bash tests/run_property_storage_script_tests.sh`.
 
-These tests address the specified numeric boundaries. General decimal
-arithmetic, native `float` narrowing, transcendental functions, and the wider
-script, object, world, and external-effect restoration contracts remain
-separate requirements for cross-platform rollback determinism.
+Run `bash tests/run_script_decimal_tests.sh` for the optimized standalone
+decimal arithmetic conformance suite, which runs in the Windows, Linux and
+macOS build jobs. `python3 tests/generate_script_decimal_vectors.py --check`
+independently regenerates its committed answers and checks that they match;
+the Linux job runs this additional oracle check.
+
+The standalone decimal arithmetic conformance suite verifies fixed result
+encodings against an independent exact-rational oracle, including cancellation,
+halfway rounding, normal/subnormal boundaries, signed zero, strict overflow,
+and error precedence. Its expected values are generated without host
+floating-point arithmetic. It also checks comparisons, rejected-output
+preservation, changed host rounding modes, unchanged floating-point controls
+and flags, and x86 subnormal flushing where supported. Full VM regressions
+exercise the integrated operators and control flow, rather than only the core.
+
+These tests address the specified numeric boundaries. Native `float` narrowing,
+native world arithmetic, transcendental functions, and the wider script,
+object, world, and external-effect restoration contracts remain separate
+requirements for cross-platform rollback determinism.
