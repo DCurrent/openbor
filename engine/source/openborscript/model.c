@@ -34,7 +34,7 @@ static const model_property_info model_properties[] = {
 
     {.property = MODEL_PROPERTY_ANTI_GRAVITY,
      .id_string = "MODEL_PROPERTY_ANTI_GRAVITY",
-     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
      .offset = PROPERTY_MEMBER_OFFSET(s_model, antigravity),
      .type = VT_DECIMAL },
 
@@ -112,7 +112,7 @@ static const model_property_info model_properties[] = {
 
     {.property = MODEL_PROPERTY_ENHANCED_DELAY_MULTIPLIER,
      .id_string = "MODEL_PROPERTY_ENHANCED_DELAY_MULTIPLIER",
-     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
      .offset = PROPERTY_MEMBER_OFFSET(s_model, edelay.factor),
      .type = VT_DECIMAL },
 
@@ -244,7 +244,7 @@ static const model_property_info model_properties[] = {
 
     {.property = MODEL_PROPERTY_OFF_SCREEN_NO_ATTACK,
      .id_string = "MODEL_PROPERTY_OFF_SCREEN_NO_ATTACK",
-     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
      .offset = PROPERTY_MEMBER_OFFSET(s_model, offscreen_noatk_factor),
      .type = VT_DECIMAL },
 
@@ -292,19 +292,19 @@ static const model_property_info model_properties[] = {
 
     {.property = MODEL_PROPERTY_RUN_JUMP_HEIGHT,
      .id_string = "MODEL_PROPERTY_RUN_JUMP_HEIGHT",
-     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
      .offset = PROPERTY_MEMBER_OFFSET(s_model, runjumpheight),
      .type = VT_DECIMAL },
 
     {.property = MODEL_PROPERTY_RUN_JUMP_LENGTH,
      .id_string = "MODEL_PROPERTY_RUN_JUMP_LENGTH",
-     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
      .offset = PROPERTY_MEMBER_OFFSET(s_model, runjumpdist),
      .type = VT_DECIMAL },
 
     {.property = MODEL_PROPERTY_RUN_SPEED,
      .id_string = "MODEL_PROPERTY_RUN_SPEED",
-     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
      .offset = PROPERTY_MEMBER_OFFSET(s_model, runspeed),
      .type = VT_DECIMAL },
 
@@ -316,7 +316,7 @@ static const model_property_info model_properties[] = {
 
     {.property = MODEL_PROPERTY_SCROLL,
      .id_string = "MODEL_PROPERTY_SCROLL",
-     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
+     .config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
      .offset = PROPERTY_MEMBER_OFFSET(s_model, scroll),
      .type = VT_DECIMAL },
 

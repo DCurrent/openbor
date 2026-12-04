@@ -517,14 +517,21 @@ with a diagnostic and leaves the field unchanged. Pointer fields require
 `VT_PTR`; string fields require a valid `VT_STR`. The setter does not read an
 unrelated union member to reinterpret an integer as a pointer or string handle.
 
-Decimal properties backed by native `float` storage require a finite value
+Authoritative simulation decimal properties use binary64 storage, matching
+`VT_DECIMAL`. Their mapped reads preserve all representation bits and their
+writes require finite values before checkpoint notification or publication.
+They no longer narrow to binary32. Legacy position, velocity and toss updates
+stage every supplied component before changing native state. See the
+[simulation storage contract](native-numeric-contract.md#authoritative-binary64-state).
+
+Presentation decimal properties backed by native `float` storage require a finite value
 within `[-FLT_MAX, FLT_MAX]`. Nonfinite values or out-of-range conversions
 raise a numeric error before the native field is written. Integer-only
 binary64-to-binary32 conversion defines nearest/even rounding, gradual underflow
 and signed zero independently of host controls. Reads widen native encodings
 exactly, including subnormals, and preserve nonfinite encodings without evaluating
 them. See the [native storage contract](native-numeric-contract.md#deterministic-binary32-storage)
-for range rejection, NaN payloads, integer promotion and staged legacy vector writes.
+for range rejection, NaN payloads and integer promotion at compact storage boundaries.
 
 Unsigned byte channels retain their existing wrapping behavior after integer
 conversion. Boolean fields retain their existing native Boolean assignment

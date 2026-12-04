@@ -21,16 +21,16 @@ uint64_t _time = 1;
 s_global_config global_config = {.game_speed = 100};
 s_savedata savedata;
 s_global_sample global_sample_list = {.fall = -1};
-float default_level_gravity = -0.1f;
-float default_level_maxfallspeed = -6.0f;
-float default_level_maxtossspeed = 100.0f;
+simulation_real_t default_level_gravity = -0.1;
+simulation_real_t default_level_maxfallspeed = -6.0;
+simulation_real_t default_level_maxtossspeed = 100.0;
 int autoland;
 static s_level stage;
 static s_anim animation;
 static s_move frame_move;
 static s_move *moves[] = {&frame_move};
 static unsigned checks, move_y_events, land_events;
-static float event_x, event_y;
+static simulation_real_t event_x, event_y;
 
 #define CHECK(condition) do { ++checks; if(!(condition)) { \
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while(0)
@@ -38,19 +38,19 @@ static float event_x, event_y;
 
 entity *check_platform_below_entity(entity *e) { (void)e; return NULL; }
 entity *check_platform_above_entity(entity *e) { (void)e; return NULL; }
-entity *check_platform_below(float x, float z, float y, entity *e)
+entity *check_platform_below(simulation_real_t x, simulation_real_t z, simulation_real_t y, entity *e)
 { (void)x; (void)z; (void)y; (void)e; return NULL; }
-int checkwall_below(float x, float z, float y)
+int checkwall_below(simulation_real_t x, simulation_real_t z, simulation_real_t y)
 { (void)x; (void)z; (void)y; return WALL_INDEX_NONE; }
-int checkhole(float x, float z) { (void)x; (void)z; return 0; }
-int checkhole_in(float x, float z, float y)
+int checkhole(simulation_real_t x, simulation_real_t z) { (void)x; (void)z; return 0; }
+int checkhole_in(simulation_real_t x, simulation_real_t z, simulation_real_t y)
 { (void)x; (void)z; (void)y; return 0; }
-int checkholeindex_in(float x, float z, float y)
+int checkholeindex_in(simulation_real_t x, simulation_real_t z, simulation_real_t y)
 { (void)x; (void)z; (void)y; return HOLE_INDEX_NONE; }
-float get_platform_base(entity *e) { return e->position.y; }
-int testplatform(entity *platform, float x, float z, entity *e)
+simulation_real_t get_platform_base(entity *e) { return e->position.y; }
+int testplatform(entity *platform, simulation_real_t x, simulation_real_t z, entity *e)
 { (void)platform; (void)x; (void)z; (void)e; return 0; }
-void check_link_move(float x, float z) { (void)x; (void)z; CHECK(0); }
+void check_link_move(simulation_real_t x, simulation_real_t z) { (void)x; (void)z; CHECK(0); }
 void ent_unlink(entity *e) { (void)e; }
 void execute_inhole_script(entity *e, s_terrain *hole, int index)
 { (void)e; (void)hole; (void)index; CHECK(0); }
@@ -66,11 +66,11 @@ void execute_onblocky_script(entity *e, entity *other)
 void common_walkoff(void) { CHECK(0); }
 void ent_set_anim(entity *e, animation_id_t animation_id, int resetable)
 { (void)e; (void)animation_id; (void)resetable; CHECK(0); }
-entity *spawn(const float x, const float z, const float y, const e_direction direction,
+entity *spawn(const simulation_real_t x, const simulation_real_t z, const simulation_real_t y, const e_direction direction,
               char *name, const int index, s_model *model)
 { (void)x; (void)z; (void)y; (void)direction; (void)name; (void)index; (void)model; CHECK(0); return NULL; }
 void execute_onspawn_script(entity *e) { (void)e; CHECK(0); }
-void toss(entity *e, float lift) { (void)e; (void)lift; CHECK(0); }
+void toss(entity *e, simulation_real_t lift) { (void)e; (void)lift; CHECK(0); }
 int sound_play_sample(int sample, unsigned int priority, int left, int right, unsigned int speed)
 { (void)sample; (void)priority; (void)left; (void)right; (void)speed; CHECK(0); return 0; }
 void control_rumble(int port, int ratio, int duration)
@@ -85,12 +85,12 @@ void execute_onmovea_script(entity *e)
 /* This fixture checks the production gravity/movement call sites and solver.
  * The script-runtime suite separately exercises event collection and callback
  * lifetime; its boundary is transparent to the physical outcomes tested here. */
-void meshmap_events_runtime_move(entity *e, float *x, float *z)
+void meshmap_events_runtime_move(entity *e, simulation_real_t *x, simulation_real_t *z)
 {
     meshmap_entity_move(e, x, z);
 }
 
-float meshmap_events_runtime_vertical(entity *e, float destination_y)
+simulation_real_t meshmap_events_runtime_vertical(entity *e, simulation_real_t destination_y)
 {
     return meshmap_entity_vertical(e, destination_y);
 }
@@ -117,7 +117,7 @@ static void scene(void)
     self = NULL;
 }
 
-static entity actor(float x, float y, float z, int height)
+static entity actor(simulation_real_t x, simulation_real_t y, simulation_real_t z, int height)
 {
     entity e;
     memset(&e, 0, sizeof(e));
@@ -127,7 +127,7 @@ static entity actor(float x, float y, float z, int height)
     animation.move = moves;
     e.animation = &animation;
     meshmap_entity_initialize(&e);
-    e.position = (s_axis_principal_float){x, y, z};
+    e.position = (s_axis_principal_real){x, y, z};
     e.modeldata.size.x = 2;
     e.modeldata.size.y = height;
     e.base = MESHMAP_ENTITY_VOID_BASE;
@@ -154,7 +154,7 @@ static s_meshmap *flat(uint32_t id, e_meshmap_axis axis, double x, double y,
 
 static void test_explicit_zero_basemap(void)
 {
-    float samples[4] = {0};
+    simulation_real_t samples[4] = {0};
     s_basemap basemap = {.position = {-1, -1}, .size = {2, 2}, .map = samples};
     entity e, *platform = NULL;
     scene();
@@ -288,8 +288,8 @@ static void test_legacy_floor_unchanged(void)
 static void test_shallow_exit_gravity(void)
 {
     const uint16_t samples[] = {32782, 32783, 32768, 32768, 32768, 32768};
-    const float velocity_x = -1.6772f * 0.5f;
-    const float velocity_z = 12.617609f * 0.5f + 250 * 0.00001f;
+    const simulation_real_t velocity_x = -1.6772 * 0.5;
+    const simulation_real_t velocity_z = 12.617609 * 0.5 + 250 * 0.00001;
     entity e;
     s_meshmap_config config;
     s_meshmap_sample sample;
@@ -301,9 +301,9 @@ static void test_shallow_exit_gravity(void)
     config.max_height = 128;
     CHECK(meshmap_configure(map, &config));
     CHECK(meshmap_set_geometry(map, 2, 3, samples, "native shallow exit"));
-    e = actor(7279.8427734375f, 0, 7955.044921875f, 4);
+    e = actor(7279.8427734375, 0, 7955.044921875, 4);
     CHECK(meshmap_sample_world(map, (s_meshmap_vec3){e.position.x, 0, e.position.z}, &sample));
-    e.position.y = e.base = (float)sample.position.y;
+    e.position.y = e.base = sample.position.y;
     e.modeldata.move_config_flags |= MOVE_CONFIG_SUBJECT_TO_GRAVITY;
     animation.move_config_flags |= MOVE_CONFIG_SUBJECT_TO_GRAVITY;
     e.velocity.x = velocity_x;
@@ -326,6 +326,66 @@ static void test_shallow_exit_gravity(void)
     CHECK(e.position.y == 0);
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-12-03
+ * Exercise the real native movement and gravity functions with fractions a
+ * binary32 entity cannot retain. Continuous ramp support must survive every
+ * update without reporting another landing or stopping horizontal velocity.
+ */
+static void test_binary64_native_movement_and_gravity(void)
+{
+    const simulation_real_t world_origin = 0x1p24;
+    const simulation_real_t velocity_x = 0.125;
+    const simulation_real_t velocity_z = 0.0625;
+    const unsigned movement_ticks = 16;
+    const uint16_t samples[] = {1, 65535, 1, 65535};
+    s_meshmap_config configuration;
+    s_meshmap_sample support;
+    s_meshmap *terrain;
+    entity subject;
+    unsigned tick;
+
+    /* Use an exactly representable shallow ramp and movement increments so
+     * lost native precision cannot hide inside a loose comparison tolerance. */
+    scene();
+    terrain = flat(0, MESHMAP_AXIS_Y, world_origin, 0.0, world_origin,
+        16.0, 16.0, 0.375);
+    configuration = terrain->config;
+    configuration.max_height = 0.625;
+    CHECK(meshmap_configure(terrain, &configuration));
+    CHECK(meshmap_set_geometry(terrain, 2, 2, samples, "native binary64 ramp"));
+    subject = actor(world_origin + 0.25, 0.0, world_origin + 0.5, 4);
+    CHECK(meshmap_sample_world(terrain,
+        (s_meshmap_vec3){subject.position.x, 0.0, subject.position.z}, &support));
+    subject.position.y = subject.base = support.position.y;
+    subject.modeldata.move_config_flags |= MOVE_CONFIG_SUBJECT_TO_GRAVITY;
+    animation.move_config_flags |= MOVE_CONFIG_SUBJECT_TO_GRAVITY;
+    subject.velocity.x = velocity_x;
+    subject.velocity.z = velocity_z;
+
+    for(tick = 0; tick < movement_ticks; ++tick)
+    {
+        /* Apply native movement before native gravity, matching the engine's
+         * update sequence. Both hooks must agree on the stored support. */
+        ++_time;
+        subject.update_mark = 0;
+        subject.movex = velocity_x;
+        subject.movez = velocity_z;
+        check_move(&subject);
+        check_gravity(&subject);
+        CHECK(subject.position.x == world_origin + 0.25 + (tick + 1) * velocity_x);
+        CHECK(subject.position.z == world_origin + 0.5 + (tick + 1) * velocity_z);
+        CHECK(subject.velocity.x == velocity_x && subject.velocity.z == velocity_z);
+        CHECK(subject.position.y == subject.base);
+        CHECK(subject.meshmap.support_y == subject.base);
+        CHECK(subject.meshmap.support_id == 0 && land_events == 0);
+        CHECK(event_x == subject.position.x && event_y == subject.position.y);
+        CHECK(self == NULL);
+    }
+    CHECK(move_y_events == movement_ticks);
+}
+
 /* Canonical contact must not suppress a genuine fall. Ordinary native landing
  * still clears velocity and notifies once; the next grounded tick must retain
  * any newly applied horizontal movement without a second landing. */
@@ -337,14 +397,14 @@ static void test_gravity_lands_once(void)
         entity e;
         scene();
         flat(7, MESHMAP_AXIS_Y, -10, 0, -10, 20, 20, floors[variant]);
-        e = actor(0, (float)(floors[variant] + 3.0), 0, 4);
+        e = actor(0, (floors[variant] + 3.0), 0, 4);
         e.modeldata.move_config_flags |= MOVE_CONFIG_SUBJECT_TO_GRAVITY;
         animation.move_config_flags |= MOVE_CONFIG_SUBJECT_TO_GRAVITY;
-        e.velocity = (s_axis_principal_float){7, -5, 3};
+        e.velocity = (s_axis_principal_real){7, -5, 3};
         e.falling = 1;
         ++_time;
         check_gravity(&e);
-        CHECK(e.position.y == (float)floors[variant]);
+        CHECK(e.position.y == floors[variant]);
         CHECK(e.position.y == e.base);
         CHECK(e.velocity.x == 0 && e.velocity.y == 0 && e.velocity.z == 0);
         CHECK(e.falling == 0);
@@ -370,6 +430,7 @@ int main(void)
     test_step_movement_event();
     test_legacy_floor_unchanged();
     test_shallow_exit_gravity();
+    test_binary64_native_movement_and_gravity();
     test_gravity_lands_once();
     meshmap_store_free(level->meshmaps);
     level = NULL;

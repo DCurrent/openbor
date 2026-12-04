@@ -14,7 +14,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "scriptcommon.h"
-#include "NativeFloat.h"
+#include "ScriptDecimal.h"
 
 enum
 {
@@ -29,7 +29,7 @@ enum
 
 static unsigned checks, accepted, rejected, fatal_cases;
 static unsigned toss_calls;
-static uint32_t tossed_height;
+static uint64_t tossed_height;
 static entity actor, expected_actor;
 static ScriptVariant result, previous_result;
 static int fatal_pending;
@@ -39,7 +39,7 @@ static unsigned previous_toss_calls;
     ++checks; \
     if(!(condition)) \
     { \
-        fprintf(stderr, "Legacy native float failure at %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+        fprintf(stderr, "Legacy simulation decimal failure at %s:%d: %s\n", __FILE__, __LINE__, #condition); \
         abort(); \
     } \
 } while(0)
@@ -105,10 +105,10 @@ int mapstrings_entityproperty(ScriptVariant **arguments, int count)
  * Author: Damon V. Caskey
  * Date: 2026-12-03
  * Purpose: Observe the native effect boundary without executing native physics.
- * Parameters: object is the target; lift is the exact converted float argument.
+ * Parameters: object is the target; lift is the exact validated binary64 argument.
  * Returns: Nothing; only the call count and argument representation are recorded.
  */
-void toss(entity *object, float lift)
+void toss(entity *object, simulation_real_t lift)
 {
     /* The returned success variant must still be unpublished when effect
      * dispatch begins. Actual physics has its separate numeric-scope tests. */
@@ -120,26 +120,24 @@ void toss(entity *object, float lift)
 
 #include "legacy_native_float.inc"
 
-typedef struct s_legacy_float_vector
-{
-    uint64_t decimal;
-    uint32_t native;
-} s_legacy_float_vector;
-
-static const s_legacy_float_vector vectors[] = {
-    {UINT64_C(0x0000000000000000), UINT32_C(0x00000000)},
-    {UINT64_C(0x8000000000000000), UINT32_C(0x80000000)},
-    {UINT64_C(0x3ff0000010000000), UINT32_C(0x3f800000)},
-    {UINT64_C(0x3ff0000010000001), UINT32_C(0x3f800001)},
-    {UINT64_C(0x3ff0000030000000), UINT32_C(0x3f800002)},
-    {UINT64_C(0x36a0000000000000), UINT32_C(0x00000001)},
-    {UINT64_C(0xb6a0000000000000), UINT32_C(0x80000001)},
-    {UINT64_C(0x3690000000000000), UINT32_C(0x00000000)},
-    {UINT64_C(0xb690000000000000), UINT32_C(0x80000000)},
-    {UINT64_C(0x3690000000000001), UINT32_C(0x00000001)},
-    {UINT64_C(0x3810000000000000), UINT32_C(0x00800000)},
-    {UINT64_C(0x47efffffe0000000), UINT32_C(0x7f7fffff)},
-    {UINT64_C(0xc7efffffe0000000), UINT32_C(0xff7fffff)}
+/* Exact binary64 values deliberately include low bits that native float
+ * storage could not retain, binary64 subnormals, and values beyond FLT_MAX. */
+static const uint64_t vectors[] = {
+    UINT64_C(0x0000000000000000),
+    UINT64_C(0x8000000000000000),
+    UINT64_C(0x3ff0000010000000),
+    UINT64_C(0x3ff0000010000001),
+    UINT64_C(0x3ff0000030000000),
+    UINT64_C(0x36a0000000000000),
+    UINT64_C(0xb6a0000000000000),
+    UINT64_C(0x0000000000000001),
+    UINT64_C(0x8000000000000001),
+    UINT64_C(0x0010000000000000),
+    UINT64_C(0x47efffffe0000001),
+    UINT64_C(0x47f0000000000000),
+    UINT64_C(0x7fefffffffffffff),
+    UINT64_C(0xffefffffffffffff),
+    UINT64_C(0x4170000004000000),
 };
 
 /*
@@ -153,8 +151,8 @@ static const s_legacy_float_vector vectors[] = {
 static void dc_legacy_initialize(ScriptVariant arguments[LEGACY_ARGUMENT_COUNT],
     ScriptVariant *pointers[LEGACY_ARGUMENT_COUNT])
 {
-    static const uint32_t seed[] = {
-        UINT32_C(0x41000000), UINT32_C(0x41800000), UINT32_C(0x42000000)
+    static const uint64_t seed[] = {
+        UINT64_C(0x4020000000000000), UINT64_C(0x4030000000000000), UINT64_C(0x4040000000000000)
     };
     size_t index;
 
@@ -217,7 +215,7 @@ static void dc_legacy_property_cases(void)
             for(components = 1; components <= (vector_property ? LEGACY_VECTOR_COMPONENTS : 1); ++components)
             {
                 ScriptVariant arguments[LEGACY_ARGUMENT_COUNT], *pointers[LEGACY_ARGUMENT_COUNT], *output = &result;
-                float *destinations[LEGACY_VECTOR_COMPONENTS];
+                simulation_real_t *destinations[LEGACY_VECTOR_COMPONENTS];
                 int component;
                 dc_legacy_initialize(arguments, pointers);
                 arguments[1].lVal = properties[property_index];
@@ -234,9 +232,9 @@ static void dc_legacy_property_cases(void)
                 }
                 for(component = 0; component < components; ++component)
                 {
-                    const s_legacy_float_vector *vector = &vectors[(vector_index + (size_t)component) % (sizeof(vectors) / sizeof(vectors[0]))];
-                    dc_legacy_set_decimal(&arguments[LEGACY_FIRST_COMPONENT + component], vector->decimal);
-                    memcpy(destinations[component], &vector->native, sizeof(vector->native));
+                    const uint64_t *vector = &vectors[(vector_index + (size_t)component) % (sizeof(vectors) / sizeof(vectors[0]))];
+                    dc_legacy_set_decimal(&arguments[LEGACY_FIRST_COMPONENT + component], *vector);
+                    memcpy(destinations[component], vector, sizeof(*vector));
                 }
                 CHECK(openbor_changeentityproperty(pointers, &output, LEGACY_FIRST_COMPONENT + components) == S_OK);
                 CHECK(output == NULL);
@@ -267,14 +265,14 @@ static void dc_legacy_toss_cases(void)
         for(components = 0; components <= LEGACY_VECTOR_COMPONENTS; ++components)
         {
             ScriptVariant arguments[LEGACY_ARGUMENT_COUNT], *pointers[LEGACY_ARGUMENT_COUNT], *output = &result;
-            uint32_t expected[LEGACY_VECTOR_COMPONENTS] = {0};
+            uint64_t expected[LEGACY_VECTOR_COMPONENTS] = {0};
             int component;
             dc_legacy_initialize(arguments, pointers);
             for(component = 0; component < components; ++component)
             {
-                const s_legacy_float_vector *vector = &vectors[(vector_index + (size_t)component) % (sizeof(vectors) / sizeof(vectors[0]))];
-                dc_legacy_set_decimal(&arguments[component + 1], vector->decimal);
-                expected[component] = vector->native;
+                const uint64_t *vector = &vectors[(vector_index + (size_t)component) % (sizeof(vectors) / sizeof(vectors[0]))];
+                dc_legacy_set_decimal(&arguments[component + 1], *vector);
+                expected[component] = *vector;
             }
             memcpy(&expected_actor.velocity.x, &expected[1], sizeof(expected[1]));
             memcpy(&expected_actor.velocity.z, &expected[2], sizeof(expected[2]));
@@ -292,18 +290,18 @@ static void dc_legacy_toss_cases(void)
  * Function: dc_legacy_integer_route
  * Author: Damon V. Caskey
  * Date: 2026-12-03
- * Purpose: Preserve the legacy two-stage rounding of a large integer input.
+ * Purpose: Preserve one defined binary64 promotion of a large integer input.
  * Parameters: None.
  * Returns: Nothing; position and toss both retain integer-to-decimal promotion.
  */
 static void dc_legacy_integer_route(void)
 {
     ScriptVariant arguments[LEGACY_ARGUMENT_COUNT], *pointers[LEGACY_ARGUMENT_COUNT], *output = &result;
-    uint32_t expected_bits = UINT32_C(0x5f000000), zero_bits = 0;
+    uint64_t expected_bits = UINT64_C(0x43e0000010000000), zero_bits = 0;
     s_native_float_test_environment environment = dc_native_float_test_environment();
 
-    /* This is one integer unit above a float halfway point. The established
-     * decimal promotion first removes that unit, making the float tie even. */
+    /* This integer is one unit above a binary32 halfway point. Simulation
+     * keeps its binary64 promotion; no second rounding removes its low bits. */
     dc_legacy_initialize(arguments, pointers);
     arguments[1].lVal = _ep_x;
     arguments[2].vt = VT_UINTEGER64;
@@ -352,7 +350,7 @@ static void dc_legacy_rejections(void)
             arguments[1].lVal = operation == 0 ? _ep_position : _ep_velocity;
             for(index = 0; index < LEGACY_VECTOR_COMPONENTS; ++index)
             {
-                dc_legacy_set_decimal(&arguments[first + index], vectors[index + 2].decimal);
+                dc_legacy_set_decimal(&arguments[first + index], vectors[index + 2]);
             }
             arguments[first + component].vt = VT_PTR;
             arguments[first + component].ptrVal = &actor;
@@ -372,13 +370,13 @@ static void dc_legacy_rejections(void)
  * Function: dc_legacy_fatal_cases
  * Author: Damon V. Caskey
  * Date: 2026-12-03
- * Purpose: Prove out-of-range and nonfinite late components fail before publication.
+ * Purpose: Prove nonfinite late components fail before publication.
  * Parameters: None; child processes inherit the current floating environment.
  * Returns: Nothing; diagnostics must identify the failing operation/component.
  */
 static void dc_legacy_fatal_cases(void)
 {
-    static const uint64_t invalid[] = {UINT64_C(0x47efffffe0000001), UINT64_C(0x7ff0000000000001)};
+    static const uint64_t invalid[] = {UINT64_C(0x7ff0000000000000), UINT64_C(0x7ff0000000000001)};
     int operation;
     size_t invalid_index;
     for(operation = 0; operation < 3; ++operation)
@@ -402,7 +400,7 @@ static void dc_legacy_fatal_cases(void)
                 arguments[1].lVal = operation == 0 ? _ep_position : _ep_velocity;
                 for(component = 0; component < LEGACY_VECTOR_COMPONENTS; ++component)
                 {
-                    dc_legacy_set_decimal(&arguments[first + component], vectors[component + 2].decimal);
+                    dc_legacy_set_decimal(&arguments[first + component], vectors[component + 2]);
                 }
                 dc_legacy_set_decimal(&arguments[first + 2], invalid[invalid_index]);
                 fatal_pending = 1;
@@ -456,7 +454,7 @@ static void dc_legacy_handle_cases(void)
     CHECK(ScriptVariant_SetEntity(&retained, &actor) == S_OK);
     memcpy(&arguments[0], &retained, sizeof(retained));
     {
-        uint32_t zero_bits = 0;
+        uint64_t zero_bits = 0;
         memcpy(&expected_actor.velocity.x, &zero_bits, sizeof(zero_bits));
         memcpy(&expected_actor.velocity.z, &zero_bits, sizeof(zero_bits));
     }
@@ -517,7 +515,7 @@ static void dc_legacy_environment(void)
  * Function: main
  * Author: Damon V. Caskey
  * Date: 2026-12-03
- * Purpose: Run production legacy native-float regression coverage.
+ * Purpose: Run production legacy binary64 simulation regression coverage.
  * Parameters: None.
  * Returns: Zero after all representation, atomicity, and handle checks pass.
  */
@@ -526,7 +524,7 @@ int main(void)
     unsigned environments = dc_native_float_test_visit_environments(dc_legacy_environment);
     CHECK(fatal_cases == environments * 6);
     StrCache_Clear();
-    printf("Legacy native float checks passed: %u accepted, %u rejected, %u fatal guards, %u checks, %u environments.\n",
+    printf("Legacy simulation decimal checks passed: %u accepted, %u rejected, %u fatal guards, %u checks, %u environments.\n",
         accepted, rejected, fatal_cases, checks, environments);
     return 0;
 }

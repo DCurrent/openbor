@@ -20,6 +20,8 @@ if [[ -n ${OPENBOR_TEST_LDFLAGS:-} ]]; then
     read -r -a test_extra_links <<< "$OPENBOR_TEST_LDFLAGS"
     test_links+=("${test_extra_links[@]}")
 fi
+# Match the production simulation contract after any caller-supplied flags.
+test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 if [[ -n ${OPENBOR_TEST_SDL_CFLAGS:-} ]]; then
     read -r -a test_sdl_flags <<< "$OPENBOR_TEST_SDL_CFLAGS"
 else

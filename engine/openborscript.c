@@ -36,7 +36,7 @@
 #include "scriptcommon.h"
 #include "gpu.h"
 #include "depthmap.h"
-#include "NativeFloat.h"
+#include "ScriptDecimal.h"
 #include <float.h>
 #include <limits.h>
 #include <stdint.h>
@@ -159,22 +159,22 @@ extern int current_set;
 extern int current_level;
 extern int current_stage;
 extern int timevar;
-extern float   bgtravelled;
-extern float   vbgtravelled;
+extern simulation_real_t   bgtravelled;
+extern simulation_real_t   vbgtravelled;
 extern int traveltime;
 extern int texttime;
 extern int timetoshow;
 extern int is_total_timeover;
 extern int showgo;
-extern float   advancex;
-extern float   advancey;
-extern float   scrolldx;
-extern float   scrolldy;
-extern float   scrollminz;
-extern float   scrollmaxz;
-extern float   blockade;
-extern float   scrollminx;
-extern float   scrollmaxx;
+extern simulation_real_t   advancex;
+extern simulation_real_t   advancey;
+extern simulation_real_t   scrolldx;
+extern simulation_real_t   scrolldy;
+extern simulation_real_t   scrollminz;
+extern simulation_real_t   scrollmaxz;
+extern simulation_real_t   blockade;
+extern simulation_real_t   scrollminx;
+extern simulation_real_t   scrollmaxx;
 extern s_videomodes videomodes;
 extern int  panel_height;
 extern char branch_name[MAX_NAME_LEN + 1];
@@ -5913,24 +5913,23 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
 
 //changeentityproperty(pentity, propname, value1[ ,value2, value3, ...]);
 /*
- * Function: dc_native_float_argument
+ * Function: dc_simulation_real_argument
  * Author: Damon V. Caskey
  * Date: 2026-12-03
- * Purpose: Stage one legacy native float argument without changing live storage.
- * Parameters: value is the script argument; operation identifies its component;
- *             native_bits receives a validated binary32 representation.
- * Returns: S_OK after conversion, E_FAIL for a wrong type; nonfinite and
- *          out-of-range numbers use the existing fatal numeric diagnostic.
+ * Purpose: Stage a finite binary64 argument before publishing simulation state.
+ * Parameters: value is the script argument; operation names the component;
+ *             native_bits receives the validated simulation representation.
+ * Returns: S_OK after conversion, E_FAIL for a wrong type; nonfinite numbers
+ *          use the existing fatal numeric diagnostic before any live write.
  */
-static HRESULT dc_native_float_argument(ScriptVariant *value,
-    const char *operation, uint32_t *native_bits)
+static HRESULT dc_simulation_real_argument(ScriptVariant *value,
+    const char *operation, uint64_t *native_bits)
 {
     DOUBLE promoted;
     uint64_t decimal_bits;
-    NativeFloatStatus status;
 
-    /* Preserve the established integer-to-decimal promotion before narrowing.
-     * Wrong types reject the whole caller operation without publishing a value. */
+    /* Integer arguments retain their defined promotion to the script decimal
+     * carrier. Decimal arguments already have the exact simulation format. */
     if(FAILED(ScriptVariant_DecimalValue(value, &promoted)))
     {
         printf("Script error: %s requires an integer or decimal component; "
@@ -5938,18 +5937,15 @@ static HRESULT dc_native_float_argument(ScriptVariant *value,
         return E_FAIL;
     }
     memcpy(&decimal_bits, &promoted, sizeof(decimal_bits));
-    status = NativeFloat_Narrow(decimal_bits, native_bits);
-    if(status != NATIVE_FLOAT_OK)
+    if(!ScriptDecimal_IsFinite(decimal_bits))
     {
-        /* The numeric diagnostic includes the operation, original variant
-         * type, and value. No entity or result bytes have changed yet. */
+        /* Report the original value and component before a caller can modify
+         * even the first coordinate of a multi-component operation. */
         ScriptVariant_NumericError(operation,
-            status == NATIVE_FLOAT_NONFINITE
-                ? "native float component must be finite"
-                : "native float component exceeds the finite binary32 range",
-            value, NULL);
+            "simulation component must be a finite binary64 value", value, NULL);
         return E_FAIL;
     }
+    *native_bits = decimal_bits;
     return S_OK;
 }
 
@@ -7378,13 +7374,13 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     }
     case _ep_position:
     {
-        uint32_t position_x, position_z, position_y;
+        uint64_t position_x, position_z, position_y;
 
         /* Keep the legacy x,z,y argument order. Validate every supplied axis
          * before changing any position field, and retain omitted components. */
-        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty position.x", &position_x)) ||
-           (paramCount >= 4 && FAILED(dc_native_float_argument(varlist[3], "changeentityproperty position.z", &position_z))) ||
-           (paramCount >= 5 && FAILED(dc_native_float_argument(varlist[4], "changeentityproperty position.y", &position_y))))
+        if(FAILED(dc_simulation_real_argument(varlist[2], "changeentityproperty position.x", &position_x)) ||
+           (paramCount >= 4 && FAILED(dc_simulation_real_argument(varlist[3], "changeentityproperty position.z", &position_z))) ||
+           (paramCount >= 5 && FAILED(dc_simulation_real_argument(varlist[4], "changeentityproperty position.y", &position_y))))
         {
             goto changeentityproperty_error;
         }
@@ -7401,8 +7397,8 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     }
     case _ep_x:
     {
-        uint32_t position_x;
-        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty x", &position_x)))
+        uint64_t position_x;
+        if(FAILED(dc_simulation_real_argument(varlist[2], "changeentityproperty x", &position_x)))
         {
             goto changeentityproperty_error;
         }
@@ -7411,8 +7407,8 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     }
     case _ep_z:
     {
-        uint32_t position_z;
-        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty z", &position_z)))
+        uint64_t position_z;
+        if(FAILED(dc_simulation_real_argument(varlist[2], "changeentityproperty z", &position_z)))
         {
             goto changeentityproperty_error;
         }
@@ -7422,8 +7418,8 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     case _ep_a:
     case _ep_y:
     {
-        uint32_t position_y;
-        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty y/a", &position_y)))
+        uint64_t position_y;
+        if(FAILED(dc_simulation_real_argument(varlist[2], "changeentityproperty y/a", &position_y)))
         {
             goto changeentityproperty_error;
         }
@@ -8060,12 +8056,12 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     }
     case _ep_velocity:
     {
-        uint32_t velocity_x, velocity_z, velocity_y;
+        uint64_t velocity_x, velocity_z, velocity_y;
 
         /* Stage all requested velocity components before the first write. */
-        if(FAILED(dc_native_float_argument(varlist[2], "changeentityproperty velocity.x", &velocity_x)) ||
-           (paramCount >= 4 && FAILED(dc_native_float_argument(varlist[3], "changeentityproperty velocity.z", &velocity_z))) ||
-           (paramCount >= 5 && FAILED(dc_native_float_argument(varlist[4], "changeentityproperty velocity.y", &velocity_y))))
+        if(FAILED(dc_simulation_real_argument(varlist[2], "changeentityproperty velocity.x", &velocity_x)) ||
+           (paramCount >= 4 && FAILED(dc_simulation_real_argument(varlist[3], "changeentityproperty velocity.z", &velocity_z))) ||
+           (paramCount >= 5 && FAILED(dc_simulation_real_argument(varlist[4], "changeentityproperty velocity.y", &velocity_y))))
         {
             goto changeentityproperty_error;
         }
@@ -8154,13 +8150,13 @@ changeentityproperty_error:
  * Parameters: varlist contains entity, optional height, speedx, speedz; omitted
  *             numeric arguments are positive zero. pretvar receives integer one.
  * Returns: S_OK after the toss; E_FAIL for invalid arguments, with no entity or
- *          result-value writes. Nonfinite/range failures use numeric diagnostics.
+ *          result-value writes. Nonfinite failures use numeric diagnostics.
  */
 HRESULT openbor_tossentity(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     entity *ent = NULL;
-    uint32_t height_bits = 0, speed_x_bits = 0, speed_z_bits = 0;
-    float height;
+    uint64_t height_bits = 0, speed_x_bits = 0, speed_z_bits = 0;
+    simulation_real_t height;
 
     /* Verify the variant tag before reading its pointer union. Legacy raw
      * entity handles remain valid; supplied lifetime tags must still resolve. */
@@ -8181,14 +8177,14 @@ HRESULT openbor_tossentity(ScriptVariant **varlist , ScriptVariant **pretvar, in
 
     /* Stage all supplied values. A bad later component must not leave an
      * earlier velocity write or a misleading successful return value behind. */
-    if((paramCount >= 2 && FAILED(dc_native_float_argument(varlist[1], "tossentity height", &height_bits))) ||
-       (paramCount >= 3 && FAILED(dc_native_float_argument(varlist[2], "tossentity speedx", &speed_x_bits))) ||
-       (paramCount >= 4 && FAILED(dc_native_float_argument(varlist[3], "tossentity speedz", &speed_z_bits))))
+    if((paramCount >= 2 && FAILED(dc_simulation_real_argument(varlist[1], "tossentity height", &height_bits))) ||
+       (paramCount >= 3 && FAILED(dc_simulation_real_argument(varlist[2], "tossentity speedx", &speed_x_bits))) ||
+       (paramCount >= 4 && FAILED(dc_simulation_real_argument(varlist[3], "tossentity speedz", &speed_z_bits))))
     {
         goto toss_error;
     }
 
-    /* Publish only validated binary32 values, then run the native toss and
+    /* Publish only validated binary64 values, then run the native toss and
      * return success. The engine's numeric scope controls the native physics. */
     memcpy(&ent->velocity.x, &speed_x_bits, sizeof(speed_x_bits));
     memcpy(&ent->velocity.z, &speed_z_bits, sizeof(speed_z_bits));
@@ -10485,7 +10481,7 @@ int changesyspropertybyindex(int index, ScriptVariant *value)
 
         if(SUCCEEDED(ScriptVariant_DecimalValue(value, &dbltemp)))
         {
-            advancex = (float)dbltemp;
+            advancex = (simulation_real_t)dbltemp;
         }
         break;
 
@@ -10539,9 +10535,9 @@ HRESULT openbor_checkhole(ScriptVariant **varlist , ScriptVariant **pretvar, int
             return S_OK;
         }
 
-        (*pretvar)->lVal = (LONG)(checkhole_in((float)x, (float)z, (float)a) && checkwall_index((float)x, (float)z) < 0);
+        (*pretvar)->lVal = (LONG)(checkhole_in((simulation_real_t)x, (simulation_real_t)z, (simulation_real_t)a) && checkwall_index((simulation_real_t)x, (simulation_real_t)z) < 0);
     }
-    else (*pretvar)->lVal = (LONG)(checkhole((float)x, (float)z) && checkwall_index((float)x, (float)z) < 0);
+    else (*pretvar)->lVal = (LONG)(checkhole((simulation_real_t)x, (simulation_real_t)z) && checkwall_index((simulation_real_t)x, (simulation_real_t)z) < 0);
 
     return S_OK;
 }
@@ -10573,7 +10569,7 @@ HRESULT openbor_checkholeindex(ScriptVariant **varlist , ScriptVariant **pretvar
         return S_OK;
     }
 
-    if ( checkwall_index((float)x, (float)z) < 0 )
+    if ( checkwall_index((simulation_real_t)x, (simulation_real_t)z) < 0 )
     {
         if ( paramCount >= 3 )
         {
@@ -10583,9 +10579,9 @@ HRESULT openbor_checkholeindex(ScriptVariant **varlist , ScriptVariant **pretvar
                 return S_OK;
             }
 
-            (*pretvar)->lVal = (LONG)checkholeindex_in((float)x, (float)z, (float)a);
+            (*pretvar)->lVal = (LONG)checkholeindex_in((simulation_real_t)x, (simulation_real_t)z, (simulation_real_t)a);
         }
-        else (*pretvar)->lVal = (LONG)checkhole_index((float)x, (float)z);
+        else (*pretvar)->lVal = (LONG)checkhole_index((simulation_real_t)x, (simulation_real_t)z);
     }
 
     return S_OK;
@@ -10597,7 +10593,7 @@ HRESULT openbor_checkbase(ScriptVariant **varlist , ScriptVariant **pretvar, int
     ScriptVariant *arg = NULL;
     DOUBLE x, z, y;
     entity *ent = NULL;
-    float base = -1.0f;
+    simulation_real_t base = -1.0;
 
     if(paramCount < 3)
     {
@@ -10638,7 +10634,7 @@ HRESULT openbor_checkbase(ScriptVariant **varlist , ScriptVariant **pretvar, int
         ent = (entity *)arg->ptrVal; //retrieve the entity
     }
 
-    if((base = checkbase((float)x, (float)z, (float)y, ent)) >= 0)
+    if((base = checkbase((simulation_real_t)x, (simulation_real_t)z, (simulation_real_t)y, ent)) >= 0)
     {
         (*pretvar)->dblVal = (DOUBLE)base;
     }
@@ -10651,7 +10647,7 @@ HRESULT openbor_checkwall(ScriptVariant **varlist , ScriptVariant **pretvar, int
     ScriptVariant *arg = NULL;
     DOUBLE x, z, y;
     int wall;
-    float h = T_MAX_CHECK_ALTITUDE;
+    simulation_real_t h = T_MAX_CHECK_ALTITUDE;
 
     if(paramCount < 2)
     {
@@ -10681,10 +10677,10 @@ HRESULT openbor_checkwall(ScriptVariant **varlist , ScriptVariant **pretvar, int
         {
             return S_OK;
         }
-        h = (float)y;
+        h = (simulation_real_t)y;
     }
 
-    if((wall = checkwall_below((float)x, (float)z, (float)h)) >= 0)
+    if((wall = checkwall_below((simulation_real_t)x, (simulation_real_t)z, (simulation_real_t)h)) >= 0)
     {
         (*pretvar)->dblVal = (DOUBLE)level->walls[wall].height;
     }
@@ -10697,7 +10693,7 @@ HRESULT openbor_checkwallindex(ScriptVariant **varlist , ScriptVariant **pretvar
     ScriptVariant *arg = NULL;
     DOUBLE x, z, y;
     int wall;
-    float h = 100000;
+    simulation_real_t h = 100000;
 
     if(paramCount < 2)
     {
@@ -10727,10 +10723,10 @@ HRESULT openbor_checkwallindex(ScriptVariant **varlist , ScriptVariant **pretvar
         {
             return S_OK;
         }
-        h = (float)arg->dblVal;
+        h = (simulation_real_t)arg->dblVal;
     }
 
-    if((wall = checkwall_below((float)x, (float)z, (float)h)) >= 0)
+    if((wall = checkwall_below((simulation_real_t)x, (simulation_real_t)z, (simulation_real_t)h)) >= 0)
     {
         (*pretvar)->lVal = (LONG)wall;
     }
@@ -10772,7 +10768,7 @@ HRESULT openbor_checkplatformbelow(ScriptVariant **varlist , ScriptVariant **pre
         return S_OK;
     }
 
-    return ScriptVariant_SetEntity(*pretvar, check_platform_below((float)x, (float)z, (float)a, NULL));
+    return ScriptVariant_SetEntity(*pretvar, check_platform_below((simulation_real_t)x, (simulation_real_t)z, (simulation_real_t)a, NULL));
 }
 
 //checkplatformabove(x,z,a), find a lowest platform above this altitude
@@ -10810,7 +10806,7 @@ HRESULT openbor_checkplatformabove(ScriptVariant **varlist , ScriptVariant **pre
         return S_OK;
     }
 
-    return ScriptVariant_SetEntity(*pretvar, check_platform_above((float)x, (float)z, (float)a, NULL));
+    return ScriptVariant_SetEntity(*pretvar, check_platform_above((simulation_real_t)x, (simulation_real_t)z, (simulation_real_t)a, NULL));
 }
 
 //checkplatformbetween(x,z,a_min,a_max), find the first platform between these 2 altitudes
@@ -10854,7 +10850,7 @@ HRESULT openbor_checkplatformbetween(ScriptVariant **varlist , ScriptVariant **p
         return S_OK;
     }
 
-    return ScriptVariant_SetEntity(*pretvar, check_platform_between((float)x, (float)z, (float)amin, (float)amax, NULL));
+    return ScriptVariant_SetEntity(*pretvar, check_platform_between((simulation_real_t)x, (simulation_real_t)z, (simulation_real_t)amin, (simulation_real_t)amax, NULL));
 }
 
 //checkbasemap(x,z), return basemap height (float)
@@ -10916,7 +10912,7 @@ HRESULT openbor_checkbasemapindex(ScriptVariant **varlist , ScriptVariant **pret
         return S_OK;
     }
 
-    (*pretvar)->dblVal = (DOUBLE)check_basemap_index((float)x, (float)z);
+    (*pretvar)->dblVal = (DOUBLE)check_basemap_index((simulation_real_t)x, (simulation_real_t)z);
 
     return S_OK;
 }
@@ -11193,7 +11189,7 @@ HRESULT openbor_getfilestreamargument(ScriptVariant **varlist , ScriptVariant **
     ScriptVariant_Clear(*pretvar);
 
     if(varlist[2]->vt != VT_STR) {
-        printf("You must provide a string value specifying what variable type the argument is converted to.\n Available types are: string, int, float, byte.\n");
+        printf("You must provide a string value specifying what variable type the argument is converted to.\n Available types are: string, int, simulation_real_t, byte.\n");
         return E_FAIL;
     }
 
@@ -11208,7 +11204,7 @@ HRESULT openbor_getfilestreamargument(ScriptVariant **varlist , ScriptVariant **
 
     if(stricmp(argtype, "string") != 0
         && stricmp(argtype, "int") != 0
-        && stricmp(argtype, "float") != 0) {
+        && stricmp(argtype, "simulation_real_t") != 0) {
         printf("Invalid type for argument converted to (getfilestreamargument).\n");
         return E_FAIL;
     }
@@ -11260,7 +11256,7 @@ HRESULT openbor_getfilestreamargument(ScriptVariant **varlist , ScriptVariant **
         if(!ScriptConversion_IsAccepted(ScriptVariant_TryConvert(*pretvar, VT_INTEGER, *pretvar, &info))) {
             system_conversion_error("getfilestreamargument", *pretvar, VT_INTEGER, &info);
         }
-    } else if(stricmp(argtype, "float") == 0) {
+    } else if(stricmp(argtype, "simulation_real_t") == 0) {
         ScriptConversionInfo info;
         if(!ScriptConversion_IsAccepted(ScriptVariant_TryConvert(*pretvar, VT_DECIMAL, *pretvar, &info))) {
             system_conversion_error("getfilestreamargument", *pretvar, VT_DECIMAL, &info);
@@ -11723,9 +11719,9 @@ HRESULT openbor_damageentity(ScriptVariant **varlist , ScriptVariant **pretvar, 
         atk.attack_drop = drop;
         if(drop)
         {
-            atk.dropv.y = (float)DEFAULT_ATK_DROPV_Y;
-            atk.dropv.x = (float)DEFAULT_ATK_DROPV_X;
-            atk.dropv.z = (float)DEFAULT_ATK_DROPV_Z;
+            atk.dropv.y = (simulation_real_t)DEFAULT_ATK_DROPV_Y;
+            atk.dropv.x = (simulation_real_t)DEFAULT_ATK_DROPV_X;
+            atk.dropv.z = (simulation_real_t)DEFAULT_ATK_DROPV_Z;
         }
         atk.attack_type = type;
     }
@@ -11816,9 +11812,9 @@ HRESULT openbor_getcomputeddamage(ScriptVariant **varlist , ScriptVariant **pret
     atk.attack_force = force;
     atk.attack_drop = drop;
     if(drop) {
-        atk.dropv.y = (float)DEFAULT_ATK_DROPV_Y;
-        atk.dropv.x = (float)DEFAULT_ATK_DROPV_X;
-        atk.dropv.z = (float)DEFAULT_ATK_DROPV_Z;
+        atk.dropv.y = (simulation_real_t)DEFAULT_ATK_DROPV_Y;
+        atk.dropv.x = (simulation_real_t)DEFAULT_ATK_DROPV_X;
+        atk.dropv.z = (simulation_real_t)DEFAULT_ATK_DROPV_Z;
     }
     atk.attack_type = type;
     
@@ -12534,9 +12530,9 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
     LONG ltemp = 0;
     entity *ent;
     char *name = NULL;
-	float x = 0;
-	float z = 0; 
-	float a = 0;
+	simulation_real_t x = 0;
+	simulation_real_t z = 0;
+	simulation_real_t a = 0;
     e_direction direction = DIRECTION_LEFT;
 	e_projectile_type type = PROJECTILE_TYPE_KNIFE;
     int map = 0;
@@ -12640,7 +12636,7 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
 	// X offset.
 	if(paramCount >= 2 && SUCCEEDED(ScriptVariant_DecimalValue(varlist[1], &temp)))
 	{
-        x = (float)temp;        
+        x = (simulation_real_t)temp;
     }
     else if(relative)
     {
@@ -12654,7 +12650,7 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
 	// Z offset.
     if(paramCount >= 3 && SUCCEEDED(ScriptVariant_DecimalValue(varlist[2], &temp)))
     {
-        z = (float)temp;
+        z = (simulation_real_t)temp;
     }
     else if(relative)
     {
@@ -12667,7 +12663,7 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
 	// Y offset.
     if(paramCount >= 4 && SUCCEEDED(ScriptVariant_DecimalValue(varlist[3], &temp)))
     {
-        a = (float)temp;        
+        a = (simulation_real_t)temp;
     }
     else if(relative)
     {
@@ -17149,7 +17145,7 @@ pickup_error:
 HRESULT openbor_waypoints(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
 {
     int num, i;
-	s_axis_plane_lateral_float *wp = NULL;
+	s_axis_plane_lateral_real *wp = NULL;
     DOUBLE x, z;
 
     entity *e;
@@ -17187,8 +17183,8 @@ HRESULT openbor_waypoints(ScriptVariant **varlist , ScriptVariant **pretvar, int
                 goto wp_error;
             }
 
-            wp[num - i - 1].x = (float)x;
-            wp[num - i - 1].z = (float)z;
+            wp[num - i - 1].x = (simulation_real_t)x;
+            wp[num - i - 1].z = (simulation_real_t)z;
         }
         if(e->numwaypoints)
         {

@@ -1,14 +1,92 @@
-# Native numerical execution and float storage contract
+# Native numerical execution and storage contract
 
-Native entity physics and other engine C calculations execute inside a defined
-floating-point profile. Script/native field conversions use an additional
-integer-only encoding contract. These cover different sources of variation:
-the execution profile controls hardware arithmetic, while the conversion core
-defines values crossing the binary64 script / binary32 native storage boundary.
+Authoritative fractional game state uses IEEE binary64 through the fixed
+`simulation_real_t` type in `engine/source/simulation_types.h`. Script decimals,
+entity motion and terrain queries therefore retain the same representation.
+Native C calculations execute inside a defined floating-point profile. Compact
+presentation properties retain a separate binary32 conversion contract.
 
 This is one requirement for repeatable simulation. It does not certify complete
 cross-platform rollback. Host math-library functions, unchecked legacy numeric
 domains, state ownership and external effects still need their own contracts.
+
+## Authoritative binary64 state
+
+`simulation_real_t` is always `double`, with compile-time checks for the
+supported binary64 representation. Precision is not a platform or module
+option. Script `VT_DECIMAL` remains the one ordinary floating-point carrier;
+this migration introduces no script binary32 type or declaration enforcement.
+
+The migration covers entity position, velocity, movement accumulators,
+base/support heights, model movement and combat factors, attack/projectile
+vectors, native spawn coordinates, platform coordinates, hole/wall geometry,
+basemap samples, AI/pathfinding coordinates, and world scrolling state. Their
+connected parameters, temporary values, allocation strides and checkpoint
+images use the same representation. Enhanced frame-delay calculations now use
+binary64 instead of platform-dependent `long double`, retaining their existing
+behavior flags, caps and finite integer result domain.
+
+Terrain movement computes one binary64 endpoint for support queries, retained
+entity coordinates and event paths. Ordinary binary64 coordinate rounding is
+still accounted for when deciding whether a requested move was blocked. The
+former extra binary32 rounding step is gone.
+
+Mapped simulation decimal fields carry `PROPERTY_ACCESS_CONFIG_BINARY64` in
+their native property metadata. Reads copy all eight representation bytes,
+including signed zero, subnormals and nonfinite encodings, without evaluating
+them. Writes promote integer inputs to the existing script decimal carrier,
+reject nonfinite values, then copy the binary64 representation. Validation
+precedes both the write and checkpoint resource notification. Finite values
+above `FLT_MAX` no longer fail merely because of the previous storage width.
+Storage acceptance does not establish every subsequent physics consumer's
+valid numerical domain.
+
+The legacy `changeentityproperty()` position, `x`, `z`, `a`/`y` and velocity
+branches stage binary64 representations before publication. Position and
+velocity keep their argument order **x, z, y**. Omitted components keep their
+prior values; an invalid later component cannot partly update the vector.
+`tossentity()` similarly stages height and lateral speeds before modifying
+velocity or invoking native toss. Omitted toss numbers retain positive zero.
+Invalid types return failure with a diagnostic; nonfinite inputs use the
+existing numeric-error path before mutation.
+
+Existing script axis functions whose names end in `_float_property` retain
+those public names. Their native principal and lateral axis objects now use
+binary64. CPU layer ratio vectors share that axis representation; GPU vertex
+buffers, drawmethod presentation fields, music fades and video scaling retain
+their existing storage formats.
+
+### Authoring and native fractional RNG
+
+The historical `getValidFloat()` authoring helper now parses numeric text
+directly through the deterministic binary64 parser. Complete numeric grammar
+is required; a numeric prefix followed by garbage is rejected. Diagnostics
+identify the source file, command, argument and parser reason before shutdown.
+Missing or empty optional arguments still yield zero. A trailing `%` retains
+percentage scaling by binary64 `100.0`. No host `atof()` or intermediate
+binary32 value participates.
+
+Native `randf()` retains the gameplay generator, one-draw behavior and
+ten-thousand-bucket selection. It now forms a binary64 fraction by dividing the
+selected bucket by `10000.0`, then multiplies by the requested endpoint. This
+order avoids overflowing a reciprocal for tiny finite endpoints. A zero
+endpoint still consumes no draw. Fractional results change from the previous
+binary32 calculation, while the underlying integer RNG sequence is unchanged.
+
+### Layout and compatibility
+
+Widened native structures and retained checkpoint images consume more memory.
+Waypoints and basemap samples allocate by their actual element type. Basemap
+regeneration validates grid dimensions and coordinate bounds, checks allocation
+products, and stages correctly sized replacement storage before retiring the
+resource generation or publishing it. Empty grids and one-column grids have
+defined behavior.
+
+Removing binary32 rounding changes simulation results. Input recordings do not
+encode native structure layouts, but identical input alone does not promise
+identical outcomes across different engine numerical contracts. Native
+checkpoints remain in-process owners for their original build and lifetimes;
+they are not a portable serialization format.
 
 ## Execution profile
 
@@ -119,7 +197,8 @@ on rejection. Null output is an invalid argument before value classification.
 floating storage boundaries so unaligned fields and signaling NaNs do not
 require a floating-point load/conversion.
 
-Generic mapped `VT_DECIMAL` properties use this core for reads and writes.
+Mapped `VT_DECIMAL` properties without the binary64 storage flag use this core
+for their retained binary32 presentation reads and writes.
 Integer inputs retain their existing two-stage promotion: the script integer
 first becomes a nearest/even binary64 value, then that value narrows to
 binary32. Direct integer-to-binary32 rounding would change some existing large
@@ -128,17 +207,6 @@ integer results, so this contract does not substitute it.
 Conversion validation precedes both the native field write and any checkpoint
 resource notification. Rejection cannot partly write a field, overwrite its
 neighbors or advance a resource generation for an attempted write.
-
-The legacy `changeentityproperty()` position, `x`, `z`, `a`/`y` and velocity
-branches use the same narrowing rule. Position and velocity keep their legacy
-argument order **x, z, y**. Omitted components keep their prior values. Every
-supplied component is staged before publication; an invalid later component
-cannot leave an earlier component changed.
-
-`tossentity()` stages height and both lateral speeds before writing velocity
-or calling the native toss helper. Omitted numbers retain their existing
-positive-zero defaults. Invalid types return failure with a diagnostic;
-nonfinite or out-of-range numbers use the existing numeric-error path.
 
 ## Compiler and platform requirements
 
@@ -177,6 +245,13 @@ bash tests/run_native_numeric_tests.sh
 bash tests/run_native_float_tests.sh
 python3 tests/generate_native_float_vectors.py --check
 ```
+
+Run `bash tests/run_simulation_real_tests.sh` for native binary64 authoring,
+basemap generation/resizing and enhanced frame-delay regression coverage.
+Property, entity/world checkpoint, movement/gravity and meshmap event fixtures
+also exercise fractions below binary32 resolution, including movement around
+world coordinates of `16777216`. Property tests preserve exact low bits under
+hostile floating-point environments and check unchanged state on rejection.
 
 The encoding oracle uses exact integer/rational calculations independent of
 the production conversion algorithm. It covers halfway neighbors, normal and

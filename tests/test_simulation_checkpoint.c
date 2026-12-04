@@ -194,7 +194,7 @@ static uint64_t fixture_delays[] = {1, 1, 1, 1};
 s_attack emptyattack = {0};
 const s_defense default_defense = {.factor = 1.0f,
     .damage_min = INT_MIN, .damage_max = INT_MAX};
-s_axis_principal_float default_model_dropv;
+s_axis_principal_real default_model_dropv;
 #define FIXTURE_WORLD_GLOBAL(type, name) type name;
 NATIVE_WORLD_GLOBAL_FIELDS(FIXTURE_WORLD_GLOBAL)
 #undef FIXTURE_WORLD_GLOBAL
@@ -272,10 +272,10 @@ int is_frozen(entity *object) { (void)object; return 0; }
 /* These services are outside the exercised native state paths. Unexpected
  * lifecycle/resource work fails loudly; optional script hooks are observers
  * only. The mutation functions themselves are copied from openbor.c. */
-void meshmap_events_runtime_move(entity *object, float *x, float *z)
+void meshmap_events_runtime_move(entity *object, simulation_real_t *x, simulation_real_t *z)
 { (void)object; (void)x; (void)z; CHECK(!level->meshmaps); }
 void execute_onmovea_script(entity *object) { (void)object; CHECK(0); }
-void check_link_move(float x, float z) { (void)x; (void)z; CHECK(0); }
+void check_link_move(simulation_real_t x, simulation_real_t z) { (void)x; (void)z; CHECK(0); }
 void execute_animation_script(entity *object) { CHECK(object == &fixture_entities[0]); }
 void execute_takedamage_script(entity *object, entity *other, s_attack *attack)
 { CHECK(object == &fixture_entities[0]); CHECK(other == &fixture_entities[2]); CHECK(attack->attack_force == 1); }

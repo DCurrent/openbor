@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Damon V. Caskey
 # 2026-12-03
-# Compile actual legacy float cases and toss dispatch with deterministic inputs.
+# Compile actual legacy simulation decimal cases and toss dispatch.
 set -euo pipefail
 test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$test_root"
@@ -69,7 +69,7 @@ def function(name):
     return complete_block(matches[0].start())
 
 parts = [complete_block(source.index('enum entityproperty_enum')) + ';',
-         function('dc_native_float_argument')]
+         function('dc_simulation_real_argument')]
 change_start = source.index('HRESULT openbor_changeentityproperty(')
 change = source[change_start:source.index('HRESULT openbor_tossentity(', change_start)]
 prefix = change[change.index('    *pretvar = NULL;'):change.index('    switch(propind)')]

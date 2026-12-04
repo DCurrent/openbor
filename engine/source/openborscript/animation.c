@@ -517,7 +517,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 			if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 			{
 				script_checkpoint_before_write(&handle->bounce_factor, sizeof(handle->bounce_factor));
-				handle->bounce_factor = (float)temp_float;
+				handle->bounce_factor = (simulation_real_t)temp_float;
 			}
 
 			break;
@@ -711,7 +711,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 			if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 			{
 				script_checkpoint_before_write(&handle->jumpframe.velocity.x, sizeof(handle->jumpframe.velocity.x));
-				handle->jumpframe.velocity.x = (float)temp_float;
+				handle->jumpframe.velocity.x = (simulation_real_t)temp_float;
 			}
 
 			break;
@@ -721,7 +721,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 			if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 			{
 				script_checkpoint_before_write(&handle->jumpframe.velocity.y, sizeof(handle->jumpframe.velocity.y));
-				handle->jumpframe.velocity.y = (float)temp_float;
+				handle->jumpframe.velocity.y = (simulation_real_t)temp_float;
 			}
 
 			break;
@@ -731,7 +731,7 @@ HRESULT openbor_set_animation_property(ScriptVariant **varlist, ScriptVariant **
 			if (SUCCEEDED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &temp_float)))
 			{
 				script_checkpoint_before_write(&handle->jumpframe.velocity.z, sizeof(handle->jumpframe.velocity.z));
-				handle->jumpframe.velocity.z = (float)temp_float;
+				handle->jumpframe.velocity.z = (simulation_real_t)temp_float;
 			}
 
 			break;

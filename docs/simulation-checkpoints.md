@@ -246,10 +246,13 @@ flushing settings and do not require checkpointing the floating-point
 environment.
 
 Native world execution now establishes a
-[controlled floating-point profile](native-numeric-contract.md), and mapped
-native `float` fields use bit-defined narrowing and widening. Execution scopes
-restore their caller's hardware environment; checkpoints preserve numeric
-storage without retaining arbitrary host control settings. Host math-library
+[controlled floating-point profile](native-numeric-contract.md). Authoritative
+fractional state uses binary64 consistently across scripts, native entity
+motion, terrain interfaces and retained world values. Entity and world images
+preserve the complete binary64 encodings, including signed zero and subnormals;
+compact mapped presentation fields retain bit-defined binary32 conversions.
+Execution scopes restore their caller's hardware environment; checkpoints
+preserve numeric storage without retaining arbitrary host control settings. Host math-library
 functions and unchecked legacy native domains still need separate contracts.
 The continuation fixture below checks selected native paths within one process;
 it does not certify complete cross-platform world replay. Full repeated world

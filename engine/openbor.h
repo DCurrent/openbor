@@ -19,6 +19,7 @@
 /////////////////////////////////////////////////////////////////////////////
 
 #include    <stdint.h>
+#include    "source/simulation_types.h"
 #include    "source/player_input.h"
 #include    "source/native_input.h"
 #include    "source/native_input_checkpoint.h"
@@ -1003,8 +1004,8 @@ typedef enum
 typedef enum
 {
     LEVEL_PROPERTY_AUTO_SCROLL_DIRECTION,           // int bgdir;
-    LEVEL_PROPERTY_AUTO_SCROLL_X,                   // float bgspeed;
-    LEVEL_PROPERTY_AUTO_SCROLL_Y,                   // float vbgspeed;
+    LEVEL_PROPERTY_AUTO_SCROLL_X,                   // simulation_real_t bgspeed;
+    LEVEL_PROPERTY_AUTO_SCROLL_Y,                   // simulation_real_t vbgspeed;
     LEVEL_PROPERTY_BASEMAP_COLLECTION,              // s_basemap *basemaps;
     LEVEL_PROPERTY_BASEMAP_COUNT,                   // int numbasemaps;
     LEVEL_PROPERTY_BOSS_COUNT,                      // int bossescount;
@@ -1018,7 +1019,7 @@ typedef enum
     LEVEL_PROPERTY_DAMAGE_FROM_ENEMY,               // int nohurt;
     LEVEL_PROPERTY_DAMAGE_FROM_PLAYER,              // int nohit;
     LEVEL_PROPERTY_FACING,                          // e_facing_adjust facing;
-    LEVEL_PROPERTY_GRAVITY,                         // float gravity;
+    LEVEL_PROPERTY_GRAVITY,                         // simulation_real_t gravity;
     LEVEL_PROPERTY_HOLE_COLLECTION,                 // s_terrain *holes;
     LEVEL_PROPERTY_HOLE_COUNT,                      // int numholes;
     LEVEL_PROPERTY_LAYER_BACKGROUND_DEFAULT_HANDLE, // s_layer *background;
@@ -1038,8 +1039,8 @@ typedef enum
     LEVEL_PROPERTY_LAYER_REF_COUNT,                 // int numlayersref;
     LEVEL_PROPERTY_LAYER_WATER_COLLECTION,          // s_layer **waters;
     LEVEL_PROPERTY_LAYER_WATER_COUNT,               // int numwaters;
-    LEVEL_PROPERTY_MAX_FALL_VELOCITY,               // float maxfallspeed;
-    LEVEL_PROPERTY_MAX_TOSS_VELOCITY,               // float maxtossspeed;
+    LEVEL_PROPERTY_MAX_FALL_VELOCITY,               // simulation_real_t maxfallspeed;
+    LEVEL_PROPERTY_MAX_TOSS_VELOCITY,               // simulation_real_t maxtossspeed;
     LEVEL_PROPERTY_MIRROR,                          // int mirror;
     LEVEL_PROPERTY_NAME,                            // char *name;
     LEVEL_PROPERTY_NUM_BOSSES,                      // int numbosses;
@@ -1058,11 +1059,11 @@ typedef enum
     LEVEL_PROPERTY_SCRIPT_UPDATED_LOGIC,            // Script updated_logic_script;
     LEVEL_PROPERTY_SCRIPT_UPDATED,                  // Script updated_script;
     LEVEL_PROPERTY_SCROLL_DIRECTION,                // int scrolldir;
-    LEVEL_PROPERTY_SCROLL_VELOCITY,                 // float scrollspeed;
+    LEVEL_PROPERTY_SCROLL_VELOCITY,                 // simulation_real_t scrollspeed;
     LEVEL_PROPERTY_SIZE_X,                          // int width;
     LEVEL_PROPERTY_SPAWN_COLLECTION,                // s_spawn_entry *spawnpoints;
     LEVEL_PROPERTY_SPAWN_COUNT,                     // int numspawns;
-    LEVEL_PROPERTY_SPAWN_PLAYER_COLLECTION,         // s_axis_principal_float spawn[MAX_PLAYERS];
+    LEVEL_PROPERTY_SPAWN_PLAYER_COLLECTION,         // s_axis_principal_real spawn[MAX_PLAYERS];
     LEVEL_PROPERTY_SPECIAL_DISABLE,                 // int nospecial;
     LEVEL_PROPERTY_TEXT_OBJECT_COLLECTION,          // s_textobj *textobjs;
     LEVEL_PROPERTY_TEXT_OBJECT_COUNT,               // int numtextobjs;
@@ -1952,19 +1953,23 @@ typedef struct s_meta_data
 {
     struct s_meta_data* next;
     char* string[512];
-    float decimal;
+    simulation_real_t decimal;
     int integer;
 } s_meta_data;
 
-// Caskey, Damon V.
-// 2014-01-20
-//
-// Axis - Horizontal and lateral only (float).
+/*
+ * Type: s_axis_plane_lateral_real
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Keep authoritative horizontal/lateral coordinates in binary64.
+ * Shared script-facing CPU vectors use the same representation, including
+ * layer configuration. GPU buffers retain their own compact float layouts.
+ */
 typedef struct
 {
-    float x;    // Horizontal axis.
-    float z;    // Lateral axis.
-} s_axis_plane_lateral_float;
+    simulation_real_t x;
+    simulation_real_t z;
+} s_axis_plane_lateral_real;
 
 // Caskey, Damon V.
 // 2014-01-20
@@ -1986,16 +1991,19 @@ typedef struct
     int y;      // Altitude/Vertical axis.
 } s_axis_plane_vertical_int;
 
-// Caskey, Damon V.
-// 2018-04-18
-//
-// Axis - 3D float.
+/*
+ * Type: s_axis_principal_real
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Share binary64 coordinates and velocities with script decimals.
+ * Store the authoritative value directly; renderers choose their own format.
+ */
 typedef struct
 {
-    float x;
-    float y;
-    float z;
-} s_axis_principal_float;
+    simulation_real_t x;
+    simulation_real_t y;
+    simulation_real_t z;
+} s_axis_principal_real;
 
 // Caskey, Damon V.
 // 2018-04-18
@@ -2017,8 +2025,8 @@ typedef struct
 // distance x and z for edge animation
 typedef struct
 {
-    float x;
-    float z;
+    simulation_real_t x;
+    simulation_real_t z;
 } s_edge_range;
 
 /*
@@ -2218,7 +2226,7 @@ typedef enum
 * Used so defense blockratio can overidde global
 * blockratio with simple value check.
 */
-#define DEFENSE_BLOCKRATIO_COMPATABILITY_DEFAULT -99999999.0f 
+#define DEFENSE_BLOCKRATIO_COMPATABILITY_DEFAULT -99999999.0
 
 typedef struct s_defense
 {
@@ -2227,11 +2235,11 @@ typedef struct s_defense
     int         block_damage_min;       // Minimum damage allowed after calculations, when blocking.
     int         blockpower;     // If > unblockable, this attack type is blocked.
     int         blockthreshold; // Strongest attack from this attack type that can be blocked.
-    float       blockratio;     // % of damage still taken from this attack type when blocked.
+    simulation_real_t       blockratio;     // % of damage still taken from this attack type when blocked.
     e_blocktype blocktype;      // Resource drained when attack is blocked.
     e_death_config_flags death_config_flags; // Death behavior (blinking, death animation, etc.).
-    float       factor;         // Multiplier applied to incoming damage.
-    float       knockdown;      // Multiplier applied to incoming knockdown.
+    simulation_real_t       factor;         // Multiplier applied to incoming damage.
+    simulation_real_t       knockdown;      // Multiplier applied to incoming knockdown.
     int         pain;           // Pain factor (like nopain) for defense type.
     int         damage_adjust;  // Arbitrary damage adjustment.
     int         damage_max;     // Maximum damage allowed after calculations.
@@ -2252,7 +2260,7 @@ typedef struct s_defense
 */
 typedef struct
 {
-    float factor;       // Mutiplier applied to outgoing damage.
+    simulation_real_t factor;       // Mutiplier applied to outgoing damage.
     int damage_adjust;  // Arbitrary damage adjustment.
     int damage_max;     // Maximum damage allowed after calculations.
     int damage_min;     // Minimum damage allowed after calculations. 
@@ -2306,7 +2314,7 @@ typedef struct s_attack {
     uint64_t            next_hit_time;      // pain invincible time
     uint64_t            sealtime;           // Time for seal to remain in effect.
     int                 grab_distance;      // Distance used by "grab".
-    s_axis_principal_float            dropv;              // Velocity of target if knocked down.
+    s_axis_principal_real            dropv;              // Velocity of target if knocked down.
     s_damage_on_landing damage_on_landing;  // Cause damage when target entity lands from fall.
     s_staydown          staydown;           // Modify victum's stayodwn properties.
     s_recursive_effect  *recursive;         // Set up recursive effect (dot) on hit.
@@ -2334,7 +2342,7 @@ typedef struct {
 * Space properties for pushing target away.
 */
 typedef struct s_space {
-    s_axis_principal_float push;  // Amount to push target away each update.
+    s_axis_principal_real push;  // Amount to push target away each update.
 } s_space;
 
 /*
@@ -2452,7 +2460,7 @@ typedef struct s_frame_sound_collection {
 typedef struct
 {
     int						    confirm;                    // Will engine's default hit handling be used?
-    s_axis_principal_float	    position;                   // X,Y,Z of last hit.
+    s_axis_principal_real	    position;                   // X,Y,Z of last hit.
     s_collision_instance*       collision_attack;           // Collision container for attack.
     s_attack*                   attack;                     // Attack object (has attack properties).
     s_collision_instance*       detect_collision_body;      // Collision container for body.
@@ -2497,7 +2505,7 @@ typedef struct
 {
     uint64_t  frame;      // Frame to perform action.
     int                 model_index;        // Model to spawn.
-    s_axis_principal_float            velocity;   // x,a,z velocity.
+    s_axis_principal_real            velocity;   // x,a,z velocity.
 } s_onframe_move;
 
 #define FRAME_SET_MODEL_INDEX_DEFAULT MODEL_INDEX_NONE
@@ -2554,7 +2562,7 @@ typedef struct
 typedef struct
 {    
     s_metric_range cap;
-    float factor;
+    simulation_real_t factor;
     int64_t modifier;
     s_metric_range range;
 } s_edelay;
@@ -2631,13 +2639,13 @@ typedef struct
 	int                     knife;				// ~ custknife;
 	e_projectile_offense	offense;			// ~ Offense factor source.
 	e_projectile_placement	placement;			// ~ How position applies.
-	s_axis_principal_float	position;			// ~ Location at which projectiles are spawned.
+	s_axis_principal_real	position;			// ~ Location at which projectiles are spawned.
 	int						shootframe;         // ~ Frame to throw flash.
 	int                     star;				// ~ custstar.
-	float					star_velocity[3];	// Legacy star velocity.
+	simulation_real_t					star_velocity[3];	// Legacy star velocity.
 	int						throwframe;         // ~ Frame to throw knife.
 	int						tossframe;			// ~ Frame to toss bomb/grenade.
-	s_axis_principal_float	velocity;			// ~ Throw velocity.
+	s_axis_principal_real	velocity;			// ~ Throw velocity.
 } s_projectile;
 
 // Caskey, Damon V.
@@ -2662,7 +2670,7 @@ typedef struct
 {
 	int frame;
 	e_sub_entity_placement placement;
-	s_axis_principal_float position;
+	s_axis_principal_real position;
 } s_sub_entity;
 
 /*
@@ -2743,7 +2751,7 @@ typedef struct s_child_spawn
     s_axis_principal_int    position;
     e_entity_type           projectilehit;
     entity_takedamage_function takedamage;
-    s_axis_principal_float  velocity;
+    s_axis_principal_real  velocity;
 } s_child_spawn;
 
 #define ANIMATION_BOUNCE_FACTOR_DEFAULT	4
@@ -2794,7 +2802,7 @@ typedef struct s_anim {
 	s_axis_plane_vertical_int**	offset;				    // original sprite offsets
 	s_drawmethod**				drawmethods;
 
-	float						(*platform)[8];			// Now entities can have others land on them
+	simulation_real_t						(*platform)[8];			// Now entities can have others land on them
 	
 	uint64_t					*idle;					// Allow free move
 	uint64_t					*delay;
@@ -2804,7 +2812,7 @@ typedef struct s_anim {
 	int64_t						*vulnerable;
 	int64_t						*weaponframe;           // Specify with a frame when to switch to a weapon model
 	
-	float						bounce_factor;			// On fall landing, New Y = -(old Y) / bounce_factor. ~~
+	simulation_real_t						bounce_factor;			// On fall landing, New Y = -(old Y) / bounce_factor. ~~
 
 	// Enumerated integers
 	e_anim_cancel				cancel;                 // Cancel anims with freespecial. ~~
@@ -3592,9 +3600,9 @@ typedef struct
     char *path;     // Path, so scripts can dynamically get files, sprites, sounds, etc. ~~
     int64_t score; // Points added to or deducted from the player when defeated or collected as item. ~~
     int health;     // Starting and maximum hit points. ~~ hp
-    float scroll;   // Autoscroll like panel entity. ~~
+    simulation_real_t scroll;   // Autoscroll like panel entity. ~~
     unsigned offscreenkill; // Distance allowed out of screen until killed. ~~
-    float offscreen_noatk_factor; // Subtracted from chance to attack if entity is 10 or more pixels off screen. ~~
+    simulation_real_t offscreen_noatk_factor; // Subtracted from chance to attack if entity is 10 or more pixels off screen. ~~
     int	priority; // Kill first existing entity with lower priority when trying to spawn while at max allowed. ~~
     
     int mp; // mp's variable for mpbar by tails
@@ -3643,9 +3651,9 @@ typedef struct
 
     e_run_config_flags run_config_flags; // Entity running behavior. ~~
 
-    float runspeed; // The speed the character runs at. ~~
-    float runjumpheight; // The height the character jumps when running. ~~
-	float runjumpdist; // The distance the character jumps when running. ~~
+    simulation_real_t runspeed; // The speed the character runs at. ~~
+    simulation_real_t runjumpheight; // The height the character jumps when running. ~~
+	simulation_real_t runjumpdist; // The distance the character jumps when running. ~~
     
     e_remove_config remove_config; // Config to remove entity on trigger. ~~
     int noatflash; // Flag to determine if attacking characters attack spawns a flash
@@ -3676,12 +3684,12 @@ typedef struct
     s_dust dust; //Spawn entity during certain actions.
 
     s_axis_plane_vertical_int size; // Used to set height of player in pixels
-    s_axis_principal_float speed;
+    s_axis_principal_real speed;
     
-    float pathfindstep; // UT: how long each step if the entity is trying to find a way
+    simulation_real_t pathfindstep; // UT: how long each step if the entity is trying to find a way
         
-    float jumpspeed; // normal jump foward speed, default to max(1, speed)
-    float jumpheight; // 28-12-2004	Jump height variable added per character
+    simulation_real_t jumpspeed; // normal jump foward speed, default to max(1, speed)
+    simulation_real_t jumpheight; // 28-12-2004	Jump height variable added per character
 
     e_air_control air_control; /* Mid air control options (turning, moving, etc.). */
     
@@ -3693,14 +3701,14 @@ typedef struct
 
     /* Grab variables. */
     int paingrab; // Added to grab resistance when not in pain.
-    float grabdistance; // 30-12-2004	grabdistance varirable adder per character    
+    simulation_real_t grabdistance; // 30-12-2004	grabdistance varirable adder per character
     int grab_force; /* Attacker's grab force must exceed target's grab_resistance to initiate grab. */
     int grab_resistance; /* Attacker's grab force must exceed target's grab_resistance to initiate grab. */    
-    float grabwalkspeed;
+    simulation_real_t grabwalkspeed;
     int throwdamage; // 1-14-05  adjust throw damage
     int throwframewait; // The frame victim is thrown during ANIM_THROW, added by kbandressen 10/20/06
-    float throwdist; // The distance an opponent can now be adjusted
-    float throwheight; // The height at which an opponent can now be adjusted    
+    simulation_real_t throwdist; // The distance an opponent can now be adjusted
+    simulation_real_t throwheight; // The height at which an opponent can now be adjusted
 
     e_facing_adjust facing;
     
@@ -3736,13 +3744,13 @@ typedef struct
     int mpswitch; // switch between reduce or gain mp for mpstabletype 4
     int turndelay; // turn delay
     int lifespan; // lifespan count down
-    float knockdowncount; // the knock down count for this entity
-    float attackthrottle; // how often the enemy refuse to attack
-    float attackthrottletime; // how long does the throttle status last
+    simulation_real_t knockdowncount; // the knock down count for this entity
+    simulation_real_t attackthrottle; // how often the enemy refuse to attack
+    simulation_real_t attackthrottletime; // how long does the throttle status last
     s_stealth stealth; // Invisibility to AI feature added by DC. 2011_04_05, DC: Moved to struct.
     s_edge_range edgerange; // Edge range
     int entitypushing; // entity pushing active in entity collision
-    float pushingfactor; // pushing factor in entity collision
+    simulation_real_t pushingfactor; // pushing factor in entity collision
 
     /* Faction data (hostile to, can hit, etc.). */
     s_faction faction;  
@@ -3754,7 +3762,7 @@ typedef struct
     uint64_t aiattack; // attack/defend style
 
     //----------------physical system-------------------
-    float antigravity;                    //antigravity : gravity * (1- antigravity)
+    simulation_real_t antigravity;                    //antigravity : gravity * (1- antigravity)
 
     //--------------new property for endlevel item--------
     char *branch; //level branch name
@@ -3817,7 +3825,7 @@ extern s_modelcache *model_cache;
 typedef struct
 {
     animation_id_t    animation_id;   // Jumping Animation.
-    s_axis_principal_float        velocity;       // x,a,z velocity setting.
+    s_axis_principal_real        velocity;       // x,a,z velocity setting.
 } s_jump;
 
 /*
@@ -3861,8 +3869,8 @@ typedef struct entity
 	// Resident structures.
 	s_damage_on_landing		damage_on_landing;					// ~~
 	s_bind					binding;							// Binding self to another entity. ~~
-	s_axis_principal_float	position;							// x,y,z location. ~~
-	s_axis_principal_float	velocity;							// x,y,z movement speed. ~~ 
+	s_axis_principal_real	position;							// x,y,z location. ~~
+	s_axis_principal_real	velocity;							// x,y,z movement speed. ~~
 	s_energy_state			energy_state;						// Health and MP. ~~	
     s_faction               faction;                            // Can hit, hostile to, etc.
     s_model					modeldata;							// model data copied here ~~
@@ -3877,7 +3885,7 @@ typedef struct entity
 	s_defense				*defense;							// Resistance or vulnerability to certain attack types. ~~
     s_offense               *offense;					        // Augment or reduce damage output for some attack types.
     s_model					*model;								// current model ~~
-	s_axis_plane_lateral_float *waypoints;						// Pathfinding waypoint array. ~~
+	s_axis_plane_lateral_real *waypoints;						// Pathfinding waypoint array. ~~
 	s_scripts				*scripts;							// Loaded scripts. ~~
     s_recursive_effect      *recursive_effect_collection;       // Lazily allocated recursive effect slots.. ~~
     
@@ -3900,15 +3908,15 @@ typedef struct entity
 	Varlist					*varlist;							// Entity var collection. ~~
 
 	// Floating decimals.
-	float					altbase;							// Altitude affected by movea. ~~
-	float					base;								// Default altitude. ~~
-    float                   base_old;                           // Base before adjustment (usually by wall/platform).
-    float					destx;								// temporary values for ai functions ~~
-	float					destz;								// ~~
-	float					knockdowncount;						// Attack knockdown force reduces this. Only fall when at 0. ~~
-	float					movex;								// Reposition this many pixels per frame. Used by animation movex command. ~~
-	float					movez;								// Reposition this many pixels per frame. Used by animation movez command. ~~
-	float					speedmul;							// Final multiplier for movement/velocity. ~~
+	simulation_real_t					altbase;							// Altitude affected by movea. ~~
+	simulation_real_t					base;								// Default altitude. ~~
+    simulation_real_t                   base_old;                           // Base before adjustment (usually by wall/platform).
+    simulation_real_t					destx;								// temporary values for ai functions ~~
+	simulation_real_t					destz;								// ~~
+	simulation_real_t					knockdowncount;						// Attack knockdown force reduces this. Only fall when at 0. ~~
+	simulation_real_t					movex;								// Reposition this many pixels per frame. Used by animation movex command. ~~
+	simulation_real_t					movez;								// Reposition this many pixels per frame. Used by animation movez command. ~~
+	simulation_real_t					speedmul;							// Final multiplier for movement/velocity. ~~
 	
     // Size defined ints (for time).
     uint64_t                combotime;							// If not expired, continue to next attack in series combo. ~~
@@ -4020,7 +4028,7 @@ typedef struct entity
 	void					(*takeaction)();					// Take an action (lie, attack, etc.). ~~
 	void					(*think)();							// Entity thinks. ~~    
     entity_takedamage_function takedamage;                  // Entity applies damage to itself when hit, thrown, and so on. ~~
-    int						(*trymove)(float, float);			// Attempts to move. Container for most movement logic. ~~
+    int						(*trymove)(simulation_real_t, simulation_real_t);			// Attempts to move. Container for most movement logic. ~~
 
     // Meta data.
     s_meta_data*            meta_data;              // User defiend data.
@@ -4119,7 +4127,7 @@ typedef struct
     int mp; // mp's variable for mpbar by tails
     int64_t score; // So score can be overridden for enemies/obstacles
     int multiple; // So score can be overridden for enemies/obstacles
-    s_axis_principal_float position;  //x, y, z location.
+    s_axis_principal_real position;  //x, y, z location.
     unsigned credit;
     int aggression; // For enemy A.I.
     int spawntype; // Pass 1 when a level spawn.
@@ -4172,7 +4180,7 @@ typedef struct
     int             order;	        // for panel order
     gfx_entry       gfx;
     s_axis_plane_vertical_int   size;
-    s_axis_plane_lateral_float  ratio;          // Only x and z.
+    s_axis_plane_lateral_real  ratio;          // Only x and z.
     s_axis_plane_lateral_int    offset;         // Only x and z.
     s_axis_plane_lateral_int    spacing;        // Only x and z.
     s_drawmethod    drawmethod;
@@ -4216,7 +4224,7 @@ typedef struct
 {
     s_axis_plane_lateral_int position;
     s_axis_plane_lateral_int size;
-    float *map;
+    simulation_real_t *map;
 
     // Meta data.
     s_meta_data*    meta_data;              // User defiend data.
@@ -4230,14 +4238,14 @@ typedef struct
     2013-12-07
     Damon Caskey
     */
-    float depth;
-    float height;
-    float lowerleft;
-    float lowerright;
-    float upperleft;
-    float upperright;
-    float x;
-    float z;
+    simulation_real_t depth;
+    simulation_real_t height;
+    simulation_real_t lowerleft;
+    simulation_real_t lowerright;
+    simulation_real_t upperleft;
+    simulation_real_t upperright;
+    simulation_real_t x;
+    simulation_real_t z;
     int type;
 
     // Meta data.
@@ -4285,9 +4293,9 @@ typedef struct
     int scrolldir;
     int width;
     int rocking;
-    float bgspeed; // Used to make autoscrolling backgrounds
-    float vbgspeed;
-    float scrollspeed; // UT: restore this command  2011/7/8
+    simulation_real_t bgspeed; // Used to make autoscrolling backgrounds
+    simulation_real_t vbgspeed;
+    simulation_real_t scrollspeed; // UT: restore this command  2011/7/8
     int bgdir; // Used to set which direction the backgrounds scroll for autoscrolling backgrounds
     int mirror;
     int bossescount;
@@ -4307,13 +4315,13 @@ typedef struct
     int nohit; // Not able to grab / hit other player on a per level basis
     int force_finishlevel; // flag to force to finish a level
     int force_gameover; // flag to force game over
-    s_axis_principal_float *spawn; // Used to determine the spawn position of players
+    s_axis_principal_real *spawn; // Used to determine the spawn position of players
     int setweap; // Levels can now specified which weapon will be used by default
     e_facing_adjust facing; // Force the players to face to ...
     //--------------------gravity system-------------------------
-    float maxfallspeed;
-    float maxtossspeed;
-    float gravity;
+    simulation_real_t maxfallspeed;
+    simulation_real_t maxtossspeed;
+    simulation_real_t gravity;
 //---------------------scripts-------------------------------
     Script update_script;
     Script updated_script;
@@ -4502,10 +4510,10 @@ int    loadHighScoreFile(void);
 int translate_SDID(char *value);
 int music(char *filename, int loop, long offset);
 int readByte(char* buf);
-float diff(float a, float b);
+simulation_real_t diff(simulation_real_t left, simulation_real_t right);
 int inair(entity *e);
 int inair_range(entity *e);
-float randf(float max);
+simulation_real_t randf(simulation_real_t max);
 int _makecolour(int r, int g, int b);
 int load_colourmap(s_model *model, char *image1, char *image2);
 int load_palette(unsigned char *pal, char *filename);
@@ -4571,7 +4579,7 @@ typedef struct {
     unsigned                    idle;           // TRUE = Set idle status during frame.
     s_recursive_effect*         recursive;      // Recursive effect properties for attack.
     s_move*                     move;           // Move <n> horizontal pixels on frame.
-    float*                      platform;       // Platform coordinates.
+    simulation_real_t*                      platform;       // Platform coordinates.
     int                         frameshadow;    // TRUE = Display shadow during frame.
     int*                        shadow_coords;  // Shadow position.
     s_frame_sound_collection*   sound;          // Indexed sounds played on frame.
@@ -4785,9 +4793,9 @@ int alloc_ents();
 int is_walking(int iAni);
 entity *smartspawn(s_spawn_entry *p);
 void initialize_item_carry(entity *ent, s_spawn_entry *spawn_entry);
-int adjust_grabposition(entity *ent, entity *other, float dist, int grabin);
-int player_trymove(float xdir, float zdir);
-void toss(entity *ent, float lift);
+int adjust_grabposition(entity *ent, entity *other, simulation_real_t dist, int grabin);
+int player_trymove(simulation_real_t xdir, simulation_real_t zdir);
+void toss(entity *ent, simulation_real_t lift);
 bool player_accepts_idle_input(const entity *acting_entity);
 void player_think(void);
 void subtract_shot(void);
@@ -4812,8 +4820,8 @@ void common_prejump();
 void common_preduck();
 void common_idle();
 void recursive_entity_effect_update(entity *target);
-void tryjump(float, float, float, animation_id_t);
-void dojump(float, float, float, animation_id_t);
+void tryjump(simulation_real_t, simulation_real_t, simulation_real_t, animation_id_t);
+void dojump(simulation_real_t, simulation_real_t, simulation_real_t, animation_id_t);
 void tryduck(entity*);
 void tryduckrise(entity*);
 void tryvictorypose(entity*);
@@ -4826,7 +4834,7 @@ void ent_set_anim(entity *ent, animation_id_t aninum, int resetable);
 void ent_set_colourmap(entity *ent, uint64_t which);
 void ent_set_model(entity *ent, char *modelname, int syncAnim);
 entity *spawn_attack_flash(entity *ent, s_attack *attack, int attack_flash, int model_flash);
-entity* spawn(const float pos_x, const float pos_z, const float pos_y, const e_direction direction, char* model_name, const int model_index, s_model* model_pointer);
+entity* spawn(const simulation_real_t pos_x, const simulation_real_t pos_z, const simulation_real_t pos_y, const e_direction direction, char* model_name, const int model_index, s_model* model_pointer);
 void ent_unlink(entity *e);
 void ents_link(entity *e1, entity *e2);
 void kill_entity(entity *victim, e_kill_entity_trigger trigger);
@@ -4849,21 +4857,21 @@ void checkhitscore(entity* target_entity, entity* attacking_entity, s_attack* at
 void checkdamage(entity* target_entity, entity* attacking_entity, s_attack* attack_object, const s_defense* defense_object);
 void checkdamageonlanding(entity* acting_entity);
 int checkhit(entity *attacker, entity *target);
-int checkhole(float x, float z);
-int checkhole_index(float x, float z);
-int checkhole_in(float x, float z, float a);
-int checkholeindex_in(float x, float z, float a);
-int checkhole_between(float x, float z, float a1, float a2);
-int testplatform(entity *, float, float, entity *);
-int testhole(int, float, float);
-int testwall(int, float, float);
-int checkwalls(float x, float z, float a1, float a2);
-int checkholes(float, float);
-int checkwall_below(float x, float z, float a);
-int checkwall_index(float x, float z);
-float check_basemap(int x, int z);
+int checkhole(simulation_real_t x, simulation_real_t z);
+int checkhole_index(simulation_real_t x, simulation_real_t z);
+int checkhole_in(simulation_real_t x, simulation_real_t z, simulation_real_t a);
+int checkholeindex_in(simulation_real_t x, simulation_real_t z, simulation_real_t a);
+int checkhole_between(simulation_real_t x, simulation_real_t z, simulation_real_t a1, simulation_real_t a2);
+int testplatform(entity *, simulation_real_t, simulation_real_t, entity *);
+int testhole(int, simulation_real_t, simulation_real_t);
+int testwall(int, simulation_real_t, simulation_real_t);
+int checkwalls(simulation_real_t x, simulation_real_t z, simulation_real_t a1, simulation_real_t a2);
+int checkholes(simulation_real_t, simulation_real_t);
+int checkwall_below(simulation_real_t x, simulation_real_t z, simulation_real_t a);
+int checkwall_index(simulation_real_t x, simulation_real_t z);
+simulation_real_t check_basemap(int x, int z);
 int check_basemap_index(int x, int z);
-float checkbase(float x, float z, float y, entity *ent);
+simulation_real_t checkbase(simulation_real_t x, simulation_real_t z, simulation_real_t y, entity *ent);
 entity *check_block_obstacle(entity *entity);
 int check_block_wall(entity *entity);
 int colorset_timed_expire(entity *ent);
@@ -4874,13 +4882,13 @@ bool check_range_target_x(const entity *acting_entity, const entity *target, con
 bool check_range_target_y(const entity *acting_entity, const entity *target, const s_anim *animation, int64_t range_min, int64_t range_max);
 bool check_range_target_z(const entity *acting_entity, const entity *target, const s_anim *animation, int64_t range_min, int64_t range_max);
 
-void generate_basemap(int map_index, float rx, float rz, float x_size, float z_size, float min_a, float max_a, int x_cont);
-int testmove(entity *, float, float, float, float);
-entity *check_platform_below(float x, float z, float a, entity *exclude);
-entity *check_platform_above(float x, float z, float a, entity *exclude);
-entity *check_platform_between(float x, float z, float amin, float amax, entity *exclude);
-entity *check_platform(float x, float z, entity *exclude);
-float get_platform_base(entity *);
+void generate_basemap(int map_index, simulation_real_t rx, simulation_real_t rz, simulation_real_t x_size, simulation_real_t z_size, simulation_real_t min_a, simulation_real_t max_a, int x_cont);
+int testmove(entity *, simulation_real_t, simulation_real_t, simulation_real_t, simulation_real_t);
+entity *check_platform_below(simulation_real_t x, simulation_real_t z, simulation_real_t a, entity *exclude);
+entity *check_platform_above(simulation_real_t x, simulation_real_t z, simulation_real_t a, entity *exclude);
+entity *check_platform_between(simulation_real_t x, simulation_real_t z, simulation_real_t amin, simulation_real_t amax, entity *exclude);
+entity *check_platform(simulation_real_t x, simulation_real_t z, entity *exclude);
+simulation_real_t get_platform_base(entity *);
 int is_on_platform(entity *);
 entity *get_platform_on(entity *);
 void do_item_script(entity *ent, entity *item);
@@ -4899,9 +4907,9 @@ bool check_frame_set_drop(entity *ent);
 bool check_landframe(entity* ent);
 int check_edge(entity *ent);
 void update_ents();
-entity *find_ent_here(entity *exclude, float x, float z, e_entity_type types, int (*test)(entity *, entity *));
+entity *find_ent_here(entity *exclude, simulation_real_t x, simulation_real_t z, e_entity_type types, int (*test)(entity *, entity *));
 void display_ents();
-void toss(entity *ent, float lift);
+void toss(entity *ent, simulation_real_t lift);
 entity *findent(int types);
 int count_ents(int types);
 int set_idle(entity *ent);
@@ -4950,7 +4958,7 @@ void common_throw_wait(void);
 void common_prethrow(void);
 void npc_recall();
 int checkpathblocked();
-int common_trymove(float xdir, float zdir);
+int common_trymove(simulation_real_t xdir, simulation_real_t zdir);
 void normal_runoff();
 void common_animation_normal();
 void common_attack_proc();
@@ -4978,7 +4986,7 @@ void suicide(void);
 void prethrow(void);
 void player_die(void);
 void player_die_entity(entity* acting_entity);
-int player_trymove(float xdir, float zdir);
+int player_trymove(simulation_real_t xdir, simulation_real_t zdir);
 int check_energy(e_cost_check which, int ani);
 bool player_preinput();
 int player_check_special();
@@ -5000,7 +5008,7 @@ void bomb_explode(void);
 int star_spawn(entity *parent, s_projectile *projectile);
 void steam_think(void);
 void trap_think(void);
-void steam_spawn(float x, float z, float a);
+void steam_spawn(simulation_real_t x, simulation_real_t z, simulation_real_t a);
 void steamer_think(void);
 void text_think(void);
 entity *homing_find_target(entity* acting_entity);
@@ -5008,7 +5016,7 @@ void bike_crash(void);
 void obstacle_fall(void);
 void obstacle_fly(void);
 entity *smartspawn(s_spawn_entry *props);
-int is_incam(float x, float z, float a, float threshold);
+int is_incam(simulation_real_t x, simulation_real_t z, simulation_real_t a, simulation_real_t threshold);
 void spawnplayer(int index);
 void time_over();
 void update_scroller();
@@ -5057,7 +5065,7 @@ void menu_options_video();
 
 void openborMain(int argc, char **argv);
 int64_t getValidInt(const char *text, const char *file, const char *cmd);
-float getValidFloat(const char *text, const char *file, const char *cmd);
+simulation_real_t getValidFloat(const char *text, const char *file, const char *cmd);
 int dograb(entity *attacker, entity *target, e_dograb_adjustcheck adjustcheck);
 void goto_mainmenu(int);
 

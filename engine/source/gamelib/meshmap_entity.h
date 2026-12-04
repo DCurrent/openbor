@@ -10,29 +10,35 @@
 #define OPENBOR_MESHMAP_ENTITY_H
 
 #include <stdint.h>
-#include <float.h>
+#include "../simulation_types.h"
 #include "meshmap.h"
 #include "meshmap_events.h"
 
 struct entity;
 
 #define MESHMAP_PLANE_NONE (-1)
-#define MESHMAP_ENTITY_VOID_BASE (-FLT_MAX)
+#define MESHMAP_ENTITY_VOID_BASE (-SIMULATION_REAL_MAX)
 
+/*
+ * Damon V. Caskey - 2026-12-03
+ * Terrain contacts retain the same binary64 coordinates as entity movement.
+ * Keeping configuration and saved support heights in that representation
+ * prevents the adapter from narrowing the geometry solver's accepted state.
+ */
 typedef struct s_meshmap_entity
 {
     int enabled;
-    float max_slope_degrees;
-    float max_step_height;
+    simulation_real_t max_slope_degrees;
+    simulation_real_t max_step_height;
     int movement_plane; /* -1 is 3D; otherwise the fixed world axis. */
     int support_id;
     uint32_t support_group;
     uint64_t support_generation;
-    float support_y;
+    simulation_real_t support_y;
     int drop_id;
     uint32_t drop_group;
     uint64_t drop_generation;
-    float drop_y;
+    simulation_real_t drop_y;
 } s_meshmap_entity;
 
 /* Movement reporting contains values only. Callers collect a result while the
@@ -71,19 +77,19 @@ void meshmap_entity_range_snapshot(const struct entity *entity,
 
 void meshmap_entity_initialize(struct entity *entity);
 int meshmap_entity_drop(struct entity *entity);
-void meshmap_entity_adjust_base(struct entity *entity, float legacy_base);
+void meshmap_entity_adjust_base(struct entity *entity, simulation_real_t legacy_base);
 void meshmap_entity_land(struct entity *entity);
 void meshmap_entity_land_result(struct entity *entity, s_meshmap_entity_result *result);
-float meshmap_entity_vertical(struct entity *entity, float destination_y);
-float meshmap_entity_vertical_result(struct entity *entity, float destination_y,
+simulation_real_t meshmap_entity_vertical(struct entity *entity, simulation_real_t destination_y);
+simulation_real_t meshmap_entity_vertical_result(struct entity *entity, simulation_real_t destination_y,
                                      s_meshmap_entity_result *result);
-void meshmap_entity_move(struct entity *entity, float *move_x, float *move_z);
-void meshmap_entity_move_result(struct entity *entity, float *move_x, float *move_z,
+void meshmap_entity_move(struct entity *entity, simulation_real_t *move_x, simulation_real_t *move_z);
+void meshmap_entity_move_result(struct entity *entity, simulation_real_t *move_x, simulation_real_t *move_z,
                                s_meshmap_entity_result *result);
 int meshmap_entity_test_move(const struct entity *entity,
-                            float start_x, float start_z, float x, float z);
-float meshmap_entity_check_base(struct entity *entity, float x, float z,
-                               float ceiling, float legacy_base);
-float meshmap_entity_pit_depth(const struct entity *entity);
+                            simulation_real_t start_x, simulation_real_t start_z, simulation_real_t x, simulation_real_t z);
+simulation_real_t meshmap_entity_check_base(struct entity *entity, simulation_real_t x, simulation_real_t z,
+                               simulation_real_t ceiling, simulation_real_t legacy_base);
+simulation_real_t meshmap_entity_pit_depth(const struct entity *entity);
 
 #endif

@@ -15,6 +15,8 @@ if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
 fi
+# Match the production simulation contract after any caller-supplied flags.
+test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 if [[ -n ${OPENBOR_TEST_SDL_CFLAGS:-} ]]; then
     read -r -a test_sdl_flags <<< "$OPENBOR_TEST_SDL_CFLAGS"
 else
@@ -46,7 +48,7 @@ tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^
 parts = []
 for name in ('diff', 'inair', 'check_basemap', 'check_basemap_index', 'checkbase',
              'adjust_base', 'check_move', 'check_gravity'):
-    matches = list(re.finditer(r'(?m)^(?:float|int|void) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
+    matches = list(re.finditer(r'(?m)^(?:simulation_real_t|int|void) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected exactly one production definition of {name}')
     match = matches[0]

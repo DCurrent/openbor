@@ -270,18 +270,32 @@ void srand32(u64 n)
     seed = n;
 }
 
-float randf(float max)
+/*
+ * Function: randf
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Purpose: Scale one gameplay random draw in the simulation's binary64 format.
+ * Parameters: maximum is the signed endpoint of the requested interval.
+ * Returns: A sample from the existing ten-thousand-step distribution.
+ */
+simulation_real_t randf(simulation_real_t maximum)
 {
-    float f;
+    enum { RANDOM_FRACTION_STEPS = 10000 };
+    simulation_real_t fraction;
 
-    if(max == 0)
+    /* Preserve the zero-range behavior: it does not consume a random draw. */
+    if(maximum == 0.0)
     {
-        return 0;
+        return 0.0;
     }
-    f = (float)(rand32() % 10000);
-    f /= (10000 / max);
 
-    return f;
+    /* Form the bounded fraction before scaling. Dividing the step count by
+     * a very small endpoint could overflow, even when the sample is finite.
+     * Keep the existing draw count and bucket selection for RNG restoration.
+     */
+    fraction = (simulation_real_t)(rand32() % RANDOM_FRACTION_STEPS) /
+        (simulation_real_t)RANDOM_FRACTION_STEPS;
+    return fraction * maximum;
 }
 
 /* --- RAND UTILS --- */

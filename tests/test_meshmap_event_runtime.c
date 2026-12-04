@@ -272,7 +272,7 @@ static void scene(void)
     record_count = 0;
 }
 
-static entity *actor(unsigned fixture_index, uint64_t pool_id, float x, float y, float z)
+static entity *actor(unsigned fixture_index, uint64_t pool_id, simulation_real_t x, simulation_real_t y, simulation_real_t z)
 {
     entity *e = &actors[fixture_index];
     memset(e, 0, sizeof(*e));
@@ -280,7 +280,7 @@ static entity *actor(unsigned fixture_index, uint64_t pool_id, float x, float y,
     e->pool_id = pool_id;
     e->unique_id = ++next_unique;
     e->exists = 1;
-    e->position = (s_axis_principal_float){x, y, z};
+    e->position = (s_axis_principal_real){x, y, z};
     e->modeldata.size.x = 2;
     e->modeldata.size.y = 4;
     e->meshmap.max_step_height = 0;
@@ -383,6 +383,67 @@ static void test_hierarchy_and_identity(void)
     }
 }
 
+/*
+ * Damon V. Caskey
+ * 2026-12-03
+ * Crossing a narrow event bank at a large world coordinate must interpolate
+ * its event along the same binary64 path that native movement commits.
+ */
+static void test_binary64_subpixel_event_path(void)
+{
+    const simulation_real_t world_origin = 0x1p24;
+    const simulation_real_t entry_move = 0.25;
+    const simulation_real_t exit_move = 0.5;
+    s_meshmap_gate gate = {1, MESHMAP_GATE_POSITION,
+        {{world_origin + 0.25, -10.0, -10.0},
+         {world_origin + 0.75, 10.0, 10.0}}};
+    simulation_real_t move_x, move_z;
+    entity *subject;
+
+    /* Observe a narrow bank without physical collision. A binary32 endpoint
+     * would round outside it, losing both the crossing and its stored value. */
+    scene();
+    CHECK(meshmap_set_gate(map(0), &gate));
+    subject = actor(0, 0, world_origin + 0.125, 0.0, 0.0);
+    subject->meshmap.enabled = 0;
+    set_handler(4, 0, MESHMAP_EVENT_ENTER, "binary64-enter");
+    set_handler(4, 0, MESHMAP_EVENT_EXIT, "binary64-exit");
+    meshmap_events_runtime_update();
+    CHECK(record_count == 0);
+
+    /* Complete the engine's accepted move before dispatching the callback. */
+    move_x = entry_move;
+    move_z = 0.0;
+    meshmap_events_runtime_move(subject, &move_x, &move_z);
+    subject->position.x += move_x;
+    subject->position.z += move_z;
+    meshmap_events_runtime_update();
+    CHECK(record_count == 1);
+    CHECK(records[0].event.kind == MESHMAP_EVENT_ENTER);
+    CHECK(records[0].event.reason == MESHMAP_EVENT_REASON_MOVE);
+    CHECK(subject->position.x == world_origin + 0.375);
+    CHECK(records[0].event.entity.position.x == gate.bounds.min.x);
+    CHECK(records[0].event.fraction == 0.5);
+    CHECK(meshmap_event_watch_contains(meshmap_get(level->meshmaps, 0)->event_watch,
+        subject->pool_id));
+
+    /* Leaving the same bank must retain the distinct fractional destination. */
+    move_x = exit_move;
+    move_z = 0.0;
+    meshmap_events_runtime_move(subject, &move_x, &move_z);
+    subject->position.x += move_x;
+    subject->position.z += move_z;
+    meshmap_events_runtime_update();
+    CHECK(record_count == 2);
+    CHECK(records[1].event.kind == MESHMAP_EVENT_EXIT);
+    CHECK(records[1].event.reason == MESHMAP_EVENT_REASON_MOVE);
+    CHECK(subject->position.x == world_origin + 0.875);
+    CHECK(records[1].event.entity.position.x == gate.bounds.max.x);
+    CHECK(records[1].event.fraction == 0.75);
+    CHECK(!meshmap_event_watch_contains(meshmap_get(level->meshmaps, 0)->event_watch,
+        subject->pool_id));
+}
+
 static void test_self_removal_and_child_cancel(void)
 {
     uint64_t generation;
@@ -411,7 +472,7 @@ static void test_self_removal_and_child_cancel(void)
 static void test_block_and_replacement(void)
 {
     entity *e;
-    float dx, dz;
+    simulation_real_t dx, dz;
     uint64_t generation;
     scene(); wall(0); e = actor(0, 0, 0, 5, 0);
     set_handler(4, 0, MESHMAP_EVENT_BLOCK, "block");
@@ -419,7 +480,7 @@ static void test_block_and_replacement(void)
     meshmap_events_runtime_update(); CHECK(record_count == 0);
     dx = 10; dz = 0; meshmap_events_runtime_move(e, &dx, &dz);
     e->position.x += dx; e->position.z += dz;
-    CHECK(dx > 4.9f && dx < 5.0f && !record_count);
+    CHECK(dx > 4.9 && dx < 5.0 && !record_count);
     meshmap_events_runtime_update();
     CHECK(record_count == 1 && records[0].event.kind == MESHMAP_EVENT_BLOCK);
     CHECK(records[0].event.axis == MESHMAP_AXIS_X && records[0].event.contact_kind == MESHMAP_CONTACT_SIDE);
@@ -585,6 +646,7 @@ static void test_atomic_compile_and_discard(void)
 int main(void)
 {
     test_hierarchy_and_identity();
+    test_binary64_subpixel_event_path();
     test_self_removal_and_child_cancel();
     test_block_and_replacement();
     test_entity_reuse_and_handler_replacement();

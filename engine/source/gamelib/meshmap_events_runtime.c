@@ -324,7 +324,7 @@ static void movement_report(entity *e, const s_meshmap_event_entity *before,
     (void)e;
 }
 
-void meshmap_events_runtime_move(entity *e, float *x, float *z)
+void meshmap_events_runtime_move(entity *e, simulation_real_t *x, simulation_real_t *z)
 {
     s_meshmap_event_entity before;
     s_meshmap_entity_result result = {0};
@@ -332,18 +332,22 @@ void meshmap_events_runtime_move(entity *e, float *x, float *z)
     if(!e || !e->exists || !level || !store_observes(level->meshmaps) || !snapshot_entity(e, &before))
     { meshmap_entity_move(e, x, z); return; }
     meshmap_entity_move_result(e, x, z, &result);
-    destination = (s_meshmap_vec3){(float)(e->position.x + *x), e->position.y,
-                                  (float)(e->position.z + *z)};
+    /* Damon V. Caskey - 2026-12-03
+     * Event collection observes the binary64 endpoint the caller will store.
+     * Narrowing it here would make a small accepted move disappear from bank
+     * transitions even though the native entity reaches its destination. */
+    destination = (s_meshmap_vec3){e->position.x + *x, e->position.y,
+                                  e->position.z + *z};
     movement_report(e, &before, destination, &result);
     meshmap_entity_result_clear(&result);
 }
 
-float meshmap_events_runtime_vertical(entity *e, float destination_y)
+simulation_real_t meshmap_events_runtime_vertical(entity *e, simulation_real_t destination_y)
 {
     s_meshmap_event_entity before;
     s_meshmap_entity_result result = {0};
     s_meshmap_vec3 destination;
-    float accepted;
+    simulation_real_t accepted;
     if(!e || !e->exists || !level || !store_observes(level->meshmaps) || !snapshot_entity(e, &before))
         return meshmap_entity_vertical(e, destination_y);
     accepted = meshmap_entity_vertical_result(e, destination_y, &result);

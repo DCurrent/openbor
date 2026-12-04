@@ -596,6 +596,63 @@ static void test_lifetimes_and_teardown(void)
     ++contract_checks;
 }
 
+/*
+ * Function: test_binary64_world_roundtrip
+ * Author: Damon V. Caskey
+ * Date: 2026-12-03
+ * Ensure that native world snapshots use eight-byte scroll and physics values,
+ * including precision that a float checkpoint image would silently discard.
+ */
+static void test_binary64_world_roundtrip(void)
+{
+    static const uint64_t representations[] =
+    {
+        UINT64_C(0x4170000002000000), UINT64_C(0x4170000004000000),
+        UINT64_C(0x3fb999999999999a), UINT64_C(0x0000000000000001),
+        UINT64_C(0x8000000000000000), UINT64_C(0x4170000006000000),
+        UINT64_C(0x4170000008000000), UINT64_C(0x417000000a000000),
+        UINT64_C(0x417000000c000000), UINT64_C(0x3ff0000000000001),
+        UINT64_C(0x3ff0000000000002), UINT64_C(0xbfb999999999999a),
+        UINT64_C(0xc014000000000001), UINT64_C(0x4014000000000001),
+        UINT64_C(0x3fd0000000000001)
+    };
+    test_world world;
+    s_native_world_checkpoint *checkpoint = NULL;
+    size_t index;
+
+    world_initialize(&world);
+    void *fields[] =
+    {
+        &advancex, &advancey, &scrolldx, &scrolldy,
+        &scrollminx, &scrollmaxx, &scrollminz, &scrollmaxz,
+        &blockade, &bgtravelled, &vbgtravelled, &level->gravity,
+        &level->maxfallspeed, &level->maxtossspeed, &level->scrollspeed
+    };
+    CHECK(sizeof(fields) / sizeof(fields[0]) ==
+        sizeof(representations) / sizeof(representations[0]));
+
+    /* Copy exact encodings so signed zero and subnormals remain observable. */
+    for(index = 0; index < sizeof(fields) / sizeof(fields[0]); ++index)
+    {
+        memcpy(fields[index], &representations[index], sizeof(representations[index]));
+    }
+    CHECK(native_world_checkpoint_capture(&checkpoint));
+    for(index = 0; index < sizeof(fields) / sizeof(fields[0]); ++index)
+    {
+        memset(fields[index], 0, sizeof(representations[index]));
+    }
+    CHECK(native_world_checkpoint_restore(checkpoint));
+    for(index = 0; index < sizeof(fields) / sizeof(fields[0]); ++index)
+    {
+        CHECK(memcmp(fields[index], &representations[index],
+            sizeof(representations[index])) == 0);
+    }
+    native_world_checkpoint_free(&checkpoint);
+    world_destroy(&world);
+    CHECK(live_allocations == 0);
+    ++contract_checks;
+}
+
 static void continue_scrolling(void)
 {
     ++_time;
@@ -703,6 +760,7 @@ int main(int argc, char **argv)
     }
     CHECK(argc == 1);
     test_roundtrip_and_plans();
+    test_binary64_world_roundtrip();
     test_allocation_failures();
     test_fixed_owner_guards();
     test_capture_rejections();

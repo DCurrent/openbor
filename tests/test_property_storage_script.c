@@ -32,13 +32,18 @@ static unsigned storage_fatal_conversions;
 static const float *storage_pending_float;
 static float storage_previous_float;
 static int dc_native_float_fatal_guard(void);
+static int dc_simulation_real_fatal_guard(void);
 
 /* The production numeric guard must reach shutdown before its field changes.
  * Child processes isolate the fatal path from the rest of this fixture. */
 void borShutdown(int status, const char *format, ...)
 {
     va_list arguments;
-    int native_guard = dc_native_float_fatal_guard();
+    int native_guard = dc_simulation_real_fatal_guard();
+    if(native_guard < 0)
+    {
+        native_guard = dc_native_float_fatal_guard();
+    }
     (void)status;
     va_start(arguments, format);
     vfprintf(stderr, format, arguments);
@@ -372,6 +377,7 @@ static void storage_dump(void *object, size_t size, size_t field_offset,
 }
 
 #include "test_native_float_property.inc"
+#include "test_simulation_real_property.inc"
 
 int main(void)
 {
@@ -412,13 +418,16 @@ int main(void)
     storage_conversion_contract();
     storage_fatal_float_contract();
     dc_native_float_property_contract();
+    dc_simulation_real_property_contract();
     assert(storage_roundtrips == 27 && storage_rejections == 10 && storage_dumps == 3 && storage_fatal_conversions == 5);
     StrCache_Clear();
     printf("property storage script checks passed: %u full-width roundtrips, "
            "%u rejected writes, %u production dumps, %u fatal float conversions; "
            "%u native float writes, %u native float reads, %u guarded failures in %u environments; "
+           "%u simulation writes, %u simulation reads, %u guarded simulation failures, %u axis roundtrips; "
            "binding/global neighbors preserved\n",
            storage_roundtrips, storage_rejections, storage_dumps, storage_fatal_conversions,
-           native_property_writes, native_property_reads, native_property_failures, native_property_environments);
+           native_property_writes, native_property_reads, native_property_failures, native_property_environments,
+           simulation_property_writes, simulation_property_reads, simulation_property_failures, simulation_axis_roundtrips);
     return 0;
 }

@@ -151,6 +151,11 @@ typedef enum e_property_access_config_flags
      * Container-valued producers preserve the registered owner's lifetime,
      * including when the same address is later reused for another container. */
     PROPERTY_ACCESS_CONFIG_VARLIST_REFERENCE = (1 << 7),
+    /* Damon V. Caskey - 2026-12-03
+     * Script decimals have one binary64 carrier. Mark native simulation fields
+     * that already use that representation; unmarked presentation fields keep
+     * their binary32 storage and its explicit conversion contract. */
+    PROPERTY_ACCESS_CONFIG_BINARY64 = (1 << 8),
 
     PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT = (PROPERTY_ACCESS_CONFIG_READ | PROPERTY_ACCESS_CONFIG_WRITE)
 }e_property_access_config_flags;
