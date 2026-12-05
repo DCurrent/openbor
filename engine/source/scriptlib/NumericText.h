@@ -63,4 +63,21 @@ ScriptConversionStatus ScriptNumeric_FormatDecimal(double value, char *output,
                                                    size_t capacity, size_t *length,
                                                    ScriptConversionInfo *info);
 
+/*
+ * Damon V. Caskey
+ * 2026-12-05
+ * The binary32 counterpart uses the same complete-token grammar, exact
+ * rational rounding, output atomicity and notation policy. Text which
+ * rounds to the maximum finite float is accepted, just as for binary64;
+ * text which rounds to infinity or nonzero text rounding to zero rejects.
+ * Formatting produces the shortest decimal which round-trips to the input
+ * binary32 bits (up to nine significant digits), not its widened double.
+ */
+ScriptConversionStatus ScriptNumeric_ParseFloat(const char *text, size_t length,
+                                                float *output,
+                                                ScriptConversionInfo *info);
+ScriptConversionStatus ScriptNumeric_FormatFloat(float value, char *output,
+                                                 size_t capacity, size_t *length,
+                                                 ScriptConversionInfo *info);
+
 #endif

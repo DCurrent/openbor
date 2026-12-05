@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Damon V. Caskey
 # 2026-12-03
-# Run the same integer-oracle binary64 answers on each desktop release host.
+# Run the same integer-oracle binary64 and binary32 answers on each desktop release host.
 set -euo pipefail
 test_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$test_root"
@@ -22,3 +22,9 @@ fi
     engine/source/scriptlib/ScriptDecimal.c "${test_links[@]}" \
     -o "$test_build_dir/test_script_decimal"
 "$test_build_dir/test_script_decimal"
+
+# Keep the float foundation on the same portable conformance gate.
+"$test_compiler" "${test_flags[@]}" tests/test_script_float.c \
+    engine/source/scriptlib/ScriptFloat.c engine/source/scriptlib/NumericText.c "${test_links[@]}" \
+    -o "$test_build_dir/test_script_float"
+"$test_build_dir/test_script_float"

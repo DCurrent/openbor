@@ -16,7 +16,11 @@
     DBL_MIN_EXP != -1021 || DBL_MAX_EXP != 1024
 #error "Deterministic numeric text conversion requires IEEE binary64 double."
 #endif
+#if FLT_MANT_DIG != 24 || FLT_MIN_EXP != -125 || FLT_MAX_EXP != 128
+#error "Deterministic float text conversion requires IEEE binary32 float."
+#endif
 
+typedef char script_numeric_float_size[(sizeof(float) == sizeof(uint32_t)) ? 1 : -1];
 typedef char script_numeric_double_size[(sizeof(double) == sizeof(uint64_t)) ? 1 : -1];
 
 /*
@@ -57,6 +61,48 @@ typedef struct NumericBig
     uint32_t word[NUMERIC_BIG_WORDS];
     unsigned used;
 } NumericBig;
+
+/*
+ * Damon V. Caskey
+ * 2026-12-05
+ * Reuse the exact rational parser and midpoint formatter at either storage
+ * precision. The existing binary64 bounds on the big integer workspace also
+ * cover every binary32 case. A float is rounded once, not via double.
+ */
+typedef struct NumericRealFormat
+{
+    unsigned fraction_bits;
+    int exponent_bias;
+    uint64_t sign_mask;
+    uint64_t fraction_mask;
+    int max_decimal_order;
+    int min_decimal_order;
+    unsigned shortest_digits;
+    const char *range_reason;
+    const char *underflow_reason;
+    const char *rounded_reason;
+    const char *formatted_reason;
+} NumericRealFormat;
+
+static const NumericRealFormat numeric_binary64 =
+{
+    52, 1023, UINT64_C(0x8000000000000000), UINT64_C(0x000fffffffffffff),
+    308, -324, 17,
+    "value exceeds the finite binary64 range",
+    "nonzero value is too small to retain as a nonzero binary64 number",
+    "value rounds to the nearest binary64 number",
+    "shortest decimal text is rounded and preserves the original binary64 bits"
+};
+
+static const NumericRealFormat numeric_binary32 =
+{
+    23, 127, UINT64_C(0x80000000), UINT64_C(0x007fffff),
+    38, -46, 9,
+    "value exceeds the finite binary32 range",
+    "nonzero value is too small to retain as a nonzero binary32 number",
+    "value rounds to the nearest binary32 number",
+    "shortest decimal text is rounded and preserves the original binary32 bits"
+};
 
 static ScriptConversionStatus numeric_result(ScriptConversionInfo *info,
                                             ScriptConversionStatus status,
@@ -227,12 +273,15 @@ static int numeric_big_divide(NumericBig *numerator, const NumericBig *denominat
 }
 
 static ScriptConversionStatus numeric_encode(NumericBig numerator, NumericBig denominator,
-                                             int negative, int sticky, double *output,
+                                             int negative, int sticky, uint64_t *output,
+                                             const NumericRealFormat *format,
                                              ScriptConversionInfo *info)
 {
     NumericBig comparison;
     uint64_t significand, bits;
     int exponent, quantum, relation, inexact;
+    const int min_exponent = 1 - format->exponent_bias;
+    const int min_quantum = min_exponent - (int)format->fraction_bits;
     exponent = (int)numeric_big_bits(&numerator) - (int)numeric_big_bits(&denominator);
     if(exponent >= 0)
     {
@@ -246,9 +295,9 @@ static ScriptConversionStatus numeric_encode(NumericBig numerator, NumericBig de
         if(!numeric_big_shift(&comparison, (unsigned)-exponent)) goto capacity;
         if(numeric_big_compare(&comparison, &denominator) < 0) --exponent;
     }
-    if(exponent > 1023) goto overflow;
-    if(exponent < -1075) goto underflow;
-    quantum = exponent >= -1022 ? exponent - 52 : -1074;
+    if(exponent > format->exponent_bias) goto overflow;
+    if(exponent < min_quantum - 1) goto underflow;
+    quantum = exponent >= min_exponent ? exponent - (int)format->fraction_bits : min_quantum;
     if(quantum < 0)
     {
         if(!numeric_big_shift(&numerator, (unsigned)-quantum)) goto capacity;
@@ -261,16 +310,16 @@ static ScriptConversionStatus numeric_encode(NumericBig numerator, NumericBig de
     relation = numeric_big_compare(&comparison, &denominator);
     if(relation > 0 || (relation == 0 && (sticky || (significand & 1)))) ++significand;
 
-    if(exponent >= -1022)
+    if(exponent >= min_exponent)
     {
-        if(significand == (UINT64_C(1) << 53))
+        if(significand == (UINT64_C(1) << (format->fraction_bits + 1)))
         {
             significand >>= 1;
             ++exponent;
         }
-        if(exponent > 1023) goto overflow;
-        bits = ((uint64_t)(exponent + 1023) << 52) |
-               (significand & UINT64_C(0x000fffffffffffff));
+        if(exponent > format->exponent_bias) goto overflow;
+        bits = ((uint64_t)(exponent + format->exponent_bias) << format->fraction_bits) |
+               (significand & format->fraction_mask);
     }
     else
     {
@@ -279,18 +328,18 @@ static ScriptConversionStatus numeric_encode(NumericBig numerator, NumericBig de
          * Its encoded bits are also exactly this integer significand. */
         bits = significand;
     }
-    if(negative) bits |= UINT64_C(0x8000000000000000);
-    memcpy(output, &bits, sizeof(bits));
+    if(negative) bits |= format->sign_mask;
+    *output = bits;
     return numeric_result(info, inexact ? CONVERSION_ROUNDED : CONVERSION_EXACT,
                           SCRIPT_CONVERSION_NO_OFFSET,
-                          inexact ? "value rounds to the nearest binary64 number" : "value is exactly representable");
+                          inexact ? format->rounded_reason : "value is exactly representable");
 
 overflow:
     return numeric_result(info, CONVERSION_REJECTED_RANGE, SCRIPT_CONVERSION_NO_OFFSET,
-                          "value exceeds the finite binary64 range");
+                          format->range_reason);
 underflow:
     return numeric_result(info, CONVERSION_REJECTED_RANGE, SCRIPT_CONVERSION_NO_OFFSET,
-                          "nonzero value is too small to retain as a nonzero binary64 number");
+                          format->underflow_reason);
 capacity:
     return numeric_result(info, CONVERSION_REJECTED_RANGE, SCRIPT_CONVERSION_NO_OFFSET,
                           "numeric conversion exceeded its bounded working capacity");
@@ -433,6 +482,7 @@ static ScriptConversionStatus numeric_publish_text(const char *text, size_t coun
                                                     ScriptConversionStatus status,
                                                     char *output, size_t capacity,
                                                     size_t *length,
+                                                    const NumericRealFormat *format,
                                                     ScriptConversionInfo *info)
 {
     if(output && capacity <= count)
@@ -443,7 +493,7 @@ static ScriptConversionStatus numeric_publish_text(const char *text, size_t coun
     return numeric_result(info, status, SCRIPT_CONVERSION_NO_OFFSET,
                           status == CONVERSION_EXACT
                               ? "numeric text equals the input exactly"
-                              : "shortest decimal text is rounded and preserves the original binary64 bits");
+                              : format->formatted_reason);
 }
 
 ScriptConversionStatus ScriptNumeric_FormatInteger(uint64_t magnitude, int negative,
@@ -456,30 +506,28 @@ ScriptConversionStatus ScriptNumeric_FormatInteger(uint64_t magnitude, int negat
     if(negative && magnitude) text[count++] = '-';
     count += numeric_u64_digits(magnitude, text + count);
     text[count] = '\0';
-    return numeric_publish_text(text, count, CONVERSION_EXACT, output, capacity, length, info);
+    return numeric_publish_text(text, count, CONVERSION_EXACT, output, capacity, length,
+                                &numeric_binary64, info);
 }
 
-ScriptConversionStatus ScriptNumeric_FormatDecimal(double value, char *output,
-                                                   size_t capacity, size_t *length,
-                                                   ScriptConversionInfo *info)
+static ScriptConversionStatus numeric_format_real(uint64_t bits, char *output,
+                                                  size_t capacity, size_t *length,
+                                                  const NumericRealFormat *format,
+                                                  ScriptConversionInfo *info)
 {
     NumericDecimal exact, lower, upper;
-    uint64_t bits, significand, prefix = 0, chosen = 0;
+    uint64_t significand, prefix = 0, chosen = 0;
     unsigned exponent_field, precision, count = 0, digits, i;
     int negative, exponent, scale = 0, inclusive, fixed_point, order;
     char text[SCRIPT_NUMERIC_FORMAT_BUFFER_LENGTH], digit[20];
     ScriptConversionStatus status;
-    double one = 1.0;
+    const unsigned reserved_exponent = (unsigned)(2 * format->exponent_bias + 1);
+    const uint64_t hidden_bit = UINT64_C(1) << format->fraction_bits;
 
-    memcpy(&bits, &one, sizeof(bits));
-    if(bits != UINT64_C(0x3ff0000000000000))
-        return numeric_result(info, CONVERSION_REJECTED_TYPE, SCRIPT_CONVERSION_NO_OFFSET,
-                              "numeric conversion requires the supported binary64 representation");
-    memcpy(&bits, &value, sizeof(bits));
-    negative = (int)(bits >> 63);
-    exponent_field = (unsigned)((bits >> 52) & UINT64_C(0x7ff));
-    significand = bits & UINT64_C(0x000fffffffffffff);
-    if(exponent_field == 0x7ff)
+    negative = (bits & format->sign_mask) != 0;
+    exponent_field = (unsigned)((bits >> format->fraction_bits) & reserved_exponent);
+    significand = bits & format->fraction_mask;
+    if(exponent_field == reserved_exponent)
         return numeric_result(info, CONVERSION_REJECTED_NONFINITE, SCRIPT_CONVERSION_NO_OFFSET,
                               "NaN and infinity are not permitted numeric inputs");
     if(negative) text[count++] = '-';
@@ -487,10 +535,11 @@ ScriptConversionStatus ScriptNumeric_FormatDecimal(double value, char *output,
     {
         text[count++] = '0';
         text[count] = '\0';
-        return numeric_publish_text(text, count, CONVERSION_EXACT, output, capacity, length, info);
+        return numeric_publish_text(text, count, CONVERSION_EXACT, output, capacity, length, format, info);
     }
-    exponent = exponent_field ? (int)exponent_field - 1023 - 52 : -1074;
-    if(exponent_field) significand |= UINT64_C(1) << 52;
+    exponent = (exponent_field ? (int)exponent_field : 1) -
+               format->exponent_bias - (int)format->fraction_bits;
+    if(exponent_field) significand |= hidden_bit;
     inclusive = !(significand & 1);
 
     if(!numeric_decimal_from_dyadic(significand, exponent, &exact) ||
@@ -499,7 +548,7 @@ ScriptConversionStatus ScriptNumeric_FormatDecimal(double value, char *output,
     /* Powers of two above the smallest normal have a predecessor spacing
      * half as large as their successor spacing. The smallest normal still
      * has the uniform spacing of its subnormal predecessor. */
-    if(exponent_field > 1 && significand == (UINT64_C(1) << 52))
+    if(exponent_field > 1 && significand == hidden_bit)
     {
         if(!numeric_decimal_from_dyadic(4 * significand - 1, exponent - 2, &lower))
             goto capacity;
@@ -514,15 +563,15 @@ ScriptConversionStatus ScriptNumeric_FormatDecimal(double value, char *output,
      * If the interval crosses a decimal decade, the shared power of ten is
      * already considered at precision one; a shorter representation on the
      * other side cannot be missed. Increasing precision therefore finds the
-     * fewest significant digits. Seventeen suffice for every binary64 value.
+     * fewest significant digits. Seventeen suffice for binary64, nine for binary32.
      *
      * The interval uses exact predecessor/successor midpoints, including each
      * endpoint only when this binary significand is even. This also excludes
-     * the minimum subnormal's tie to zero and DBL_MAX's tie to infinity. When
+     * the minimum subnormal's tie to zero and the maximum's tie to infinity. When
      * both adjacent decimals are eligible, exact discarded digits select the
      * closest, and an exact decimal half-way tie selects an even coefficient.
      */
-    for(precision = 1; precision <= 17 && precision <= exact.length; ++precision)
+    for(precision = 1; precision <= format->shortest_digits && precision <= exact.length; ++precision)
     {
         int floor_ok, ceil_ok;
         prefix = prefix * 10 + (unsigned)(exact.digit[precision - 1] - '0');
@@ -586,16 +635,57 @@ ScriptConversionStatus ScriptNumeric_FormatDecimal(double value, char *output,
         count += numeric_u64_digits((uint64_t)(order < 0 ? -order : order), text + count);
     }
     text[count] = '\0';
-    return numeric_publish_text(text, count, status, output, capacity, length, info);
+    return numeric_publish_text(text, count, status, output, capacity, length, format, info);
 
 capacity:
     return numeric_result(info, CONVERSION_REJECTED_RANGE, SCRIPT_CONVERSION_NO_OFFSET,
                           "numeric formatting exceeded its bounded working capacity");
 }
 
-ScriptConversionStatus ScriptNumeric_ParseDecimal(const char *text, size_t length,
-                                                  double *output,
-                                                  ScriptConversionInfo *info)
+static int numeric_binary64_supported(void)
+{
+    double one = 1.0;
+    uint64_t bits;
+    memcpy(&bits, &one, sizeof(bits));
+    return bits == UINT64_C(0x3ff0000000000000);
+}
+
+static int numeric_binary32_supported(void)
+{
+    float one = 1.0f;
+    uint32_t bits;
+    memcpy(&bits, &one, sizeof(bits));
+    return bits == UINT32_C(0x3f800000);
+}
+
+ScriptConversionStatus ScriptNumeric_FormatDecimal(double value, char *output,
+                                                   size_t capacity, size_t *length,
+                                                   ScriptConversionInfo *info)
+{
+    uint64_t bits;
+    if(!numeric_binary64_supported())
+        return numeric_result(info, CONVERSION_REJECTED_TYPE, SCRIPT_CONVERSION_NO_OFFSET,
+                              "numeric conversion requires the supported binary64 representation");
+    memcpy(&bits, &value, sizeof(bits));
+    return numeric_format_real(bits, output, capacity, length, &numeric_binary64, info);
+}
+
+ScriptConversionStatus ScriptNumeric_FormatFloat(float value, char *output,
+                                                 size_t capacity, size_t *length,
+                                                 ScriptConversionInfo *info)
+{
+    uint32_t bits;
+    if(!numeric_binary32_supported())
+        return numeric_result(info, CONVERSION_REJECTED_TYPE, SCRIPT_CONVERSION_NO_OFFSET,
+                              "numeric conversion requires the supported binary32 representation");
+    memcpy(&bits, &value, sizeof(bits));
+    return numeric_format_real(bits, output, capacity, length, &numeric_binary32, info);
+}
+
+static ScriptConversionStatus numeric_parse_real(const char *text, size_t length,
+                                                 uint64_t *output,
+                                                 const NumericRealFormat *format,
+                                                 ScriptConversionInfo *info)
 {
     NumericBig numerator, denominator;
     size_t cursor = 0, end = length, number_start;
@@ -603,8 +693,6 @@ ScriptConversionStatus ScriptNumeric_ParseDecimal(const char *text, size_t lengt
     unsigned limit, base;
     int negative = 0, hexadecimal = 0, point = 0, digits = 0, sticky = 0;
     int exponent = 0, exponent_negative = 0, scale, order, digit;
-    uint64_t bits;
-    double one = 1.0;
 
     if(!text || !output)
         return numeric_result(info, CONVERSION_REJECTED_TYPE, SCRIPT_CONVERSION_NO_OFFSET,
@@ -614,10 +702,11 @@ ScriptConversionStatus ScriptNumeric_ParseDecimal(const char *text, size_t lengt
                               "numeric text exceeds the script string length limit");
     /* float.h establishes the arithmetic profile; this also rejects a mixed
      * byte-order representation before manufacturing any floating bits. */
-    memcpy(&bits, &one, sizeof(bits));
-    if(bits != UINT64_C(0x3ff0000000000000))
+    if(format == &numeric_binary32 ? !numeric_binary32_supported() : !numeric_binary64_supported())
         return numeric_result(info, CONVERSION_REJECTED_TYPE, SCRIPT_CONVERSION_NO_OFFSET,
-                              "numeric conversion requires the supported binary64 representation");
+                              format == &numeric_binary32
+                                ? "numeric conversion requires the supported binary32 representation"
+                                : "numeric conversion requires the supported binary64 representation");
     while(cursor < end && numeric_space((unsigned char)text[cursor])) ++cursor;
     while(end > cursor && numeric_space((unsigned char)text[end - 1])) --end;
     if(cursor == end)
@@ -693,8 +782,7 @@ ScriptConversionStatus ScriptNumeric_ParseDecimal(const char *text, size_t lengt
                               "unexpected character after numeric value");
     if(!significant_digits)
     {
-        bits = negative ? UINT64_C(0x8000000000000000) : UINT64_C(0);
-        memcpy(output, &bits, sizeof(bits));
+        *output = negative ? format->sign_mask : UINT64_C(0);
         return numeric_result(info, CONVERSION_EXACT, SCRIPT_CONVERSION_NO_OFFSET,
                               "zero is exactly representable");
     }
@@ -705,12 +793,12 @@ ScriptConversionStatus ScriptNumeric_ParseDecimal(const char *text, size_t lengt
             (int)(significant_digits - retained_digits) * (hexadecimal ? 4 : 1);
     order = hexadecimal ? (int)numeric_big_bits(&numerator) - 1 + scale
                         : (int)retained_digits - 1 + scale;
-    if(order > (hexadecimal ? 1023 : 308))
+    if(order > (hexadecimal ? format->exponent_bias : format->max_decimal_order))
         return numeric_result(info, CONVERSION_REJECTED_RANGE, number_start,
-                              "value exceeds the finite binary64 range");
-    if(order < (hexadecimal ? -1075 : -324))
+                              format->range_reason);
+    if(order < (hexadecimal ? -format->exponent_bias - (int)format->fraction_bits : format->min_decimal_order))
         return numeric_result(info, CONVERSION_REJECTED_RANGE, number_start,
-                              "nonzero value is too small to retain as a nonzero binary64 number");
+                              format->underflow_reason);
     numeric_big_set(&denominator, 1);
     if(hexadecimal)
     {
@@ -728,9 +816,44 @@ ScriptConversionStatus ScriptNumeric_ParseDecimal(const char *text, size_t lengt
     {
         while(scale++ < 0) if(!numeric_big_multiply_add(&denominator, 10, 0)) goto capacity;
     }
-    return numeric_encode(numerator, denominator, negative, sticky, output, info);
+    return numeric_encode(numerator, denominator, negative, sticky, output, format, info);
 
 capacity:
     return numeric_result(info, CONVERSION_REJECTED_RANGE, SCRIPT_CONVERSION_NO_OFFSET,
                           "numeric conversion exceeded its bounded working capacity");
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-05
+ * Publish the correctly sized encoding only after the common parser accepts
+ * the entire input. No conversion through another floating carrier occurs.
+ */
+ScriptConversionStatus ScriptNumeric_ParseDecimal(const char *text, size_t length,
+                                                  double *output,
+                                                  ScriptConversionInfo *info)
+{
+    uint64_t bits;
+    ScriptConversionStatus status = numeric_parse_real(text, length, output ? &bits : NULL,
+                                                       &numeric_binary64, info);
+    if(ScriptConversion_IsAccepted(status))
+    {
+        memcpy(output, &bits, sizeof(bits));
+    }
+    return status;
+}
+
+ScriptConversionStatus ScriptNumeric_ParseFloat(const char *text, size_t length,
+                                                float *output,
+                                                ScriptConversionInfo *info)
+{
+    uint64_t bits;
+    ScriptConversionStatus status = numeric_parse_real(text, length, output ? &bits : NULL,
+                                                       &numeric_binary32, info);
+    if(ScriptConversion_IsAccepted(status))
+    {
+        uint32_t float_bits = (uint32_t)bits;
+        memcpy(output, &float_bits, sizeof(float_bits));
+    }
+    return status;
 }
