@@ -603,6 +603,8 @@ enum systemvariant_enum
     SYSTEM_PROPERTY_WAITING,
     SYSTEM_PROPERTY_XPOS,
     SYSTEM_PROPERTY_YPOS,
+    /* Appended to preserve all existing numeric system property indices. */
+    SYSTEM_PROPERTY_PROFILER,
     SYSTEM_PROPERTY_THE_END
 };
 

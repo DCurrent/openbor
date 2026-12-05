@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "NumericConversion.h"
+#include "ScriptProfiler.h"
 #include "../gamelib/entity_pool.h"
 #include "../openborscript/varlist_reference.h"
 
@@ -115,6 +116,8 @@ CHAR *StrCache_Get(int index);
 void ScriptVariant_Clear(ScriptVariant *var);
 
 void ScriptVariant_Init(ScriptVariant *var);
+/* Diagnostic only; ignores non-default real carriers and uninitialized values. */
+void ScriptVariant_ProfileCarrier(const char *operation, const ScriptVariant *value);
 void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild ); // faster in some situations
 void ScriptVariant_ChangeType(ScriptVariant *var, VARTYPE cvt);
 /* Explicit producers stamp the current registered owner lifetime before

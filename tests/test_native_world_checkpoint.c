@@ -228,6 +228,7 @@ static void world_initialize(test_world *world)
     global_config.game_speed = 200;
     global_config.counter_speed = 200;
     global_config.command_time = 100;
+    script_profiler_mask = SCRIPT_PROFILER_FLOAT_CARRIER;
     _time = 480; timeleft = 6000; go_time = 900; neon_time = 500;
     advancex = 100; advancey = 50;
     scrollmaxx = 1200; scrollmaxz = 500;
@@ -290,6 +291,7 @@ static void advance_values(void)
     level->quaketime += 60; level->gravity = -0.5f;
     level->bgspeed = -2.0f; level->force_finishlevel = 1;
     global_config.cheats = CHEAT_OPTIONS_IMPLACABLE_ACTIVE;
+    script_profiler_mask = SCRIPT_PROFILER_NONE;
     neontable[129 * 4] ^= 0x7f;
     player[0].score += 123; --player[0].lives; --player[1].credits;
     player[0].spawnhealth += 50; player[1].spawnmp -= 20;

@@ -22415,8 +22415,12 @@ int load_script_setting()
     char *buf, *command;
     ptrdiff_t pos = 0;
     size_t size = 0;
+    size_t physical_line = 1;
     ArgList arglist;
     char argbuf[MAX_ARG_LEN + 1] = "";
+
+    /* Reset creator diagnostics even when the next module has no script.txt. */
+    ScriptProfiler_SetMask(SCRIPT_PROFILER_NONE);
 
     if(buffer_pakfile(filename, &buf, &size) != 1)
     {
@@ -22466,14 +22470,52 @@ int load_script_setting()
                 {
                     no_nested_script = GET_INT_ARG(1);
                 }
+                else if(stricmp(command, "profiler") == 0)
+                {
+                    uint32_t mask;
+                    size_t bad_token;
+                    size_t token_count = arglist.count > 1 ? (size_t)arglist.count - 1 : 0;
+
+                    /*
+                     * Damon V. Caskey - 2026-12-05
+                     * Resolve every flag first, then publish the complete mask.
+                     * A bad name must not leave a partially applied directive.
+                     */
+                    if(!ScriptProfiler_ParseMask((const char *const *)(arglist.args + 1),
+                        token_count, &mask, &bad_token))
+                    {
+                        const char *token = bad_token < token_count ?
+                            arglist.args[bad_token + 1] : "<missing>";
+                        borShutdown(1, "Invalid profiler token '%s' in %s, line %zu.\n",
+                            token ? token : "<missing>", filename, physical_line);
+                        free(buf);
+                        return 0;
+                    }
+                    ScriptProfiler_SetMask(mask);
+                }
                 else if(stricmp(command, "nocmdcompatible") == 0) // don't call a script if it is being executed
                 {
                     no_cmd_compatible = GET_INT_ARG(1);
                 }
             }
         }
-        // Go to next line
-        pos += getNewLineStart(buf + pos);
+        /* getNewLineStart skips runs of line endings. Count physical lines,
+         * treating CRLF as one, so blank lines do not skew diagnostics. */
+        {
+            size_t step = getNewLineStart(buf + pos);
+            size_t index;
+            if(!step) break;
+            for(index = 0; index < step; ++index)
+            {
+                if(buf[pos + index] == '\n' ||
+                   (buf[pos + index] == '\r' &&
+                    (index + 1 == step || buf[pos + index + 1] != '\n')))
+                {
+                    ++physical_line;
+                }
+            }
+            pos += step;
+        }
     }
 
     if(buf != NULL)

@@ -19,6 +19,7 @@
 #include "ScriptVariantInteger.h"
 #include "NumericText.h"
 #include "ScriptDecimal.h"
+#include "ScriptProfiler.inc"
 
 /* Engine-owned fatal exit, also supplied by standalone interpreter hosts. */
 extern void borShutdown(int status, const char *msg, ...);
@@ -48,6 +49,22 @@ static uint64_t ScriptVariant_DecimalBits(const ScriptVariant *value)
     /* Copy through integer storage so packed variants need no aligned access. */
     memcpy(&bits, &value->dblVal, sizeof(bits));
     return bits;
+}
+
+/*
+ * Damon V. Caskey
+ * 2026-12-05
+ * Route diagnostic events through one storage-aware boundary. The current
+ * VT_DECIMAL is still binary64; the separate-carrier migration will change
+ * only the tagged storage read and width here, not the creator interface.
+ */
+void ScriptVariant_ProfileCarrier(const char *operation, const ScriptVariant *value)
+{
+    if((script_profiler_mask & SCRIPT_PROFILER_FLOAT_CARRIER) &&
+       value && value->vt == VT_DECIMAL)
+    {
+        ScriptProfiler_LogBits(operation, ScriptVariant_DecimalBits(value), 64);
+    }
 }
 
 #define STRCACHE_INC      64
@@ -1027,7 +1044,9 @@ static HRESULT ScriptVariant_NativeIntegerValue(ScriptVariant *input, VARTYPE ta
         ScriptVariant *result, const char *operation)
 {
     ScriptConversionInfo info;
-    ScriptConversionStatus status = ScriptVariant_ConvertNumber(input, target, result, &info);
+    ScriptConversionStatus status;
+    ScriptVariant_ProfileCarrier(operation, input);
+    status = ScriptVariant_ConvertNumber(input, target, result, &info);
     if(ScriptConversion_IsAccepted(status)) return S_OK;
     if(input && input->vt == VT_DECIMAL &&
        (status == CONVERSION_REJECTED_NONFINITE || status == CONVERSION_REJECTED_RANGE)) {
@@ -1050,6 +1069,7 @@ HRESULT ScriptVariant_DecimalValue(ScriptVariant *var, DOUBLE *pVal)
 {
     ScriptVariant converted = {0};
     if(!var || !pVal) return E_FAIL;
+    ScriptVariant_ProfileCarrier("native real input", var);
     /* Legacy native consumers apply their own finite checks. Explicit
      * convert()/check_conversion() use the stricter shared core instead. */
     if(var->vt == VT_DECIMAL) {
@@ -1239,6 +1259,7 @@ static void ScriptVariant_PublishConversion(ScriptVariant *output, const ScriptV
      * numerically equal explicit conversions have a canonical stored value. */
     ScriptVariant_ChangeType(output, result->vt);
     *output = *result;
+    ScriptVariant_ProfileCarrier("real publication", output);
 }
 
 /* Damon V. Caskey, 2026-12-03.
@@ -1315,6 +1336,7 @@ ScriptConversionStatus ScriptVariant_TryConvert(const ScriptVariant *input, VART
 {
     ScriptVariant converted = {0};
     ScriptConversionStatus status;
+    if(output) ScriptVariant_ProfileCarrier("convert source", input);
     if(target == VT_STR) return ScriptVariant_ConvertString(input, output, info);
     if(!ScriptVariant_IsNumericCarrier(target)) {
         return ScriptVariant_ConversionResult(info, CONVERSION_REJECTED_TYPE,
@@ -1425,6 +1447,7 @@ void ScriptVariant_ConversionError(const char *operation, const ScriptVariant *i
 }
 
 BOOL ScriptVariant_IsTrue(ScriptVariant *svar) {
+    ScriptVariant_ProfileCarrier("truth", svar);
 
     switch(svar->vt) {
 
@@ -1536,6 +1559,7 @@ HRESULT ScriptVariant_GetStringView(
         result = snprintf(conversion_buffer, conversion_buffer_size, "%" PRIu64, (uint64_t)svar->ullVal);
         break;
     case VT_DECIMAL:
+        ScriptVariant_ProfileCarrier("string view", svar);
         result = snprintf(conversion_buffer, conversion_buffer_size, "%lf", svar->dblVal);
         break;
     case VT_PTR:
@@ -1653,6 +1677,7 @@ void ScriptVariant_Copy(ScriptVariant *svar, ScriptVariant *rightChild )
      * owner provenance before it can be copied. Never refresh or erase a
      * copied stamp, including malformed metadata: clearing it could bypass
      * native argument guards. Explicit type changes remove provenance. */
+    ScriptVariant_ProfileCarrier("copy", rightChild);
     if(svar == rightChild) return;
     if(svar->vt == VT_STR)
     {
@@ -1950,6 +1975,9 @@ static HRESULT ScriptVariant_CompareDecimalValues(const ScriptVariant *left,
 {
     uint64_t left_bits;
     uint64_t right_bits;
+
+    ScriptVariant_ProfileCarrier("compare", left);
+    ScriptVariant_ProfileCarrier("compare", right);
 
     /* Convert both operands before changing the caller's comparison result. */
     if(!result ||
@@ -2402,6 +2430,9 @@ static uint64_t ScriptVariant_DecimalArithmetic(ScriptVariant *left,
     uint64_t result_bits = 0;
     ScriptDecimalStatus status;
 
+    ScriptVariant_ProfileCarrier(name, left);
+    ScriptVariant_ProfileCarrier(name, right);
+
     /* Promote integer operands with the same contract used by convert(). */
     if(FAILED(ScriptVariant_NumericDecimalBits(left, &left_bits)) ||
        FAILED(ScriptVariant_NumericDecimalBits(right, &right_bits)))
@@ -2458,6 +2489,7 @@ static void ScriptVariant_Arithmetic(ScriptVariant *out, ScriptVariant *left,
         uint64_t result_bits = ScriptVariant_DecimalArithmetic(left, right, operation, name);
         ScriptVariant_ChangeType(out, VT_DECIMAL);
         memcpy(&out->dblVal, &result_bits, sizeof(result_bits));
+        ScriptVariant_ProfileCarrier("arithmetic result", out);
     } else if(ScriptVariant_IsUnsignedMath(left, right)) {
         uint64_t a, b, result = 0;
         ScriptVariant_Unsigned64Value(left, &a);
@@ -2625,6 +2657,7 @@ ScriptVariant *ScriptVariant_Dec_Op2(ScriptVariant *var)
 
 void ScriptVariant_Pos(ScriptVariant *var)
 {
+    ScriptVariant_ProfileCarrier("unary +", var);
     if(!ScriptVariant_IsNumericType(var)) {
         ScriptVariant_NumericError("unary +", "numeric operand required", var, NULL);
     }
@@ -2638,6 +2671,7 @@ void ScriptVariant_Pos(ScriptVariant *var)
 
 void ScriptVariant_Neg(ScriptVariant *var)
 {
+    ScriptVariant_ProfileCarrier("unary -", var);
     if(!ScriptVariant_IsNumericType(var)) {
         ScriptVariant_NumericError("unary -", "numeric operand required", var, NULL);
     }

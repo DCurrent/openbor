@@ -11,7 +11,7 @@
 #ifndef OPENBOR_NATIVE_WORLD_CHECKPOINT_FIELDS_H
 #define OPENBOR_NATIVE_WORLD_CHECKPOINT_FIELDS_H
 
-#define NATIVE_WORLD_GLOBAL_FIELDS(X) \
+#define NATIVE_WORLD_ENGINE_GLOBAL_FIELDS(X) \
     X(uint64_t, _time) X(uint64_t, timeleft) X(uint64_t, go_time) \
     X(uint64_t, neon_time) \
     X(int, oldtime) X(int, timetoshow) X(int, is_total_timeover) \
@@ -27,6 +27,11 @@
     X(float, scrollmaxz) X(float, blockade) X(float, bgtravelled) \
     X(float, vbgtravelled) X(s_axis_plane_vertical_int, light) \
     X(s_global_config, global_config)
+
+/* The diagnostic mask is owned by ScriptVariant, not openbor.c. */
+#define NATIVE_WORLD_GLOBAL_FIELDS(X) \
+    NATIVE_WORLD_ENGINE_GLOBAL_FIELDS(X) \
+    X(uint32_t, script_profiler_mask)
 
 #define NATIVE_WORLD_GLOBAL_ARRAY_FIELDS(X) \
     X(bool, reached, MAX_PLAYERS) X(unsigned char, neontable, MAX_PAL_SIZE)

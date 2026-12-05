@@ -196,7 +196,7 @@ const s_defense default_defense = {.factor = 1.0f,
     .damage_min = INT_MIN, .damage_max = INT_MAX};
 s_axis_principal_float default_model_dropv;
 #define FIXTURE_WORLD_GLOBAL(type, name) type name;
-NATIVE_WORLD_GLOBAL_FIELDS(FIXTURE_WORLD_GLOBAL)
+NATIVE_WORLD_ENGINE_GLOBAL_FIELDS(FIXTURE_WORLD_GLOBAL)
 #undef FIXTURE_WORLD_GLOBAL
 #define FIXTURE_WORLD_ARRAY(type, name, count) type name[count];
 NATIVE_WORLD_GLOBAL_ARRAY_FIELDS(FIXTURE_WORLD_ARRAY)
@@ -1777,6 +1777,7 @@ static void run_tick(int step)
     ++level->cameraxoffset;
     ++level->camerazoffset;
     ++global_config.command_time;
+    script_profiler_mask ^= SCRIPT_PROFILER_FLOAT_CARRIER;
     ++neontable[0];
     reached[0] = !reached[0];
     screen_status ^= IN_SCREEN_SHOW_GO_ARROW;

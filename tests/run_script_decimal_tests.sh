@@ -28,3 +28,9 @@ fi
     engine/source/scriptlib/ScriptFloat.c engine/source/scriptlib/NumericText.c "${test_links[@]}" \
     -o "$test_build_dir/test_script_float"
 "$test_build_dir/test_script_float"
+
+# Creator diagnostic state, parsing, and logging use the same portable gate.
+"$test_compiler" "${test_flags[@]}" tests/test_script_profiler.c \
+    engine/source/scriptlib/NumericText.c "${test_links[@]}" \
+    -o "$test_build_dir/test_script_profiler"
+"$test_build_dir/test_script_profiler"

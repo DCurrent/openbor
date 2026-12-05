@@ -398,8 +398,20 @@ static INTERPRETER_NOINLINE HRESULT Interpreter_CallNative(Interpreter *pinterpr
         hr = Interpreter_NativeNumericProfile("before");
         if(SUCCEEDED(hr))
         {
+            if(script_profiler_mask & SCRIPT_PROFILER_FLOAT_CARRIER)
+            {
+                int index;
+                for(index = 0; index < native_call->parameter_count; ++index)
+                {
+                    ScriptVariant_ProfileCarrier("native argument", native_call->parameters[index]);
+                }
+            }
             hr = native_call->function(native_call->parameters, &result,
                 native_call->parameter_count);
+            if(SUCCEEDED(hr))
+            {
+                ScriptVariant_ProfileCarrier("native result", result);
+            }
             if(FAILED(Interpreter_NativeNumericProfile("after")))
             {
                 hr = E_FAIL;
@@ -467,6 +479,7 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter) {
         return E_FAIL;
     }
 
+    const char *previous_profiler_context = ScriptProfiler_SetContext(pinterpreter->theSymbolTable.name);
     Interpreter_Checkpoint_EnterExecution();
     previousCall = pinterpreter->pCurrentCall;
     pCurrentCall = (Instruction **)pinterpreter->pCurrentInstruction;
@@ -564,7 +577,19 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter) {
             hr = Interpreter_NativeNumericProfile("before");
             if(SUCCEEDED(hr))
             {
+                if(script_profiler_mask & SCRIPT_PROFILER_FLOAT_CARRIER)
+                {
+                    int index;
+                    for(index = 0; index < paramCount; ++index)
+                    {
+                        ScriptVariant_ProfileCarrier("native argument", parameters[index]);
+                    }
+                }
                 hr = currentCall->functionRef(parameters, &pretvar, paramCount);
+                if(SUCCEEDED(hr))
+                {
+                    ScriptVariant_ProfileCarrier("native result", pretvar);
+                }
                 if(FAILED(Interpreter_NativeNumericProfile("after")))
                 {
                     hr = E_FAIL;
@@ -615,6 +640,7 @@ endcall:
     */
     pinterpreter->bCallCompleted = !pinterpreter->bReset;
 
+    ScriptProfiler_SetContext(previous_profiler_context);
     Interpreter_Checkpoint_LeaveExecution();
     return Interpreter_EndNumericScope(&numeric_scope, hr);
 }
@@ -651,6 +677,7 @@ HRESULT Interpreter_EvaluateImmediate(Interpreter *pinterpreter)
     /* Damon V. Caskey - 2026-12-02
      * The global execution scope covers imports executing through this caller
      * and native callbacks that change bReset before returning to the VM. */
+    const char *previous_profiler_context = ScriptProfiler_SetContext(pinterpreter->theSymbolTable.name);
     Interpreter_Checkpoint_EnterExecution();
 
     /*
@@ -725,6 +752,7 @@ HRESULT Interpreter_EvaluateImmediate(Interpreter *pinterpreter)
     {
         engine_profile_script_end(script_scope);
     }
+    ScriptProfiler_SetContext(previous_profiler_context);
     Interpreter_Checkpoint_LeaveExecution();
     return Interpreter_EndNumericScope(&numeric_scope, hr);
 }
@@ -752,6 +780,7 @@ HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
         return E_FAIL;
     }
 
+    const char *previous_profiler_context = ScriptProfiler_SetContext(pinterpreter->theSymbolTable.name);
     Interpreter_Checkpoint_EnterExecution();
 
     /*
@@ -775,6 +804,7 @@ HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
     {
         engine_profile_script_end(script_scope);
     }
+    ScriptProfiler_SetContext(previous_profiler_context);
     Interpreter_Checkpoint_LeaveExecution();
     return Interpreter_EndNumericScope(&numeric_scope, hr);
 }
@@ -1948,8 +1978,10 @@ HRESULT Interpreter_EvalInstruction(Interpreter *pinterpreter)
         return E_FAIL;
     }
 
+    const char *previous_profiler_context = ScriptProfiler_SetContext(pinterpreter->theSymbolTable.name);
     Interpreter_Checkpoint_EnterExecution();
     hr = Interpreter_ExecuteInstruction(pinterpreter);
+    ScriptProfiler_SetContext(previous_profiler_context);
     Interpreter_Checkpoint_LeaveExecution();
     return Interpreter_EndNumericScope(&numeric_scope, hr);
 }

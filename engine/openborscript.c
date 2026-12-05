@@ -1454,6 +1454,7 @@ static const char *svlist[] =
     "player_max_z",
     "player_min_z",
     "porting",
+    "profiler",
     "sample_play_id",
     "screen_panel_z",
     "screen_status",
@@ -1494,11 +1495,28 @@ int mapstrings_systemvariant(ScriptVariant **varlist, int paramCount)
 {
     char *propname;
     int prop;
-
+    const bool mapped_string = varlist[0]->vt == VT_STR;
 
     MAPSTRINGS(varlist[0], svlist, SYSTEM_PROPERTY_THE_END,
                "openborvariant: System variable name not found: '%s'\n");
 
+    /*
+     * Damon V. Caskey - 2026-12-05
+     * searchList requires alphabetical names, but the numeric profiler
+     * property is appended to the enum to preserve previously mapped IDs.
+     * Only translate the indices returned by the string search.
+     */
+    if(mapped_string)
+    {
+        if(varlist[0]->lVal == SYSTEM_PROPERTY_SAMPLE_PLAY_ID)
+        {
+            varlist[0]->lVal = SYSTEM_PROPERTY_PROFILER;
+        }
+        else if(varlist[0]->lVal > SYSTEM_PROPERTY_SAMPLE_PLAY_ID)
+        {
+            --varlist[0]->lVal;
+        }
+    }
     return 1;
 }
 
@@ -8952,6 +8970,11 @@ int getsyspropertybyindex(ScriptVariant *var, int index)
 
     switch(index)
     {
+    case SYSTEM_PROPERTY_PROFILER:
+        ScriptVariant_ChangeType(var, VT_INTEGER);
+        var->lVal = (LONG)script_profiler_mask;
+        break;
+
     case SYSTEM_PROPERTY_BACKGROUND:
 
         ScriptVariant_ChangeType(var, VT_PTR);
@@ -9966,6 +9989,22 @@ int changesyspropertybyindex(int index, ScriptVariant *value)
 
     switch(index)
     {
+
+    case SYSTEM_PROPERTY_PROFILER:
+    {
+        uint64_t mask;
+
+        /* Do not silently truncate floating, string or negative masks. */
+        if(!value ||
+           (value->vt != VT_INTEGER && value->vt != VT_INTEGER64 && value->vt != VT_UINTEGER64) ||
+           FAILED(ScriptVariant_NonnegativeUnsigned64Value(value, &mask)) ||
+           !ScriptProfiler_SetMask(mask))
+        {
+            printf("changeopenborvariant: profiler requires a supported nonnegative integer mask.\n");
+            return 0;
+        }
+        break;
+    }
 
     case SYSTEM_PROPERTY_BACKGROUND:
 

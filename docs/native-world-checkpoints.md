@@ -29,6 +29,7 @@ from ownership. Whole `s_player` or `s_level` structures are never published.
 | Camera and scrolling | Camera position/type, last scroll deltas, scroll bounds, blockade and the elevator's alternating scroll phase. |
 | Background and display values | Background travel, travel/text timing, graphics offsets, shadow/light values and neon rotation bytes. |
 | Gameplay configuration | The pointer-free `s_global_config` value, including game/counter speed, command timing, combat options and go-arrow flag. Only the go-arrow bit of `screen_status` is restored; other screen/context flags are guards. |
+| Script diagnostics | The creator-controlled `profiler` mask is restored because a script may read it and branch on the result. Existing log output is not rolled back. |
 | Level inline values | Camera offsets, scroll behavior, bounds, boss counters, boss music name/offset values, level timer settings, combat restrictions, completion flags, gravity, position, advance/quake timers, quake amount, waiting and metadata tag. |
 
 The previously function-local elevator counter is now

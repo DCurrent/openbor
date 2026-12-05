@@ -974,6 +974,15 @@ int main(void)
     List_Init(&theFunctionList); ImportCache_Init(&theFunctionList);
 #include "script_numeric_registration.inc"
     List_InsertAfter(&theFunctionList, (void *)observe, "observe");
+    /* Resolve the creator-facing constants through the actual compiled VM. */
+    run_script("void main() { observe(openborconstant(\"SCRIPT_PROFILER_NONE\"), "
+        "openborconstant(\"SCRIPT_PROFILER_FLOAT_CARRIER\"), "
+        "openborconstant(\"SCRIPT_PROFILER_ALL\")); }");
+    CHECK(observed == 3);
+    expect_value(&observations[0], value_i32(0));
+    expect_value(&observations[1], value_i32(1));
+    expect_value(&observations[2], value_i32(SCRIPT_PROFILER_ALL));
+    clear_observations();
     conversion_contract(); integer_to_decimal_contract(); text_conversion_contract(); creator_conversion_contract();
     numeric_conversion_status_contract(); numeric_text_bit_contract(); numeric_text_locale_contract();
     numeric_status_script_contract(); numeric_conversion_diagnostics_contract();
