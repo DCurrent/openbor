@@ -27,12 +27,12 @@ static void scene(void)
     REQUIRE(level->meshmaps != NULL);
 }
 
-static entity actor(simulation_real_t x, simulation_real_t y, simulation_real_t z, int height)
+static entity actor(float x, float y, float z, int height)
 {
     entity e;
     memset(&e, 0, sizeof(e));
     meshmap_entity_initialize(&e);
-    e.position = (s_axis_principal_real){x, y, z};
+    e.position = (s_axis_principal_float){x, y, z};
     e.modeldata.size.x = 2;
     e.modeldata.size.y = height;
     e.base = MESHMAP_ENTITY_VOID_BASE;
@@ -57,7 +57,7 @@ static s_meshmap *flat(uint32_t id, e_meshmap_axis axis, double x, double y,
     return map;
 }
 
-static void move(entity *e, simulation_real_t dx, simulation_real_t dz)
+static void move(entity *e, float dx, float dz)
 {
     meshmap_entity_move(e, &dx, &dz);
     e->position.x += dx;
@@ -125,13 +125,13 @@ static void test_landing_support_identity(void)
     s_meshmap *map;
     scene();
     map = flat(7, MESHMAP_AXIS_Y, -10, 0, -10, 20, 20, floor_y);
-    e = actor(0, (floor_y + 3.0), 0, 4);
-    e.velocity.y = -2.95;
+    e = actor(0, (float)(floor_y + 3.0), 0, 4);
+    e.velocity.y = -2.95f;
     meshmap_entity_adjust_base(&e, MESHMAP_ENTITY_VOID_BASE);
-    REQUIRE(e.base == floor_y);
+    REQUIRE(e.base == (float)floor_y);
     REQUIRE(e.meshmap.support_id == -1);
-    e.position.y = meshmap_entity_vertical(&e, (floor_y + 0.05));
-    REQUIRE(e.position.y > e.base && e.position.y - e.base < 0.1);
+    e.position.y = meshmap_entity_vertical(&e, (float)(floor_y + 0.05));
+    REQUIRE(e.position.y > e.base && e.position.y - e.base < 0.1f);
     REQUIRE(e.meshmap.support_id == -1);
 
     /* check_gravity accepts this resting gap and clamps to the selected base. */
@@ -143,17 +143,18 @@ static void test_landing_support_identity(void)
 
     /* Even a legacy floor within the contact skin remains distinct. Reusing
      * the actor also proves a former mesh support cannot leak into this land. */
-    e.position.y = e.base = (floor_y + 0.005);
+    e.position.y = e.base = (float)(floor_y + 0.005);
     meshmap_entity_land(&e);
     REQUIRE(e.meshmap.support_id == -1);
     REQUIRE(e.meshmap.support_generation == 0);
-    REQUIRE(e.position.y == (floor_y + 0.005));
+    REQUIRE(e.position.y == (float)(floor_y + 0.005));
     REQUIRE(e.base == e.position.y);
 }
 
-/* Entity positions and terrain queries share binary64 coordinates. Repeated
- * movement must preserve agreement between the accepted support height and
- * the next base refresh, including non-exact decimal movement requests. */
+/* Entity positions are floats, while terrain calculations are doubles. At
+ * large world coordinates an unrounded candidate can produce a different
+ * support Y from the next base refresh. Native gravity treats that mismatch
+ * as a new landing and stops horizontal velocity even on a gentle slope. */
 static void test_large_world_resting_contact(void)
 {
     const uint16_t samples[4] = {32768, 35000, 32790, 35080};
@@ -168,17 +169,17 @@ static void test_large_world_resting_contact(void)
     config.max_height = 32;
     REQUIRE(meshmap_configure(map, &config));
     REQUIRE(meshmap_set_geometry(map, 2, 2, samples, "large-world shallow plane"));
-    e = actor(18761.123, 0, 4817.456, 22);
+    e = actor(18761.123f, 0, 4817.456f, 22);
     REQUIRE(meshmap_sample_world(map, (s_meshmap_vec3){e.position.x, 0, e.position.z}, &sample));
-    e.position.y = sample.position.y;
+    e.position.y = (float)sample.position.y;
     meshmap_entity_adjust_base(&e, MESHMAP_ENTITY_VOID_BASE);
     for(unsigned tick = 0; tick < 400; ++tick)
     {
-        const simulation_real_t direction = (tick / 100) % 2 ? 1.0 : -1.0;
-        const simulation_real_t old_x = e.position.x;
-        const simulation_real_t requested_x = direction * 6.29321;
-        const simulation_real_t requested_z = direction * 0.21789;
-        simulation_real_t dx = requested_x, dz = requested_z;
+        const float direction = (tick / 100) % 2 ? 1.0f : -1.0f;
+        const float old_x = e.position.x;
+        const float requested_x = direction * 6.29321f;
+        const float requested_z = direction * 0.21789f;
+        float dx = requested_x, dz = requested_z;
         meshmap_entity_move(&e, &dx, &dz);
         REQUIRE(dx == requested_x && dz == requested_z);
         e.position.x += dx;
@@ -189,89 +190,6 @@ static void test_large_world_resting_contact(void)
         REQUIRE(e.meshmap.support_id == 0);
         REQUIRE(e.position.y == e.base);
     }
-}
-
-/*
- * Damon V. Caskey
- * 2026-12-03
- * Prove that native movement, returned deltas, recorded paths and support
- * refresh all retain subpixel coordinates beyond binary32's integer range.
- */
-static void test_binary64_subpixel_path_and_support(void)
-{
-    const simulation_real_t world_origin = 0x1p24;
-    const simulation_real_t move_x = 0x1p-3;
-    const simulation_real_t move_z = 0x1p-4;
-    const unsigned movement_ticks = 16;
-    const uint16_t samples[] = {1, 65535, 1, 65535};
-    s_meshmap_entity_result report = {0};
-    s_meshmap_config configuration;
-    s_meshmap_sample support;
-    s_meshmap *terrain;
-    entity subject;
-    unsigned tick;
-
-    /* Place a shallow ramp where a float cannot retain either requested move.
-     * Binary fractions make the expected displacement exact and independent
-     * of a decimal parser or a tolerance that could conceal lost precision. */
-    scene();
-    terrain = flat(0, MESHMAP_AXIS_Y, world_origin, -world_origin,
-        world_origin, 16.0, 16.0, 0.375);
-    configuration = terrain->config;
-    configuration.max_height = 0.625;
-    REQUIRE(meshmap_configure(terrain, &configuration));
-    REQUIRE(meshmap_set_geometry(terrain, 2, 2, samples, "binary64 shallow ramp"));
-    subject = actor(world_origin + 0.25, 0.0, world_origin + 0.5, 4);
-    REQUIRE(meshmap_sample_world(terrain,
-        (s_meshmap_vec3){subject.position.x, 0.0, subject.position.z}, &support));
-    subject.position.y = support.position.y;
-    meshmap_entity_adjust_base(&subject, MESHMAP_ENTITY_VOID_BASE);
-    REQUIRE(subject.base == subject.position.y);
-
-    for(tick = 0; tick < movement_ticks; ++tick)
-    {
-        const simulation_real_t old_x = subject.position.x;
-        const simulation_real_t old_z = subject.position.z;
-        simulation_real_t accepted_x = move_x;
-        simulation_real_t accepted_z = move_z;
-        size_t segment;
-
-        /* The solver describes accepted X/Z movement before the ordinary
-         * engine caller publishes it. Its path must name that same endpoint. */
-        meshmap_entity_move_result(&subject, &accepted_x, &accepted_z, &report);
-        REQUIRE(accepted_x == move_x && accepted_z == move_z);
-        REQUIRE(subject.position.x == old_x && subject.position.z == old_z);
-        REQUIRE(report.requested.x == move_x && report.requested.z == move_z);
-        REQUIRE(report.accepted.x == move_x && report.accepted.z == move_z);
-        REQUIRE(report.segment_count >= 2 && !report.path_failed);
-        for(segment = 1; segment < report.segment_count; ++segment)
-        {
-            REQUIRE(report.segments[segment - 1].end.x == report.segments[segment].start.x);
-            REQUIRE(report.segments[segment - 1].end.y == report.segments[segment].start.y);
-            REQUIRE(report.segments[segment - 1].end.z == report.segments[segment].start.z);
-        }
-        subject.position.x += accepted_x;
-        subject.position.z += accepted_z;
-        REQUIRE(subject.position.x == old_x + move_x);
-        REQUIRE(subject.position.z == old_z + move_z);
-        REQUIRE(report.segments[report.segment_count - 1].end.x == subject.position.x);
-        REQUIRE(report.segments[report.segment_count - 1].end.y == subject.position.y);
-        REQUIRE(report.segments[report.segment_count - 1].end.z == subject.position.z);
-
-        /* Refreshing terrain at the committed coordinate cannot introduce a
-         * different landing height or discard a fractional support value. */
-        REQUIRE(meshmap_sample_world(terrain,
-            (s_meshmap_vec3){subject.position.x, 0.0, subject.position.z}, &support));
-        REQUIRE(subject.position.y == support.position.y);
-        REQUIRE(subject.meshmap.support_y == support.position.y);
-        meshmap_entity_adjust_base(&subject, MESHMAP_ENTITY_VOID_BASE);
-        REQUIRE(subject.meshmap.support_id == 0);
-        REQUIRE(subject.position.y == subject.base);
-        REQUIRE(subject.meshmap.support_y == subject.base);
-    }
-    REQUIRE(subject.position.x == world_origin + 0.25 + movement_ticks * move_x);
-    REQUIRE(subject.position.z == world_origin + 0.5 + movement_ticks * move_z);
-    meshmap_entity_result_clear(&report);
 }
 
 /* This is the final shallow cell and first flat cell of a 16-bit banked road.
@@ -295,27 +213,27 @@ static void test_shallow_exit_resting_contact(void)
         config.max_height = 128;
         REQUIRE(meshmap_configure(map, &config));
         REQUIRE(meshmap_set_geometry(map, 2, 3, samples, "shallow road to flat ground"));
-        e = actor(7279.8427734375, 0, 7955.044921875, 4);
+        e = actor(7279.8427734375f, 0, 7955.044921875f, 4);
         REQUIRE(meshmap_sample_world(map, (s_meshmap_vec3){e.position.x, 0, e.position.z}, &sample));
-        e.position.y = e.base = sample.position.y;
+        e.position.y = e.base = (float)sample.position.y;
         meshmap_entity_adjust_base(&e, MESHMAP_ENTITY_VOID_BASE);
         for(unsigned tick = 0; tick < 32; ++tick)
         {
-            const simulation_real_t requested_x = -1.6772 * 0.5;
-            const simulation_real_t requested_z = 12.617609 * 0.5 + 250 * 0.00001;
-            simulation_real_t dx = requested_x, dz = requested_z;
+            const float requested_x = -1.6772f * 0.5f;
+            const float requested_z = 12.617609f * 0.5f + 250 * 0.00001f;
+            float dx = requested_x, dz = requested_z;
             meshmap_entity_move(&e, &dx, &dz);
             REQUIRE(dx == requested_x && dz == requested_z);
             e.position.x += dx;
             e.position.z += dz;
             REQUIRE(meshmap_sample_world(map, (s_meshmap_vec3){e.position.x, 0, e.position.z}, &sample));
-            REQUIRE(e.position.y == sample.position.y);
+            REQUIRE(e.position.y == (float)sample.position.y);
             meshmap_entity_adjust_base(&e, MESHMAP_ENTITY_VOID_BASE);
             REQUIRE(e.meshmap.support_id == 0);
             REQUIRE(e.position.y == e.base);
         }
         REQUIRE(e.position.z > 8064);
-        REQUIRE(e.position.y == origins[variant]);
+        REQUIRE(e.position.y == (float)origins[variant]);
     }
 }
 
@@ -333,10 +251,10 @@ static void test_vertical_contact_height(void)
         map = flat(7, MESHMAP_AXIS_Y, -10, 0, -10, 20, 20, floors[variant]);
         for(unsigned fall = 1; fall <= 16; ++fall)
         {
-            e = actor(0, (floors[variant] + fall * 0.031), 0, 4);
+            e = actor(0, (float)(floors[variant] + fall * 0.031), 0, 4);
             e.velocity.y = -3;
-            e.position.y = meshmap_entity_vertical(&e, (floors[variant] - fall * 0.179));
-            REQUIRE(e.position.y == floors[variant]);
+            e.position.y = meshmap_entity_vertical(&e, (float)(floors[variant] - fall * 0.179));
+            REQUIRE(e.position.y == (float)floors[variant]);
             REQUIRE(e.base == e.position.y);
             REQUIRE(e.meshmap.support_id == 7);
             REQUIRE(e.meshmap.support_generation == map->generation);
@@ -636,7 +554,7 @@ static void test_block_reports_and_committed_paths(void)
     entity e;
     s_meshmap *wall;
     s_meshmap_config config;
-    simulation_real_t dx, dz;
+    float dx, dz;
     uint64_t generation;
     scene();
     wall = flat(11, MESHMAP_AXIS_X, 0, 20, -10, 20, 20, 5);
@@ -747,7 +665,7 @@ static void test_curved_path_report(void)
     s_meshmap *map;
     s_meshmap_config config;
     entity e;
-    simulation_real_t dx = 10, dz = 0;
+    float dx = 10, dz = 0;
     double peak = 0;
     size_t segment;
     scene();
@@ -814,7 +732,7 @@ static void test_vertical_reports_and_range_snapshots(void)
     REQUIRE(result.segment_count == 0);
 
     /* Selecting a prospective base does not claim a landing contact. */
-    e = actor(5, 20.05, 0, 8);
+    e = actor(5, 20.05f, 0, 8);
     e.base = 20;
     meshmap_entity_land_result(&e, &result);
     REQUIRE(result.contact_count == 0);
@@ -840,7 +758,6 @@ int main(void)
     test_slopes();
     test_landing_support_identity();
     test_large_world_resting_contact();
-    test_binary64_subpixel_path_and_support();
     test_shallow_exit_resting_contact();
     test_vertical_contact_height();
     test_side_platforms();

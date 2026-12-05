@@ -15,7 +15,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "types.h"
-#include "../simulation_types.h"
 
 /*
  * Damon V. Caskey
@@ -85,7 +84,7 @@ extern u64 seed;
 
 unsigned int rand32(void);
 void srand32(u64);
-simulation_real_t randf(simulation_real_t maximum);
+float randf(float);
 
 u64 getseed();
 u64 rotl64(u64, unsigned int);

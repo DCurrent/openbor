@@ -36,8 +36,9 @@ typedef struct meshmap_property_info
     meshmap_field_type type;
 } meshmap_property_info;
 
-/* Terrain properties retain their specialized validation and access rules.
- * Their binary64 representation now also matches native entity simulation. */
+/* The table follows the entity-property design, but the numerical terrain core
+ * deliberately uses doubles. The common legacy VT_DECIMAL accessor reads a
+ * float, so these fields need the correctly sized accessors below. */
 #define MAP_FIELD(property, member, kind) \
     { property, #property, offsetof(s_meshmap_config, member), kind }
 static const meshmap_property_info meshmap_config_properties[] = {

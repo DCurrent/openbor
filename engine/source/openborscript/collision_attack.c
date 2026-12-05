@@ -689,7 +689,7 @@ HRESULT openbor_set_attack_property(ScriptVariant **varlist, ScriptVariant **pre
             // Reassign sub structure memory address
             // to new handle.
             script_checkpoint_before_write(&handle->dropv, sizeof(handle->dropv));
-            handle->dropv = *(s_axis_principal_real *)varlist[ARG_VALUE]->ptrVal;
+            handle->dropv = *(s_axis_principal_float *)varlist[ARG_VALUE]->ptrVal;
 
             break;
 

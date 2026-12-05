@@ -1636,7 +1636,7 @@ HRESULT openbor_set_level_property(ScriptVariant **varlist, ScriptVariant **pret
             }
 
             entity_checkpoint_resources_changed();
-            handle->spawn = (s_axis_principal_real *)arg_value->ptrVal;
+            handle->spawn = (s_axis_principal_float *)arg_value->ptrVal;
             break;
 
         case LEVEL_PROPERTY_SPECIAL_DISABLE:
@@ -2242,7 +2242,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
     case _lp_bgspeed:
         if(SUCCEEDED(ScriptVariant_DecimalValue(arg, &dbltemp)))
         {
-            level->bgspeed = (simulation_real_t)dbltemp;
+            level->bgspeed = (float)dbltemp;
         }
         else
         {
@@ -2252,7 +2252,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
     case _lp_vbgspeed:
         if(SUCCEEDED(ScriptVariant_DecimalValue(arg, &dbltemp)))
         {
-            level->vbgspeed = (simulation_real_t)dbltemp;
+            level->vbgspeed = (float)dbltemp;
         }
         else
         {
@@ -2262,7 +2262,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
     case _lp_scrollspeed:
         if(SUCCEEDED(ScriptVariant_DecimalValue(arg, &dbltemp)))
         {
-            level->scrollspeed = (simulation_real_t)dbltemp;
+            level->scrollspeed = (float)dbltemp;
         }
         else
         {
@@ -2302,7 +2302,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
     case _lp_gravity:
         if(SUCCEEDED(ScriptVariant_DecimalValue(arg, &dbltemp)))
         {
-            level->gravity = (simulation_real_t)dbltemp;
+            level->gravity = (float)dbltemp;
         }
         else
         {
@@ -2312,7 +2312,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
     case _lp_maxfallspeed:
         if(SUCCEEDED(ScriptVariant_DecimalValue(arg, &dbltemp)))
         {
-            level->maxfallspeed = (simulation_real_t)dbltemp;
+            level->maxfallspeed = (float)dbltemp;
         }
         else
         {
@@ -2322,7 +2322,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
     case _lp_maxtossspeed:
         if(SUCCEEDED(ScriptVariant_DecimalValue(arg, &dbltemp)))
         {
-            level->maxtossspeed = (simulation_real_t)dbltemp;
+            level->maxtossspeed = (float)dbltemp;
         }
         else
         {
@@ -2403,7 +2403,7 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
                         {
                             level->basemaps[ltemp].map = calloc( 1, (LONG)(sizeof(*(level->basemaps[ltemp].map)) * (level->basemaps[ltemp].size.x+1)*(level->basemaps[ltemp].size.z+1)) );
                         }
-                        level->basemaps[ltemp].map[(LONG)(dbltemp2 + dbltemp3 * level->basemaps[ltemp].size.x)] = (simulation_real_t)dbltemp;
+                        level->basemaps[ltemp].map[(LONG)(dbltemp2 + dbltemp3 * level->basemaps[ltemp].size.x)] = (float)dbltemp;
                     }
                     else
                     {

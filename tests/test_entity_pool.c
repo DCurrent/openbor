@@ -25,7 +25,7 @@ entity **ent_list, **ent_stack;
 entity *textbox, *smartbomber, *self;
 s_player player[MAX_PLAYERS];
 s_attack emptyattack;
-s_axis_principal_real default_model_dropv;
+s_axis_principal_float default_model_dropv;
 int level_completed;
 int ent_list_size, ent_count, ent_max, ent_stack_size;
 int maxentities = 5000, spawnoverride = INT_MAX, currentspawnplayer;

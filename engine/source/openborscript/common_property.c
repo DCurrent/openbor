@@ -1,12 +1,11 @@
 #include "scriptcommon.h"
 #include "NativeFloat.h"
-#include "ScriptDecimal.h"
 #include <float.h>
 #include <inttypes.h>
 #include <limits.h>
 
 #if CHAR_BIT != 8 || FLT_RADIX != 2 || FLT_MANT_DIG != 24 || FLT_MAX_EXP != 128 || FLT_MIN_EXP != -125
-#error "Compact presentation decimal properties require IEEE binary32 float storage"
+#error "Native decimal properties require IEEE binary32 float storage"
 #endif
 typedef char NativeProperty_Binary32SizeRequired[(sizeof(float) == sizeof(uint32_t)) ? 1 : -1];
 
@@ -162,29 +161,6 @@ static inline void property_access_set_property_float_bits(const void *field,
 }
 
 /*
- * Function: property_access_get_property_decimal_bits
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Purpose: Read the native representation selected by the property map.
- * Parameters: property_map identifies the field and its binary32/binary64 width.
- * Returns: Binary64 bits without evaluating signaling NaNs or subnormal values.
- */
-static inline uint64_t property_access_get_property_decimal_bits(
-    const s_property_access_map *property_map)
-{
-    uint64_t decimal_bits;
-
-    /* Simulation already stores the script format. Copy all eight bytes even
-     * for packed fields; only compact presentation values require widening. */
-    if(property_map->config_flags & PROPERTY_ACCESS_CONFIG_BINARY64)
-    {
-        memcpy(&decimal_bits, property_map->field, sizeof(decimal_bits));
-        return decimal_bits;
-    }
-    return property_access_get_property_float_bits(property_map->field);
-}
-
-/*
 * Caskey, Damon V.
 * 2023-04-17
 *
@@ -297,10 +273,10 @@ void property_access_dump_members(property_access_map get_property_map, const in
 
                 case VT_DECIMAL:
                 {
-                    uint64_t decimal_bits = property_access_get_property_decimal_bits(&property_map);
+                    uint64_t decimal_bits = property_access_get_property_float_bits(property_map.field);
                     DOUBLE displayed_value;
 
-                    /* Format diagnostics only after reading the complete representation. */
+                    /* Human-readable dumps format only after exact widening. */
                     memcpy(&displayed_value, &decimal_bits, sizeof(decimal_bits));
                     printf(" | %f", displayed_value);
                     break;
@@ -405,7 +381,7 @@ HRESULT property_access_get_member(const s_property_access_map* property_map, Sc
         break;
     case VT_DECIMAL:
     {
-        uint64_t decimal_bits = property_access_get_property_decimal_bits(property_map);
+        uint64_t decimal_bits = property_access_get_property_float_bits(property_map->field);
 
         /* Keep even signaling NaN and subnormal reads out of floating code. */
         memcpy(&pretvar->dblVal, &decimal_bits, sizeof(decimal_bits));
@@ -521,29 +497,13 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
             uint64_t decimal_bits;
             uint32_t native_bits;
 
-            /* Promote integers to the single script decimal carrier. The map
-             * then selects a direct simulation write or presentation narrowing. */
+            /* Preserve the established integer-to-decimal promotion before
+             * narrowing once to the native field's precision. */
             if(FAILED(ScriptVariant_DecimalValue(acting_value, &decimal_value)))
             {
                 goto invalid_value;
             }
             memcpy(&decimal_bits, &decimal_value, sizeof(decimal_bits));
-            if(property_map->config_flags & PROPERTY_ACCESS_CONFIG_BINARY64)
-            {
-                /* Simulation values keep their original precision. Inspect
-                 * their encoding before either notifying checkpoints or
-                 * touching the live field, including on nonfinite rejection. */
-                if(!ScriptDecimal_IsFinite(decimal_bits))
-                {
-                    ScriptVariant_NumericError("property simulation conversion",
-                        "simulation decimal field requires a finite binary64 value",
-                        acting_value, NULL);
-                    return E_FAIL;
-                }
-                script_checkpoint_before_write(property_map->field, sizeof(decimal_bits));
-                memcpy((void *)property_map->field, &decimal_bits, sizeof(decimal_bits));
-                return S_OK;
-            }
             if(NativeFloat_Narrow(decimal_bits, &native_bits) != NATIVE_FLOAT_OK)
             {
                 ScriptVariant_NumericError("property float conversion",

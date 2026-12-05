@@ -27,7 +27,6 @@
 #include "video_settings.h"
 #include "video_projection.h"
 #include "native_numeric.h"
-#include "source/scriptlib/NumericText.h"
 #include "source/bitmask.h" // Inline bitmask utility functions.
 #include "source/openborscript/player_input.h"
 #include "source/openborscript/input_recording.h"
@@ -167,9 +166,9 @@ const s_projectile projectile_default_config = {
 	.throwframe = FRAME_NONE,
 	.tossframe = FRAME_NONE,
 	.star		= MODEL_INDEX_NONE,
-	.star_velocity = {0.,
-						1.,
-						2.},
+	.star_velocity = {0.f, 
+						1.f, 
+						2.f},
 	.velocity = {.x = PROJECTILE_DEFAULT_SPEED_X,
 					.y = PROJECTILE_DEFAULT_SPEED_Y,
 					.z = PROJECTILE_DEFAULT_SPEED_Z }
@@ -188,8 +187,8 @@ const s_defense default_defense =
     .damage_adjust          = 0,
     .damage_max             = MAX_INT,
     .damage_min             = MIN_INT,
-    .factor                 = 1.,
-    .knockdown              = 1.,
+    .factor                 = 1.f,
+    .knockdown              = 1.f,
     .pain                   = 0
 };
 
@@ -198,7 +197,7 @@ const s_offense default_offense =
     .damage_adjust  = 0,
     .damage_max     = MAX_INT,
     .damage_min     = MIN_INT,
-    .factor         = 1.
+    .factor         = 1.f    
 };
 
 const s_hitbox empty_collision_coords = {   .x      = 0,
@@ -224,7 +223,7 @@ const s_body empty_body = { .defense = NULL,
 * 2026-06-28 - In progress.
 */
 const s_space empty_space = {
-    .push = { .x = 0.0, .y = 0.0, .z = 0.0 }
+    .push = { .x = 0.0f, .y = 0.0f, .z = 0.0f }
 };
 
 // unknockdown attack
@@ -278,31 +277,31 @@ const s_attack emptyattack =
 };
 
 // Default values for knockdown velocity.
-s_axis_principal_real default_model_dropv =
+s_axis_principal_float default_model_dropv =
 {
-    .x = 1.2,
-    .y = 3.,
-    .z = 0.
+    .x = 1.2f,
+    .y = 3.f,
+    .z = 0.f
 };
 
 //default values
-simulation_real_t default_level_maxtossspeed = 100.0;
-simulation_real_t default_level_maxfallspeed = -6.0;
-simulation_real_t default_level_gravity = -0.1;
+float default_level_maxtossspeed = 100.0f;
+float default_level_maxfallspeed = -6.0f;
+float default_level_gravity = -0.1f;
 
-simulation_real_t default_model_jumpheight = 4.0;
-simulation_real_t default_model_jumpspeed = -1;
-simulation_real_t default_model_grabdistance = 36.0;
+float default_model_jumpheight = 4.0f;
+float default_model_jumpspeed = -1;
+float default_model_grabdistance = 36.0f;
 
 // AI attack debug stuff for development purpose,
 // Don't open them to modders yet
-simulation_real_t move_noatk_factor = 3.0;
-simulation_real_t group_noatk_factor = 0.01;
-simulation_real_t agg_noatk_factor = 0.0;
-simulation_real_t min_noatk_chance = 0.0;
-simulation_real_t max_noatk_chance = 0.6;
-simulation_real_t offscreen_noatk_factor = 0.5;
-simulation_real_t noatk_duration = 0.75;
+float move_noatk_factor = 3.0f;
+float group_noatk_factor = 0.01f;
+float agg_noatk_factor = 0.0f;
+float min_noatk_chance = 0.0f;
+float max_noatk_chance = 0.6f;
+float offscreen_noatk_factor = 0.5f;
+float noatk_duration = 0.75f;
 
 char                *custScenes = NULL;
 char                *custBkgrds = NULL;
@@ -328,26 +327,26 @@ int                 current_level = 0;
 int                 current_stage = 1;
 
 int					timevar;
-simulation_real_t               bgtravelled;
-simulation_real_t               vbgtravelled;
+float               bgtravelled;
+float               vbgtravelled;
 int                 traveltime;
 int                 texttime;
 int					timetoshow;
 int                 is_total_timeover = 0;
-simulation_real_t               advancex;
-simulation_real_t               advancey;
+float               advancex;
+float               advancey;
 
-simulation_real_t               scrolldx;                       // advancex changed previous loop
-simulation_real_t               scrolldy;                       // advancey .....................
+float               scrolldx;                       // advancex changed previous loop
+float               scrolldy;                       // advancey .....................
 /* Damon V. Caskey - 2026-12-02
  * Elevator scrolling alternates between ticks. Keep that phase with native
  * gameplay state so a checkpoint can restore it without changing the camera. */
 int                 native_world_scroll_phase = 0;
-simulation_real_t               scrollminz;                     // Limit level z-scroll
-simulation_real_t               scrollmaxz;
-simulation_real_t               blockade;                    // Limit x scroll back
-simulation_real_t				scrollminx;
-simulation_real_t				scrollmaxx;
+float               scrollminz;                     // Limit level z-scroll
+float               scrollmaxz;
+float               blockade;                    // Limit x scroll back
+float				scrollminx;
+float				scrollmaxx;
 
 s_lasthit           lasthit;  //Last collision variables. 2013-12-15, moved to struct.
 
@@ -4531,61 +4530,26 @@ int64_t getValidInt(const char *text, const char *file, const char *cmd) {
 
 }
 
-/*
- * Function: getValidFloat
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Purpose: Read authoring decimals directly into authoritative binary64 storage.
- * Parameters: text is the argument; file and cmd identify its source diagnostic.
- * Returns: The parsed value, or zero for an omitted optional argument.
- * Rejected nonempty text reports a fatal error before an authoring assignment.
- * The historical function name remains for the GET_FLOAT_ARG authoring macros.
- */
-simulation_real_t getValidFloat(const char *text, const char *file, const char *cmd)
+float getValidFloat(const char *text, const char *file, const char *cmd)
 {
-    const simulation_real_t PERCENT_SCALE = 100.0;
-    simulation_real_t value = 0.0;
-    ScriptConversionInfo conversion_info;
-    ScriptConversionStatus conversion_status;
-    size_t text_length;
-    int percentage;
-    const char *source_file = file ? file : "(unknown source)";
-    const char *source_command = cmd ? cmd : "(unknown command)";
-
-    /* Optional authoring arguments continue to supply zero when omitted. */
+    const char *WARN_NUMBER_EXPECTED = "WARNING: %s tries to load a non-numeric value at %s, where a number is expected!\nerroneus string: %s\n";
     if(!text || !*text)
     {
-        return 0.0;
+        return 0.0f;
     }
-
-    /* Percent syntax wraps the same full-precision parser as plain decimals.
-     * Exclude only the trailing marker; the parser validates all other bytes. */
-    text_length = strlen(text);
-    percentage = text[text_length - 1] == '%';
-    conversion_status = ScriptNumeric_ParseDecimal(text,
-        text_length - (size_t)percentage, &value, &conversion_info);
-    if(ScriptConversion_IsAccepted(conversion_status))
+    if(isNumeric(text))
     {
-        return percentage ? value / PERCENT_SCALE : value;
-    }
-
-    /* Explain the original argument and its source before stopping the load.
-     * Malformed suffixes cannot become a valid prefix or an invented zero. */
-    if(conversion_info.offset != SCRIPT_CONVERSION_NO_OFFSET)
-    {
-        borShutdown(1,
-            "Numeric authoring error in %s, command %s, argument '%s': %s (byte %zu).\n",
-            source_file, source_command, text, conversion_info.reason,
-            conversion_info.offset + 1);
+        if(text[strlen(text) - 1] == '%')
+        {
+            return atof(text) / 100.0f;
+        }
+        return atof(text);
     }
     else
     {
-        borShutdown(1,
-            "Numeric authoring error in %s, command %s, argument '%s': %s.\n",
-            source_file, source_command, text, conversion_info.reason);
+        printf(WARN_NUMBER_EXPECTED, file, cmd, text);
+        return 0.0f;
     }
-    /* Production shutdown does not return; keep a defined stub fallback. */
-    return 0.0;
 }
 
 /*
@@ -6383,22 +6347,13 @@ int readByte(char *buf)
     return num;
 }
 
-/*
- * Function: diff
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Purpose: Measure a nonnegative distance without narrowing simulation values.
- * Parameters: left and right are coordinates in the same simulation domain.
- * Returns: The nonnegative difference under the native numerical contract.
- */
-simulation_real_t diff(simulation_real_t left, simulation_real_t right)
+float diff(float a, float b)
 {
-    /* Subtract the smaller coordinate from the larger coordinate. */
-    if(left < right)
+    if(a < b)
     {
-        return right - left;
+        return b - a;
     }
-    return left - right;
+    return a - b;
 }
 
 
@@ -10094,7 +10049,7 @@ entity* child_spawn_execute_object(s_child_spawn* object, entity* parent)
     
     int i = 0;
     entity* child_entity = NULL;
-    s_axis_principal_real position;
+    s_axis_principal_float position;
     e_direction direction = DIRECTION_RIGHT;
     s_model* child_model = NULL;
 
@@ -14966,7 +14921,7 @@ void lcmHandleCommandType(ArgList *arglist, s_model *newchar, char *filename)
     else if(stricmp(value, "panel") == 0)   // NPC type
     {
         newchar->type                   = TYPE_PANEL;
-        newchar->antigravity            = 1.0; //simulation_real_t type
+        newchar->antigravity            = 1.0; //float type
         newchar->move_config_flags |= (MOVE_CONFIG_NO_ADJUST_BASE | MOVE_CONFIG_SUBJECT_TO_GRAVITY);
     }
     else
@@ -14995,7 +14950,7 @@ void lcmHandleCommandSubtype(ArgList *arglist, s_model *newchar, char *filename)
         /* Bikers deault to taking double damage. */
         for(i = 0; i < max_attack_types; i++)
         {
-            newchar->defense[i].factor = 2.;
+            newchar->defense[i].factor = 2.f;
         }
 
         newchar->move_config_flags |= (MOVE_CONFIG_SUBJECT_TO_GRAVITY | MOVE_CONFIG_SUBJECT_TO_HOLE | MOVE_CONFIG_SUBJECT_TO_MAX_Z | MOVE_CONFIG_SUBJECT_TO_MIN_Z);
@@ -15082,7 +15037,7 @@ void lcmHandleCommandSmartbomb(ArgList *arglist, s_model *newchar, char *filenam
     if(newchar->smartbomb->attack_type == ATK_BLAST)
     {
         newchar->smartbomb->blast = 1;
-        newchar->smartbomb->dropv.x = default_model_dropv.x * 2.083;
+        newchar->smartbomb->dropv.x = default_model_dropv.x * 2.083f;
     }
     else
     {
@@ -16737,7 +16692,7 @@ s_model *init_model(const int cacheindex, const int unload)
             .max = MAX_INT,
             .min = 0
         },
-        .factor = 1.0
+        .factor = 1.0f
     };
 
     newchar->unload             = unload;
@@ -16767,7 +16722,7 @@ s_model *init_model(const int cacheindex, const int unload)
     newchar->nolife             = 0;			    // default show life = 1 (yes)
     newchar->shadow_config_flags = SHADOW_CONFIG_DEFAULT;
     newchar->remove_config     = REMOVE_CONFIG_HIT;	    // Flag set to projectiles are removed upon hitting an opponent
-    newchar->throwdist          = default_model_jumpheight * 0.625;
+    newchar->throwdist          = default_model_jumpheight * 0.625f;
     newchar->aimove             = AIMOVE1_NONE;
     newchar->aiattack           = -1;
     newchar->throwframewait     = FRAME_NONE;               // makes sure throw animations run normally unless throwfram is specified, added by kbandressen 10/20/06
@@ -16850,7 +16805,7 @@ s_model *init_model(const int cacheindex, const int unload)
     newchar->knife                      = MODEL_INDEX_NONE;
     newchar->stealth.hide               = 0;
     newchar->stealth.detect             = 0;
-    newchar->attackthrottle				= 0.0;
+    newchar->attackthrottle				= 0.0f;
     newchar->attackthrottletime			= noatk_duration * global_config.game_speed;
 
     /*
@@ -16959,8 +16914,8 @@ s_model *load_cached_model(char *name, char *owner, char unload)
     int shadow_xz[2] = {0, 0};
     int shadow_coords[2] = {0, 0};
 
-    simulation_real_t platform[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-    simulation_real_t platform_con[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    float platform[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    float platform_con[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 
     s_move                  move = {    {   .x = 0,
                                             .y = 0,
@@ -17183,7 +17138,7 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 break;
             case CMD_MODEL_SCROLL:
                 value = GET_ARG(1);
-                newchar->scroll = getValidFloat(value, filename, command);
+                newchar->scroll = atof(value);
                 break;
             case CMD_MODEL_MP: //Left for backward compatability. See mpset. // mp values to put max mp for player by tails
                 value = GET_ARG(1);
@@ -17804,7 +17759,7 @@ s_model *load_cached_model(char *name, char *owner, char unload)
 
             case CMD_MODEL_SPEED:
                 value = GET_ARG(1);
-                newchar->speed.x = getValidFloat(value, filename, command);
+                newchar->speed.x = atof(value);
                 newchar->speed.x /= 10;
                 if(newchar->speed.x < 0.5)
                 {
@@ -17817,23 +17772,23 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 break;
             case CMD_MODEL_SPEEDF:
                 value = GET_ARG(1);
-                newchar->speed.x = getValidFloat(value, filename, command);
+                newchar->speed.x = atof(value);
                 break;           
             case CMD_MODEL_JUMPSPECIAL: // Kratus (10-2021) Added new jumpspecial property
                 newchar->jumpspecial = GET_INT_ARG(1);
                 break;
             case CMD_MODEL_JUMPSPEED:
                 value = GET_ARG(1);
-                newchar->jumpspeed = getValidFloat(value, filename, command);
+                newchar->jumpspeed = atof(value);
                 newchar->jumpspeed /= 10;
                 break;
             case CMD_MODEL_JUMPSPEEDF:
                 value = GET_ARG(1);
-                newchar->jumpspeed = getValidFloat(value, filename, command);
+                newchar->jumpspeed = atof(value);
                 break;
             case CMD_MODEL_ANTIGRAVITY:
                 value = GET_ARG(1);
-                newchar->antigravity = getValidFloat(value, filename, command);
+                newchar->antigravity = atof(value);
                 newchar->antigravity /= 100;
                 break;
             case CMD_MODEL_STEALTH:
@@ -19473,7 +19428,7 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 break;
             case CMD_MODEL_JUMPFRAME:
             {
-                memset(&newanim->jumpframe.velocity, 0, sizeof(s_axis_principal_real));
+                memset(&newanim->jumpframe.velocity, 0, sizeof(s_axis_principal_float));
 
                 newanim->jumpframe.frame        = GET_FRAME_ARG(1);
                 newanim->jumpframe.velocity.y   = GET_FLOAT_ARG(2);
@@ -19509,7 +19464,7 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                         else
                         {
                             newanim->jumpframe.velocity.z = 0;
-                            newanim->jumpframe.velocity.x = (simulation_real_t)1.3;
+                            newanim->jumpframe.velocity.x = (float)1.3;
                         }
                     }
                 }
@@ -21251,7 +21206,7 @@ s_model *load_cached_model(char *name, char *owner, char unload)
                 collision_attack_upsert_property(&temp_collision_attack, temp_collision_index)->attack_drop = 1;
                 collision_attack_upsert_property(&temp_collision_attack, temp_collision_index)->attack_type = ATK_BLAST;
                 collision_attack_upsert_property(&temp_collision_attack, temp_collision_index)->blast = 1;
-                collision_attack_upsert_property(&temp_collision_attack, temp_collision_index)->dropv.x = default_model_dropv.x * 2.083;
+                collision_attack_upsert_property(&temp_collision_attack, temp_collision_index)->dropv.x = default_model_dropv.x * 2.083f;
                 collision_attack_upsert_property(&temp_collision_attack, temp_collision_index)->dropv.y = default_model_dropv.y;
                 collision_attack_upsert_property(&temp_collision_attack, temp_collision_index)->dropv.z = default_model_dropv.z;
                 
@@ -25113,7 +25068,7 @@ void unload_level()
 }
 
 
-static void addhole(simulation_real_t x, simulation_real_t z, simulation_real_t x1, simulation_real_t x2, simulation_real_t x3, simulation_real_t x4, simulation_real_t depth, simulation_real_t alt, int type)
+static void addhole(float x, float z, float x1, float x2, float x3, float x4, float depth, float alt, int type)
 {
     entity_checkpoint_resources_changed();
     __realloc(level->holes, level->numholes);
@@ -25130,7 +25085,7 @@ static void addhole(simulation_real_t x, simulation_real_t z, simulation_real_t 
     level->numholes++;
 }
 
-static void addwall(simulation_real_t x, simulation_real_t z, simulation_real_t x1, simulation_real_t x2, simulation_real_t x3, simulation_real_t x4, simulation_real_t depth, simulation_real_t alt, int type)
+static void addwall(float x, float z, float x1, float x2, float x3, float x4, float depth, float alt, int type)
 {
     entity_checkpoint_resources_changed();
     __realloc(level->walls, level->numwalls);
@@ -25147,218 +25102,82 @@ static void addwall(simulation_real_t x, simulation_real_t z, simulation_real_t 
     level->numwalls++;
 }
 
-/*
- * Function: addbasemap
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Purpose: Append one terrain grid through the validated replacement path.
- * Parameters: Origin, dimensions, endpoint heights and optional connection X.
- * Returns: Nothing; invalid input or allocation failure reports a fatal error.
- */
-static void addbasemap(simulation_real_t rx, simulation_real_t rz,
-    simulation_real_t x_size, simulation_real_t z_size,
-    simulation_real_t min_y, simulation_real_t max_y, int x_cont)
+static void addbasemap(float rx, float rz, float x_size, float z_size, float min_y, float max_y, int x_cont)
 {
-    /* Let generation stage the new directory and samples before publishing. */
-    generate_basemap(level ? level->numbasemaps : 0,
-        rx, rz, x_size, z_size, min_y, max_y, x_cont);
+    entity_checkpoint_resources_changed();
+    __realloc(level->basemaps, level->numbasemaps);
+    level->numbasemaps++;
+    generate_basemap(level->numbasemaps-1, rx, rz, x_size, z_size, min_y, max_y, x_cont);
 }
 
-/*
- * Function: generate_basemap
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Purpose: Build binary64 terrain heights without narrowing storage sizes.
- * Parameters: map_index selects a grid; rx/rz locate it; x_size/z_size are
- *             integral dimensions; min_y/max_y set its slope; x_cont can
- *             connect the slope to a flat upper surface.
- * Returns: Nothing. Validate and allocate before replacing an existing grid.
- */
-void generate_basemap(int map_index, simulation_real_t rx, simulation_real_t rz,
-    simulation_real_t x_size, simulation_real_t z_size,
-    simulation_real_t min_y, simulation_real_t max_y, int x_cont)
-{
-    const simulation_real_t POSITION_LOWER_EXCLUSIVE = (simulation_real_t)INT_MIN - 1.0;
-    const simulation_real_t POSITION_UPPER_EXCLUSIVE = (simulation_real_t)INT_MAX + 1.0;
-    s_basemap replacement = {0};
-    s_basemap *replacement_directory = NULL;
-    simulation_real_t *old_samples;
-    simulation_real_t position_z;
-    simulation_real_t lower_height;
-    simulation_real_t upper_height;
-    simulation_real_t height_step = 0.0;
-    size_t column_count;
-    size_t row_count;
-    size_t sample_columns;
-    size_t sample_rows;
-    size_t sample_count;
-    size_t directory_count;
-    size_t column;
-    size_t row;
-    int position_x_integer;
-    int position_z_integer;
-    int ascending;
+void generate_basemap(int map_index, float rx, float rz, float x_size, float z_size, float min_y, float max_y, int x_cont) {
+    float x, z;
+	float delta, y, tmp;
+	int dir = 0;
 
-    /* Check every value before a cast, allocation, or live resource change.
-     * Grid positions retain truncation toward zero within the int domain. */
-    if(!level || map_index < 0 || map_index == INT_MAX ||
-       level->numbasemaps < 0 ||
-       (level->numbasemaps && !level->basemaps))
-    {
-        borShutdown(1, "Cannot generate basemap %d: invalid level or grid index.\n", map_index);
-        return;
-    }
-    if(!isfinite(x_size) || !isfinite(z_size) ||
-       x_size < 0.0 || z_size < 0.0 ||
-       x_size > INT_MAX || z_size > INT_MAX ||
-       trunc(x_size) != x_size || trunc(z_size) != z_size)
-    {
-        borShutdown(1,
-            "Cannot generate basemap %d: dimensions %.17g by %.17g must be finite, nonnegative integers no larger than %d.\n",
-            map_index, x_size, z_size, INT_MAX);
-        return;
-    }
-    position_z = rz - z_size;
-    if(!isfinite(rx) || !isfinite(rz) || !isfinite(position_z) ||
-       rx <= POSITION_LOWER_EXCLUSIVE || rx >= POSITION_UPPER_EXCLUSIVE ||
-       position_z <= POSITION_LOWER_EXCLUSIVE || position_z >= POSITION_UPPER_EXCLUSIVE ||
-       !isfinite(min_y) || !isfinite(max_y))
-    {
-        borShutdown(1,
-            "Cannot generate basemap %d: origin %.17g, %.17g must truncate to int coordinates and endpoint heights %.17g, %.17g must be finite.\n",
-            map_index, rx, position_z, min_y, max_y);
-        return;
-    }
-
-    /* Keep the legacy extra border samples, but size the allocation in whole
-     * binary64 elements. Zero dimensions describe an empty, all-zero grid. */
-    column_count = (size_t)x_size;
-    row_count = (size_t)z_size;
-    position_x_integer = (int)rx;
-    position_z_integer = (int)position_z;
-    if((int64_t)position_x_integer + (int64_t)column_count > (int64_t)INT_MAX + 1 ||
-       (int64_t)position_z_integer + (int64_t)row_count > (int64_t)INT_MAX + 1)
-    {
-        borShutdown(1, "Cannot generate basemap %d: grid footprint extends beyond int coordinates.\n", map_index);
-        return;
-    }
-    sample_columns = column_count + 1;
-    sample_rows = row_count + 1;
-    directory_count = (size_t)level->numbasemaps;
-    if((size_t)map_index >= directory_count)
-    {
-        directory_count = (size_t)map_index + 1;
-    }
-    if(sample_columns > SIZE_MAX / sample_rows ||
-       sample_columns * sample_rows > SIZE_MAX / sizeof(*replacement.map) ||
-       directory_count > SIZE_MAX / sizeof(*replacement_directory))
-    {
-        borShutdown(1, "Cannot generate basemap %d: grid allocation size overflows addressable memory.\n", map_index);
-        return;
-    }
-    sample_count = sample_columns * sample_rows;
-    ascending = min_y <= max_y;
-    lower_height = ascending ? min_y : max_y;
-    upper_height = ascending ? max_y : min_y;
-    if(column_count > 1 && row_count)
-    {
-        height_step = (upper_height - lower_height) / (simulation_real_t)(column_count - 1);
-        if(!isfinite(height_step))
-        {
-            borShutdown(1, "Cannot generate basemap %d: endpoint height difference exceeds finite binary64 range.\n", map_index);
-            return;
-        }
-    }
-
-    /* Preserve metadata for an existing grid and stage its replacement map.
-     * Regeneration always allocates the new size, including when it grows. */
-    if(map_index < level->numbasemaps)
-    {
-        replacement = level->basemaps[map_index];
-    }
-    old_samples = replacement.map;
-    replacement.position.x = position_x_integer;
-    replacement.position.z = position_z_integer;
-    replacement.size.x = (int)column_count;
-    replacement.size.z = (int)row_count;
-    /* Nullable allocation lets this function release staging before reporting
-     * failure; the engine's ordinary safealloc macro exits immediately. */
-    replacement.map = (calloc)(sample_count, sizeof(*replacement.map));
-    if(!replacement.map)
-    {
-        borShutdown(1, "Cannot generate basemap %d: unable to allocate %zu binary64 height samples.\n", map_index, sample_count);
-        return;
-    }
-
-    /* Fill each column using integer indexing. A single-column grid takes
-     * the upper endpoint and never divides by zero. Empty grids skip filling. */
-    for(column = 0; row_count && column < column_count; ++column)
-    {
-        simulation_real_t height;
-        if(column_count == 1 || (ascending && column == column_count - 1))
-        {
-            height = upper_height;
-        }
-        else if(ascending)
-        {
-            height = (simulation_real_t)column * height_step + lower_height;
-        }
-        else
-        {
-            height = upper_height - (simulation_real_t)column * height_step;
-        }
-        if(x_cont != 0 &&
-           ((ascending && (simulation_real_t)column + rx >= x_cont) ||
-            (!ascending && (simulation_real_t)column + rx <= x_cont)))
-        {
-            height = upper_height;
-        }
-        if(!isfinite(height))
-        {
-            free(replacement.map);
-            borShutdown(1, "Cannot generate basemap %d: column %zu produces a nonfinite terrain height.\n", map_index, column);
-            return;
-        }
-        for(row = 0; row < row_count; ++row)
-        {
-            replacement.map[column + row * column_count] = height;
-        }
-    }
-
-    /* Growing the directory is staged separately so failure leaves the live
-     * grids, their sample storage, and checkpoint resource identity intact. */
-    if(directory_count > (size_t)level->numbasemaps)
-    {
-        replacement_directory = (calloc)(directory_count, sizeof(*replacement_directory));
-        if(!replacement_directory)
-        {
-            free(replacement.map);
-            borShutdown(1, "Cannot generate basemap %d: unable to allocate %zu grid entries.\n", map_index, directory_count);
-            return;
-        }
-        if(level->numbasemaps)
-        {
-            memcpy(replacement_directory, level->basemaps,
-                (size_t)level->numbasemaps * sizeof(*replacement_directory));
-        }
-        replacement_directory[map_index] = replacement;
-    }
-
-    /* Retire retained resources only after the complete replacement exists.
-     * No failure-prone work remains when the new grid becomes visible. */
+    /* Retained collision resources are outside native gameplay value images. */
     entity_checkpoint_resources_changed();
-    if(replacement_directory)
+    if(map_index >= level->numbasemaps)
     {
-        s_basemap *old_directory = level->basemaps;
-        level->basemaps = replacement_directory;
-        level->numbasemaps = (int)directory_count;
-        free(old_directory);
+        __reallocto(level->basemaps, level->numbasemaps, map_index + 1);
+        level->numbasemaps = map_index + 1;
     }
+
+    level->basemaps[map_index].position.x = rx;
+    level->basemaps[map_index].position.z = rz-z_size;
+    level->basemaps[map_index].size.x = x_size;
+    level->basemaps[map_index].size.z = z_size;
+
+    if(!level->basemaps[map_index].map)
+    {
+        level->basemaps[map_index].map = calloc( 1, (int)(sizeof(*(level->basemaps[map_index].map)) * (x_size+1)*(z_size+1)) );
+    }
+
+    if (min_y <= max_y) dir = 1;
     else
     {
-        level->basemaps[map_index] = replacement;
+        dir = 0;
+        tmp = min_y;
+        min_y = max_y;
+        max_y = tmp;
     }
-    free(old_samples);
+
+	delta = (max_y - min_y) / ( (x_size <= 0) ? 1 : (x_size-1) );
+
+	for( x = 0; x < x_size; x++)
+    {
+		if ( dir )
+        {
+            if ( x == x_size-1 ) y = max_y;
+            else y = x*delta + min_y;
+        }
+		else
+        {
+            y = max_y - (x*delta);
+        }
+
+		if ( x_cont != 0 )
+        {
+            if ( dir > 0 )
+            {
+                if ( x+rx >= x_cont ) y = max_y; // connect with the wall more smoothly
+            }
+            else
+            {
+                if ( x+rx <= x_cont ) y = max_y;
+            }
+		}
+
+		for ( z = 0; z < z_size; z++)
+        {
+			level->basemaps[map_index].map[(int)(x + z*x_size)] = y;
+			//printf("map[%d] = %f\n",(int)(x + z*x_size),y);
+		}
+		//printf("x:%f y:%f delta:%f\n",x,y,delta);
+		//printf("y: %f\n",y);
+	}
+
+	return;
 }
 
 /*
@@ -26749,11 +26568,11 @@ void load_level(char *filename)
 
     if(level->scrolldir & SCROLL_LEFT)
     {
-        advancex = (simulation_real_t)(level->width - videomodes.hRes);
+        advancex = (float)(level->width - videomodes.hRes);
     }
     else if(level->scrolldir & SCROLL_INWARD)
     {
-        advancey = (simulation_real_t)(panel_height - videomodes.vRes);
+        advancey = (float)(panel_height - videomodes.vRes);
     }
 
     if(exit_blocked)
@@ -28881,9 +28700,9 @@ found:
 
 // This function find nearst x escape point from the given position
 // It assumes the point is already inside the wall
-static simulation_real_t find_nearest_wall_x(int wall, simulation_real_t x, simulation_real_t z)
+static float find_nearest_wall_x(int wall, float x, float z)
 {
-    simulation_real_t x1, x2;
+    float x1, x2;
 
     x1 = level->walls[wall].x + level->walls[wall].lowerleft + (level->walls[wall].z - z) * ((level->walls[wall].upperleft - level->walls[wall].lowerleft) / level->walls[wall].depth);
     x2 = level->walls[wall].x + level->walls[wall].lowerright + (level->walls[wall].z - z) * ((level->walls[wall].upperright - level->walls[wall].lowerright) / level->walls[wall].depth);
@@ -28995,7 +28814,7 @@ void ent_default_init(entity *e)
             if(player_index < levelsets[current_set].maxplayers && level->spawn && _time && level->spawn[player_index].y > e->position.y)
             {
                 e->takeaction = common_drop;
-                e->position.y = (simulation_real_t)level->spawn[player_index].y;
+                e->position.y = (float)level->spawn[player_index].y;
                 if(validanim(e, ANI_JUMP))
                 {
                     ent_set_anim(e, ANI_JUMP, 0);
@@ -29031,7 +28850,7 @@ void ent_default_init(entity *e)
             }
             else
             {
-                e->velocity.x = (e->direction == DIRECTION_RIGHT) ? (1.7 + randf((simulation_real_t)0.6)) : (-(1.7 + randf((simulation_real_t)0.6)));
+                e->velocity.x = (e->direction == DIRECTION_RIGHT) ? (1.7 + randf((float)0.6)) : (-(1.7 + randf((float)0.6)));
             }
             e->takedamage = biker_takedamage;
             e->speedmul = 2;
@@ -29251,7 +29070,7 @@ void ent_spawn_ent(entity *ent)
 {
     entity *s_ent = NULL;
 	s_sub_entity *spawnframe = ent->animation->sub_entity_spawn;
-    simulation_real_t dy = level ? 4.0 : 0.0;
+    float dy = level ? 4.0 : 0.0;
     
 	// spawn point relative to current entity
     if(spawnframe->placement == SUB_ENTITY_PLACEMENT_PARENT)
@@ -29298,7 +29117,7 @@ void ent_summon_ent(entity *ent)
 {
     entity *s_ent = NULL;
 	s_sub_entity *spawnframe = ent->animation->sub_entity_summon;
-    simulation_real_t dy = level ? 4.0 : 0.0;
+    float dy = level ? 4.0 : 0.0;
     // spawn point relative to current entity
     if(spawnframe->placement == SUB_ENTITY_PLACEMENT_PARENT)
     {
@@ -29431,10 +29250,7 @@ uint64_t calculate_edelay(const entity* const acting_entity, const uint64_t fram
     const uint64_t delay =
         encoded_delay & DELAY_VALUE_MASK;
 
-    /* Damon V. Caskey - 2026-12-04
-     * Enhanced delay shares the authoritative binary64 execution contract.
-     * Keep integer flags and the existing finite output bounds unchanged. */
-    simulation_real_t result;
+    long double result;
 
     /*
     * Return delay as-is if it falls outside
@@ -29454,9 +29270,9 @@ uint64_t calculate_edelay(const entity* const acting_entity, const uint64_t fram
     * Apply percentage and static delay 
     * modifier.
     */
-    result = (simulation_real_t)delay
-        * (simulation_real_t)edelay->factor
-        + (simulation_real_t)edelay->modifier;
+    result = (long double)delay
+        * (long double)edelay->factor
+        + (long double)edelay->modifier;
 
     /*
     * Preserve the unmodified delay if a script supplied
@@ -29470,12 +29286,12 @@ uint64_t calculate_edelay(const entity* const acting_entity, const uint64_t fram
     * Cap results.
     */
 
-    if(result < (simulation_real_t)edelay->cap.min) {
-        result = (simulation_real_t)edelay->cap.min;
+    if(result < (long double)edelay->cap.min) {
+        result = (long double)edelay->cap.min;
     }
 
-    if(result > (simulation_real_t)edelay->cap.max) {
-        result = (simulation_real_t)edelay->cap.max;
+    if(result > (long double)edelay->cap.max) {
+        result = (long double)edelay->cap.max;
     }
 
     /*
@@ -29484,11 +29300,11 @@ uint64_t calculate_edelay(const entity* const acting_entity, const uint64_t fram
     * Final value bits cannot leave the finite 32-bit
     * range. Behavior bits remain unchanged.
     */
-    if(result <= 0.0) {
+    if(result <= 0.0L) {
         return behavior_flags;
     }
 
-    if(result >= (simulation_real_t)DELAY_FINITE_MAX) {
+    if(result >= (long double)DELAY_FINITE_MAX) {
         return behavior_flags | DELAY_FINITE_MAX;
     }
 
@@ -29565,7 +29381,7 @@ void update_frame(entity *ent, uint64_t f)
 {
     entity *tempself;
     s_attack attack = emptyattack;
-    s_axis_principal_real move;
+    s_axis_principal_float move;
     s_anim *anim = ent->animation;
 
     if(f >= anim->numframes) // prevent a crash with invalid frame index.
@@ -29598,8 +29414,8 @@ void update_frame(entity *ent, uint64_t f)
 
     if(level && (anim->move[f]->axis.x || anim->move[f]->axis.z))
     {
-        move.x = (simulation_real_t)(anim->move[f]->axis.x ? anim->move[f]->axis.x : 0);
-        move.z = (simulation_real_t)(anim->move[f]->axis.z ? anim->move[f]->axis.z : 0);
+        move.x = (float)(anim->move[f]->axis.x ? anim->move[f]->axis.x : 0);
+        move.z = (float)(anim->move[f]->axis.z ? anim->move[f]->axis.z : 0);
         if(self->direction == DIRECTION_LEFT)
         {
             move.x = -move.x;
@@ -29610,12 +29426,12 @@ void update_frame(entity *ent, uint64_t f)
 
     if(anim->move[0]->base && anim->move[0]->base >= 0 && self->base <= 0)
     {
-        ent->base = (simulation_real_t)anim->move[0]->base;
+        ent->base = (float)anim->move[0]->base;
     }
     else if(!anim->move[0]->base || anim->move[0]->base < 0)
     {
         
-        move.y = (simulation_real_t)(anim->move[f]->axis.y ? anim->move[f]->axis.y : 0);
+        move.y = (float)(anim->move[f]->axis.y ? anim->move[f]->axis.y : 0);
                         
         self->base += move.y;
         
@@ -30092,7 +29908,7 @@ static uint64_t entity_unique_id_next(void) {
     return ++entity_unique_id_counter;
 }
 
-entity *spawn(const simulation_real_t pos_x, const simulation_real_t pos_z, const simulation_real_t pos_y, const e_direction direction, char *model_name, const int model_index, s_model* model_pointer)
+entity *spawn(const float pos_x, const float pos_z, const float pos_y, const e_direction direction, char *model_name, const int model_index, s_model* model_pointer)
 {
     entity *acting_entity = NULL;
     int i, id;
@@ -31220,9 +31036,9 @@ int checkhit(entity* attacker, entity* target) {
 * the right side, and checks to see if they are
 * within the bottom/top and the left/right area.
 */
-int testhole(int hole, simulation_real_t x, simulation_real_t z)
+int testhole(int hole, float x, float z)
 {
-    simulation_real_t coef1, coef2;
+    float coef1, coef2;
     if(z <= level->holes[hole].z && z >= level->holes[hole].z - level->holes[hole].depth)
     {
         coef1 = (level->holes[hole].z - z) * ((level->holes[hole].upperleft - level->holes[hole].lowerleft) / level->holes[hole].depth);
@@ -31236,7 +31052,7 @@ int testhole(int hole, simulation_real_t x, simulation_real_t z)
 }
 
 // find all holes here and return the count
-int checkholes(simulation_real_t x, simulation_real_t z)
+int checkholes(float x, float z)
 {
     int i, c;
 
@@ -31249,7 +31065,7 @@ int checkholes(simulation_real_t x, simulation_real_t z)
 }
 
 // find the 1st hole here
-int checkhole(simulation_real_t x, simulation_real_t z)
+int checkhole(float x, float z)
 {
     int i;
 
@@ -31270,7 +31086,7 @@ int checkhole(simulation_real_t x, simulation_real_t z)
 }
 
 // find all holes here within altitude1 and 2, return the count
-int checkhole_between(simulation_real_t x, simulation_real_t z, simulation_real_t a1, simulation_real_t a2)
+int checkhole_between(float x, float z, float a1, float a2)
 {
     int i, c;
 
@@ -31283,9 +31099,9 @@ int checkhole_between(simulation_real_t x, simulation_real_t z, simulation_real_
 }
 
 // get a highest hole below this altitude
-int checkhole_in(simulation_real_t x, simulation_real_t z, simulation_real_t a)
+int checkhole_in(float x, float z, float a)
 {
-    simulation_real_t maxa;
+    float maxa;
     int i, ind;
 
     if(level == NULL)
@@ -31311,9 +31127,9 @@ int checkhole_in(simulation_real_t x, simulation_real_t z, simulation_real_t a)
 }
 
 // find the hole id for highest hole
-int checkholeindex_in(simulation_real_t x, simulation_real_t z, simulation_real_t a)
+int checkholeindex_in(float x, float z, float a)
 {
-    simulation_real_t maxa;
+    float maxa;
     int i, ind;
 
     if(level == NULL)
@@ -31336,7 +31152,7 @@ int checkholeindex_in(simulation_real_t x, simulation_real_t z, simulation_real_
 }
 
 // find the 1st hole id here
-int checkhole_index(simulation_real_t x, simulation_real_t z)
+int checkhole_index(float x, float z)
 {
     int i;
 
@@ -31362,9 +31178,9 @@ the bottom of the platform and multiplying the result by the difference of the b
 left point divided by depth of the platform. The same is done for the right side, and checks to see if they are
 within the bottom/top and the left/right area.
 */
-int testwall(int wall, simulation_real_t x, simulation_real_t z)
+int testwall(int wall, float x, float z)
 {
-    simulation_real_t coef1, coef2;
+    float coef1, coef2;
 
     //if(wall >= level->numwalls || wall < 0) return 0;
     if(z <= level->walls[wall].z && z >= level->walls[wall].z - level->walls[wall].depth)
@@ -31381,7 +31197,7 @@ int testwall(int wall, simulation_real_t x, simulation_real_t z)
 }
 
 // find all walls here within altitude1 and 2, return the count
-int checkwalls(simulation_real_t x, simulation_real_t z, simulation_real_t a1, simulation_real_t a2)
+int checkwalls(float x, float z, float a1, float a2)
 {
     int i, c;
 
@@ -31394,9 +31210,9 @@ int checkwalls(simulation_real_t x, simulation_real_t z, simulation_real_t a1, s
 }
 
 // get a highest wall below this altitude
-int checkwall_below(simulation_real_t x, simulation_real_t z, simulation_real_t a)
+int checkwall_below(float x, float z, float a)
 {
-    simulation_real_t maxa;
+    float maxa;
     int i, ind;
 
     if(level == NULL)
@@ -31419,7 +31235,7 @@ int checkwall_below(simulation_real_t x, simulation_real_t z, simulation_real_t 
 }
 
 // return the 1st wall found here
-int checkwall_index(simulation_real_t x, simulation_real_t z)
+int checkwall_index(float x, float z)
 {
     int i;
     if(level == NULL)
@@ -31444,10 +31260,10 @@ the bottom of the platform and multiplying the result by the difference of the b
 left point divided by depth of the platform. The same is done for the right side, and checks to see if they are
 within the bottom/top and the left/right area.
 */
-int testplatform(entity *plat, simulation_real_t x, simulation_real_t z, entity *exclude)
+int testplatform(entity *plat, float x, float z, entity *exclude)
 {
-    simulation_real_t coef1, coef2;
-    simulation_real_t offz, offx;
+    float coef1, coef2;
+    float offz, offx;
     if(plat == exclude)
     {
         return 0;
@@ -31475,7 +31291,7 @@ int testplatform(entity *plat, simulation_real_t x, simulation_real_t z, entity 
 }
 
 //find the first platform between these 2 altitudes
-entity *check_platform_between(simulation_real_t x, simulation_real_t z, simulation_real_t amin, simulation_real_t amax, entity *exclude)
+entity *check_platform_between(float x, float z, float amin, float amax, entity *exclude)
 {
     entity *plat = NULL;
     int i;
@@ -31500,9 +31316,9 @@ entity *check_platform_between(simulation_real_t x, simulation_real_t z, simulat
 }
 
 //find a lowest platform above this altitude
-entity *check_platform_above(simulation_real_t x, simulation_real_t z, simulation_real_t a, entity *exclude)
+entity *check_platform_above(float x, float z, float a, entity *exclude)
 {
-    simulation_real_t mina;
+    float mina;
     entity *plat = NULL;
     int i, ind;
 
@@ -31529,9 +31345,9 @@ entity *check_platform_above(simulation_real_t x, simulation_real_t z, simulatio
 }
 
 //find a highest platform below this altitude
-entity *check_platform_below(simulation_real_t x, simulation_real_t z, simulation_real_t a, entity *exclude)
+entity *check_platform_below(float x, float z, float a, entity *exclude)
 {
-    simulation_real_t maxa;
+    float maxa;
     entity *plat = NULL;
     int i, ind;
 
@@ -31560,7 +31376,7 @@ entity *check_platform_below(simulation_real_t x, simulation_real_t z, simulatio
 
 entity *check_platform_above_entity(entity *e)
 {
-    simulation_real_t mina;
+    float mina;
     int heightvar;
     entity *plat = NULL;
     int i, ind;
@@ -31597,7 +31413,7 @@ entity *check_platform_above_entity(entity *e)
 
 entity *check_platform_below_entity(entity *e)
 {
-    simulation_real_t maxa, a;
+    float maxa, a;
     entity *plat = NULL;
     int i, ind;
 
@@ -31624,9 +31440,9 @@ entity *check_platform_below_entity(entity *e)
     return (ind >= 0) ? ent_list[ind] : NULL;
 }
 
-simulation_real_t checkbase(simulation_real_t x, simulation_real_t z, simulation_real_t y, entity *ent)
+float checkbase(float x, float z, float y, entity *ent)
 {
-    simulation_real_t maxbase = -1.0, base = -1.0;
+    float maxbase = -1.0f, base = -1.0f;
     int index = -1;
     entity *platform = NULL;
     const int mesh_terrain = ent && ent->meshmap.enabled && level &&
@@ -31635,7 +31451,7 @@ simulation_real_t checkbase(simulation_real_t x, simulation_real_t z, simulation
     if(mesh_terrain) maxbase = MESHMAP_ENTITY_VOID_BASE;
     else
     {
-        base = checkhole(x, z) ? -1.0 : 0.0;
+        base = checkhole(x, z) ? -1.0f : 0.0f;
         if(base > maxbase) maxbase = base;
     }
 
@@ -31643,14 +31459,14 @@ simulation_real_t checkbase(simulation_real_t x, simulation_real_t z, simulation
     if(base != T_MIN_BASEMAP && (!mesh_terrain || check_basemap_index(x, z) >= 0) &&
        base > maxbase) maxbase = base;
 
-    base = -1.0;
+    base = -1.0f;
     if((index = checkwall_below(x, z, T_MAX_CHECK_ALTITUDE)) >= 0)
     {
         base = level->walls[index].height;
         if (base > maxbase) maxbase = base;
     }
 
-    base = -1.0;
+    base = -1.0f;
     platform = check_platform_below(x, z, y, ent);
     if (platform != NULL)
     {
@@ -31662,7 +31478,7 @@ simulation_real_t checkbase(simulation_real_t x, simulation_real_t z, simulation
 }
 
 // find the 1st platform entity here
-entity *check_platform(simulation_real_t x, simulation_real_t z, entity *exclude)
+entity *check_platform(float x, float z, entity *exclude)
 {
     int i;
     if(level == NULL)
@@ -31680,9 +31496,9 @@ entity *check_platform(simulation_real_t x, simulation_real_t z, entity *exclude
     return NULL;
 }
 
-simulation_real_t get_platform_base(entity *plat)
+float get_platform_base(entity *plat)
 {
-    simulation_real_t alt = 0;
+    float alt = 0;
 
     alt = plat->position.y;
     alt += plat->animation->platform[plat->animpos][PLATFORM_HEIGHT];
@@ -31717,11 +31533,11 @@ entity *get_platform_on(entity *ent)
 // special return values:
 // -1: ent can jump over walls, for jump check
 // -2: for hole ai reaction check
-static int testmove_legacy(entity *ent, simulation_real_t sx, simulation_real_t sz, simulation_real_t x, simulation_real_t z)
+static int testmove_legacy(entity *ent, float sx, float sz, float x, float z)
 {
     entity *other = NULL, *platbelow = NULL;
     int wall, heightvar;
-    simulation_real_t xdir, zdir;
+    float xdir, zdir;
 
     xdir = x - sx;
     zdir = z - sz;
@@ -31805,7 +31621,7 @@ static int testmove_legacy(entity *ent, simulation_real_t sx, simulation_real_t 
         if ( !platbelow ) return 0;
         else
         {
-            simulation_real_t palt = get_platform_base(platbelow);
+            float palt = get_platform_base(platbelow);
             if ( other != platbelow && diff(ent->position.y,palt) > T_WALKOFF ) return 0;
         }
     }
@@ -31816,8 +31632,8 @@ static int testmove_legacy(entity *ent, simulation_real_t sx, simulation_real_t 
     {
         if(validanim(ent, ANI_JUMP) && sz < level->walls[wall].z && sz > level->walls[wall].z - level->walls[wall].depth) //Can jump?
         {
-            //rmin = (simulation_real_t)ent->modeldata.animation[ANI_JUMP]->range.x.min;
-            //rmax = (simulation_real_t)ent->modeldata.animation[ANI_JUMP]->range.x.max;
+            //rmin = (float)ent->modeldata.animation[ANI_JUMP]->range.x.min;
+            //rmax = (float)ent->modeldata.animation[ANI_JUMP]->range.x.max;
             if(level->walls[wall].height < ent->position.y + ent->modeldata.animation[ANI_JUMP]->range.x.max)
             {
                 return -1;
@@ -31831,7 +31647,7 @@ static int testmove_legacy(entity *ent, simulation_real_t sx, simulation_real_t 
 
 }
 
-int testmove(entity *ent, simulation_real_t sx, simulation_real_t sz, simulation_real_t x, simulation_real_t z)
+int testmove(entity *ent, float sx, float sz, float x, float z)
 {
     const int legacy = testmove_legacy(ent, sx, sz, x, z);
     if(legacy <= 0) return legacy;
@@ -32343,10 +32159,10 @@ entity *spawn_attack_flash(entity *ent, s_attack *attack, int attack_flash, int 
 
 	int model_index = MODEL_INDEX_NONE; // THe model we will spawn as flash entity.
 	entity *flash = NULL;               // Flash entity pointer.
-    simulation_real_t attacker_position_z = lasthit.position.z;
-    simulation_real_t target_position_z = lasthit.position.z;
+    float attacker_position_z = lasthit.position.z;
+    float target_position_z = lasthit.position.z;
     int set_layer = 0;
-    simulation_real_t position_z = 0.0;
+    float position_z = 0.0;
     int flash_layer_source = 0;
     int flash_z_source = 0;
 
@@ -33579,7 +33395,7 @@ int play_hit_impact_sound(s_attack* attack_object, entity* attacking_entity, int
 }
 
 // it can be useful for next changes
-/*static int is_obstacle_around(entity* ent, simulation_real_t threshold)
+/*static int is_obstacle_around(entity* ent, float threshold)
 {
     int i, j;
     int heightvar;
@@ -33730,13 +33546,13 @@ bool check_frame_set_drop(entity* ent)
 
 int check_edge(entity *ent)
 {
-    simulation_real_t x = ent->position.x;
-    simulation_real_t z = ent->position.z;
-    simulation_real_t y = ent->position.y;
+    float x = ent->position.x;
+    float z = ent->position.z;
+    float y = ent->position.y;
     e_direction dir = ent->direction;
-    simulation_real_t height = 0.0;
-    simulation_real_t t_alt = 1.0, t_walkoff = 1.0, t_edge_default = 8.0;
-    simulation_real_t t_edge_x = t_edge_default, t_edge_z = t_edge_default / 2;
+    float height = 0.0f;
+    float t_alt = 1.0f, t_walkoff = 1.0f, t_edge_default = 8.0f;
+    float t_edge_x = t_edge_default, t_edge_z = t_edge_default / 2;
 
     if (ent->modeldata.edgerange.x > t_edge_x) t_edge_x = ent->modeldata.edgerange.x;
     if (ent->modeldata.edgerange.z > t_edge_z) t_edge_z = ent->modeldata.edgerange.z;
@@ -33745,10 +33561,10 @@ int check_edge(entity *ent)
     else height = ent->modeldata.size.y;
 
     //test base
-    simulation_real_t base_left  = checkbase(x - t_edge_x, z, y + t_walkoff, ent);
-    simulation_real_t base_right = checkbase(x + t_edge_x, z, y + t_walkoff, ent);
-    simulation_real_t base_up    = checkbase(x, z - t_edge_z, y + t_walkoff, ent);
-    simulation_real_t base_down  = checkbase(x, z + t_edge_z, y + t_walkoff, ent);
+    float base_left  = checkbase(x - t_edge_x, z, y + t_walkoff, ent);
+    float base_right = checkbase(x + t_edge_x, z, y + t_walkoff, ent);
+    float base_up    = checkbase(x, z - t_edge_z, y + t_walkoff, ent);
+    float base_down  = checkbase(x, z + t_edge_z, y + t_walkoff, ent);
 
     entity *plat_left  = check_platform_between(x - t_edge_x, z, y + t_walkoff, y + height, ent);
     entity *plat_right = check_platform_between(x + t_edge_x, z, y + t_walkoff, y + height, ent);
@@ -33783,8 +33599,8 @@ void check_gravity(entity *e)
 
     int heightvar;
     entity *other = NULL, *dust, *tempself, *plat = NULL;
-    simulation_real_t gravity;
-    simulation_real_t fmin, fmax;
+    float gravity;
+    float fmin, fmax;
 
     if(e->update_mark & UPDATE_MARK_CHECK_GRAVITY)
     {
@@ -33842,13 +33658,13 @@ void check_gravity(entity *e)
             
             // gravity, antigravity factors
             {
-                const simulation_real_t rising_velocity = self->velocity.y;
+                const float rising_velocity = self->velocity.y;
                 self->position.y = meshmap_events_runtime_vertical(self,
                     self->position.y + self->velocity.y * 100.0 / global_config.game_speed);
                 /* Mesh ceilings have no platform entity. Preserve the native
                  * vertical-block event and explicitly pass a null obstacle,
                  * rather than disguising a map as an entity pointer. */
-                if(rising_velocity > 0.0 && self->velocity.y == 0.0)
+                if(rising_velocity > 0.0f && self->velocity.y == 0.0f)
                     execute_onblocky_script(self, NULL);
             }
             if(!(self->animation->move_config_flags & MOVE_CONFIG_SUBJECT_TO_GRAVITY))
@@ -34005,7 +33821,7 @@ bool check_lost() {
 
     s_attack attack = emptyattack;
     int osk = self->modeldata.offscreenkill ? self->modeldata.offscreenkill : DEFAULT_OFFSCREEN_KILL;
-    const simulation_real_t terrain_pit_depth = meshmap_entity_pit_depth(self);
+    const float terrain_pit_depth = meshmap_entity_pit_depth(self);
 
     if((self->position.z != ITEM_HIDE_POSITION_Z && (advancex - self->position.x > osk || self->position.x - advancex - videomodes.hRes > osk ||
                               (level->scrolldir != SCROLL_UP && level->scrolldir != SCROLL_DOWN && (advancey - self->position.z + self->position.y > osk || self->position.z - self->position.y - advancey - videomodes.vRes > osk)) ||
@@ -34061,9 +33877,9 @@ bool check_lost() {
 }
 
 // grab walk check
-void check_link_move(simulation_real_t xdir, simulation_real_t zdir)
+void check_link_move(float xdir, float zdir)
 {
-    simulation_real_t x, z, gx, gz;
+    float x, z, gx, gz;
     int tryresult;
     entity *tempself = self;
 
@@ -34174,17 +33990,9 @@ void check_ai()
     }
 }
 
-/*
- * Function: check_basemap
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Purpose: Read terrain samples with binary64 values and full-size indexing.
- * Parameters: x and z are integer world-grid coordinates.
- * Returns: The existing highest-floor result or legacy absent-floor sentinel.
- */
-simulation_real_t check_basemap(int x, int z)
+float check_basemap(int x, int z)
 {
-    simulation_real_t maxbase = 0, base = T_MIN_BASEMAP;
+    float maxbase = 0, base = T_MIN_BASEMAP;
     int i;
 
     if(!level)
@@ -34194,15 +34002,10 @@ simulation_real_t check_basemap(int x, int z)
 
     for(i = 0; i < level->numbasemaps; i++)
     {
-        if(x >= level->basemaps[i].position.x && (int64_t)x < (int64_t)level->basemaps[i].position.x + level->basemaps[i].size.x &&
-                z >= level->basemaps[i].position.z && (int64_t)z < (int64_t)level->basemaps[i].position.z + level->basemaps[i].size.z)
+        if(x >= level->basemaps[i].position.x && x < level->basemaps[i].position.x + level->basemaps[i].size.x &&
+                z >= level->basemaps[i].position.z && z < level->basemaps[i].position.z + level->basemaps[i].size.z)
         {
-            /* Bounds above establish nonnegative offsets. Size the complete
-             * row index without overflowing a 32-bit grid coordinate. */
-            const size_t column = (size_t)((int64_t)x - level->basemaps[i].position.x);
-            const size_t row = (size_t)((int64_t)z - level->basemaps[i].position.z);
-            const size_t sample = column + (size_t)level->basemaps[i].size.x * row;
-            base = level->basemaps[i].map[sample];
+            base = level->basemaps[i].map[x - level->basemaps[i].position.x + level->basemaps[i].size.x * (z - level->basemaps[i].position.z)];
             if(base > maxbase)
             {
                 maxbase = base;
@@ -34212,17 +34015,9 @@ simulation_real_t check_basemap(int x, int z)
     return base == T_MIN_BASEMAP ? base : maxbase;
 }
 
-/*
- * Function: check_basemap_index
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Purpose: Locate the highest present terrain grid without narrowing heights.
- * Parameters: x and z are integer world-grid coordinates.
- * Returns: The selected grid index, or -1 when no present grid contains it.
- */
 int check_basemap_index(int x, int z)
 {
-    simulation_real_t maxbase = 0, base = T_MIN_BASEMAP;
+    float maxbase = 0, base = T_MIN_BASEMAP;
     int i, index = -1;
 
     if(!level)
@@ -34232,15 +34027,10 @@ int check_basemap_index(int x, int z)
 
     for(i = 0; i < level->numbasemaps; i++)
     {
-        if(x >= level->basemaps[i].position.x && (int64_t)x < (int64_t)level->basemaps[i].position.x + level->basemaps[i].size.x &&
-                z >= level->basemaps[i].position.z && (int64_t)z < (int64_t)level->basemaps[i].position.z + level->basemaps[i].size.z)
+        if(x >= level->basemaps[i].position.x && x < level->basemaps[i].position.x + level->basemaps[i].size.x &&
+                z >= level->basemaps[i].position.z && z < level->basemaps[i].position.z + level->basemaps[i].size.z)
         {
-            /* Bounds above establish nonnegative offsets. Size the complete
-             * row index without overflowing a 32-bit grid coordinate. */
-            const size_t column = (size_t)((int64_t)x - level->basemaps[i].position.x);
-            const size_t row = (size_t)((int64_t)z - level->basemaps[i].position.z);
-            const size_t sample = column + (size_t)level->basemaps[i].size.x * row;
-            base = level->basemaps[i].map[sample];
+            base = level->basemaps[i].map[x - level->basemaps[i].position.x + level->basemaps[i].size.x * (z - level->basemaps[i].position.z)];
             /* Presence is independent of height. Zero is a real legacy
              * floor, and a hole sample must not replace a valid overlap. */
             if(base != T_MIN_BASEMAP && (index < 0 || base > maxbase))
@@ -34261,9 +34051,9 @@ void adjust_base(entity *acting_entity, entity **pla)
     int in_hole = 0;
     int hole_index = HOLE_INDEX_NONE;
     int basemap_index = -1;
-    simulation_real_t seta = 0;
-    simulation_real_t maxbase = 0;
-    simulation_real_t base_adjust = 0.0;
+    float seta = 0; 
+    float maxbase = 0;
+    float base_adjust = 0.0;
     entity* other = NULL; 
     entity* platform = NULL;    
     const int mesh_terrain = acting_entity->meshmap.enabled && level &&
@@ -34337,7 +34127,7 @@ void adjust_base(entity *acting_entity, entity **pla)
 
     if (acting_entity->animation->move[acting_entity->animpos]->base)
     {
-        seta = (simulation_real_t)acting_entity->animation->move[acting_entity->animpos]->base;
+        seta = (float)acting_entity->animation->move[acting_entity->animpos]->base;
     }
     else
     {
@@ -34481,7 +34271,7 @@ void adjust_base(entity *acting_entity, entity **pla)
 
     if(mesh_terrain)
     {
-        simulation_real_t legacy_base = MESHMAP_ENTITY_VOID_BASE;
+        float legacy_base = MESHMAP_ENTITY_VOID_BASE;
         if(other || wall >= 0 || seta >= 0 || acting_entity->altbase > 0)
             legacy_base = acting_entity->base;
         if(basemap_index >= 0 && maxbase > legacy_base)
@@ -34525,7 +34315,7 @@ int colorset_timed_expire(entity *ent)
 void update_animation()
 {
     int f;
-    simulation_real_t scrollv = 0;
+    float scrollv = 0;
 
     if(level)
     {
@@ -35190,21 +34980,21 @@ void adjust_bind(entity* acting_entity) {
 
     if (bind_config & BIND_CONFIG_AXIS_X_TARGET) {
         
-        const simulation_real_t target_x = acting_bind->target->position.x;
+        const float target_x = acting_bind->target->position.x;
 
         if (acting_bind->target->direction == DIRECTION_LEFT) {
 
-            acting_entity->position.x = target_x - (simulation_real_t)offset_x;
+            acting_entity->position.x = target_x - (float)offset_x;
         
         } else {
         
-            acting_entity->position.x = target_x + (simulation_real_t)offset_x;
+            acting_entity->position.x = target_x + (float)offset_x;
         
         }
     
     } else if (bind_config & BIND_CONFIG_AXIS_X_LEVEL) {
 
-        acting_entity->position.x = (simulation_real_t)offset_x;
+        acting_entity->position.x = (float)offset_x;
 
     }
     
@@ -35213,11 +35003,11 @@ void adjust_bind(entity* acting_entity) {
 
     if (bind_config & BIND_CONFIG_AXIS_Y_TARGET) {
 
-        acting_entity->position.y = acting_bind->target->position.y + (simulation_real_t)offset_y;
+        acting_entity->position.y = acting_bind->target->position.y + (float)offset_y;
 
     } else if (bind_config & BIND_CONFIG_AXIS_Y_LEVEL) {
 
-        acting_entity->position.y = (simulation_real_t)offset_y;
+        acting_entity->position.y = (float)offset_y;
 
     }
 
@@ -35226,11 +35016,11 @@ void adjust_bind(entity* acting_entity) {
 
     if (bind_config & BIND_CONFIG_AXIS_Z_TARGET) {
 
-        acting_entity->position.z = acting_bind->target->position.z + (simulation_real_t)offset_z;
+        acting_entity->position.z = acting_bind->target->position.z + (float)offset_z;
     
     } else if (bind_config & BIND_CONFIG_AXIS_Z_LEVEL) {
 
-        acting_entity->position.z = (simulation_real_t)offset_z;
+        acting_entity->position.z = (float)offset_z;
 
     }
     	
@@ -35309,8 +35099,8 @@ e_direction direction_get_adjustment_result(entity* acting_entity, const entity*
     const e_direction acting_direction = acting_entity->direction;
     const e_direction target_direction = target_entity->direction;
 
-    const simulation_real_t acting_position_x = acting_entity->position.x;
-    const simulation_real_t target_position_x = target_entity->position.x;
+    const float acting_position_x = acting_entity->position.x;
+    const float target_position_x = target_entity->position.x;
 
 	// Apply direction adjustment.
 	switch (adjustment)
@@ -35408,7 +35198,7 @@ bool check_bind_override(entity *ent, bind_config_t bind_config) {
 
 void check_move(entity *e)
 {
-    simulation_real_t x, z;
+    float x, z;
     entity *plat, *tempself;
 
     if((e->update_mark & UPDATE_MARK_CHECK_MOVE))
@@ -35446,8 +35236,8 @@ void check_move(entity *e)
             {
                 /* Projectiles and other entities without a legacy trymove
                  * callback still honor their native mesh-terrain switch. */
-                simulation_real_t move_x = plat->movex, move_z = plat->movez;
-                const simulation_real_t original_y = self->position.y;
+                float move_x = plat->movex, move_z = plat->movez;
+                const float original_y = self->position.y;
                 meshmap_events_runtime_move(self, &move_x, &move_z);
                 self->position.x += move_x;
                 self->position.z += move_z;
@@ -35481,8 +35271,8 @@ void check_move(entity *e)
             }
             else
             {
-                simulation_real_t move_x = self->movex, move_z = self->movez;
-                const simulation_real_t original_y = self->position.y;
+                float move_x = self->movex, move_z = self->movez;
+                const float original_y = self->position.y;
                 meshmap_events_runtime_move(self, &move_x, &move_z);
                 self->position.x += move_x;
                 self->position.z += move_z;
@@ -35697,18 +35487,18 @@ void update_ents()
 /*
  * Damon V. Caskey
  * 2026-12-02
- * Platform depth uses binary64, but the persistent sort ID is a full-width
- * integer. Split the offset instead of rounding the base through binary64 or
+ * Platform depth is a float, but the persistent sort ID is a full-width
+ * integer. Split the offset instead of rounding the base through float or
  * narrowing it to the sprite queue's int. Reject invalid arithmetic without
  * changing the existing ID; fractional results still truncate toward zero.
  */
-static int entity_sort_id_add_offset(int64_t base, simulation_real_t offset, int64_t *result)
+static int entity_sort_id_add_offset(int64_t base, float offset, int64_t *result)
 {
     int64_t whole;
     int64_t sum;
-    simulation_real_t fraction;
+    float fraction;
 
-    if(!isfinite(offset) || offset < -0x1p63 || offset >= 0x1p63)
+    if(!isfinite(offset) || offset < -0x1p63f || offset >= 0x1p63f)
     {
         return 0;
     }
@@ -35719,12 +35509,12 @@ static int entity_sort_id_add_offset(int64_t base, simulation_real_t offset, int
         return 0;
     }
     sum = base + whole;
-    fraction = offset - (simulation_real_t)whole;
-    if(fraction < 0.0 && sum > 0)
+    fraction = offset - (float)whole;
+    if(fraction < 0.0f && sum > 0)
     {
         --sum;
     }
-    else if(fraction > 0.0 && sum < 0)
+    else if(fraction > 0.0f && sum < 0)
     {
         ++sum;
     }
@@ -35769,10 +35559,10 @@ static void update_entity_sort_ids(void)
     {
         entity *e = ent_list[i];
         entity *other;
-        simulation_real_t eheight = T_WALKOFF;
-        simulation_real_t eplatheight = 0.0;
-        simulation_real_t zdepth;
-        simulation_real_t offset;
+        float eheight = T_WALKOFF;
+        float eplatheight = 0.0f;
+        float zdepth;
+        float offset;
 
         if(!e || !e->exists || !e->animation)
         {
@@ -35782,7 +35572,7 @@ static void update_entity_sort_ids(void)
         {
             eplatheight = e->animation->platform[e->animpos][PLATFORM_HEIGHT];
         }
-        eheight += e->modeldata.size.y && eplatheight <= 0.0
+        eheight += e->modeldata.size.y && eplatheight <= 0.0f
             ? e->modeldata.size.y : eplatheight;
         other = check_platform_below(e->position.x, e->position.z,
             e->position.y + eheight, e);
@@ -35799,7 +35589,7 @@ static void update_entity_sort_ids(void)
         offset = e->link &&
             ((e->modeldata.grabback && !e->grabbing) ||
              (e->link->modeldata.grabback && e->link->grabbing) || e->grabbing)
-            ? 2.0 : 1.0;
+            ? 2.0f : 1.0f;
         entity_sort_id_add_offset(other->sortid, zdepth + offset, &e->sortid);
     }
 }
@@ -36338,7 +36128,7 @@ void display_ents()
 
 
 
-void toss(entity *ent, simulation_real_t lift)
+void toss(entity *ent, float lift)
 {
     if(!lift)
     {
@@ -36480,7 +36270,7 @@ int player_test_touch(entity *ent, entity *item)
     return test_item(ent, item);
 }
 
-entity *find_ent_here(entity *exclude, simulation_real_t x, simulation_real_t z, e_entity_type types, int (*test)(entity *, entity *))
+entity *find_ent_here(entity *exclude, float x, float z, e_entity_type types, int (*test)(entity *, entity *))
 {
     int i;
     for(i = 0; i < ent_max; i++)
@@ -36866,15 +36656,8 @@ int reset_backpain(entity *ent)
         {
             ent->direction = DIRECTION_LEFT;
         }
-        /* Change the direction while keeping the binary64 velocity intact. */
-        if(ent->direction == DIRECTION_RIGHT)
-        {
-            ent->velocity.x = -fabs(ent->velocity.x);
-        }
-        else
-        {
-            ent->velocity.x = fabs(ent->velocity.x);
-        }
+        if(ent->direction == DIRECTION_RIGHT) ent->velocity.x = -1*fabsf(ent->velocity.x);
+        else ent->velocity.x = fabsf(ent->velocity.x);
 
         return 1;
     }
@@ -37221,7 +37004,7 @@ entity *block_find_target(int anim, int detect_adj)
     int index = -1;
     min = 0;
     max = 9999;
-    simulation_real_t diffx, diffz, diffd, diffo = 0;
+    float diffx, diffz, diffd, diffo = 0;
     entity      *attacker;
 
     detect = detect_adj + self->modeldata.stealth.detect;
@@ -37276,10 +37059,10 @@ entity *normal_find_target(int anim, int detect_adj)
     int max;
     int detect;
     int index = -1;
-    simulation_real_t diffx = 0;
-    simulation_real_t diffz = 0;
-    simulation_real_t diffd = 0;
-    simulation_real_t diffo = 0;
+    float diffx = 0;
+    float diffz = 0;
+    float diffd = 0;
+    float diffo = 0;
 
     min = 0;
     max = 9999;
@@ -38950,7 +38733,7 @@ void checkdamageeffects(entity* target_entity, s_attack* attack)
 void checkdamagedrop(entity* target_entity, s_attack* attack_object, const s_defense* defense_object)
 {
     int attack_drop = attack_object->attack_drop;
-    simulation_real_t defense_knockdown = defense_object->knockdown;
+    float defense_knockdown = defense_object->knockdown;
 
     /* 
     * If already falling or attack is a "no reflect", then
@@ -39950,10 +39733,10 @@ int offense_result_damage(s_offense* offense_object, int attack_force)
 * factor and damage adjustments are applied.
 */
 int64_t defense_result_damage(const s_defense* defense_object, int64_t attack_force, bool blocked) {
-    const simulation_real_t DEFENSE_GLOBAL_BLOCK_RATIO = 0.25;
+    const float DEFENSE_GLOBAL_BLOCK_RATIO = 0.25f;
 
     int64_t result = attack_force;
-    simulation_real_t ratio = 0.0;
+    float ratio = 0.0f;
     int64_t damage_adjust = 0;
     int64_t damage_min = INT64_MIN;
     int64_t damage_max = INT64_MAX;
@@ -39973,7 +39756,7 @@ int64_t defense_result_damage(const s_defense* defense_object, int64_t attack_fo
             DEFENSE_BLOCKRATIO_COMPATABILITY_DEFAULT) {
             ratio = global_config.block_ratio
                 ? DEFENSE_GLOBAL_BLOCK_RATIO
-                : 0.0;
+                : 0.0f;
         } else {
             ratio = defense_object_local->blockratio;
         }
@@ -41384,20 +41167,20 @@ int pick_random_attack(entity *target, int testonly)
 // code to lower the chance of attacks, may change while testing old mods
 // min - min attack chance
 // max - max attack chance
-int check_attack_chance(entity *target, simulation_real_t min, simulation_real_t max)
+int check_attack_chance(entity *target, float min, float max)
 {
 
-    simulation_real_t chance, chance1, chance2;//, aggfix;
+    float chance, chance1, chance2;//, aggfix;
 
     if(self->modeldata.aiattack & AIATTACK1_ALWAYS)
     {
         return 1;
     }
 
-    chance1 = MIN(1.0, (diff(self->position.x, self->destx) + diff(self->position.z, self->destz)) / (videomodes.hRes + videomodes.vRes) * move_noatk_factor);
-    chance2 = MIN(1.0, (count_ents(self->modeldata.type) - 1) * group_noatk_factor);
+    chance1 = MIN(1.0f, (diff(self->position.x, self->destx) + diff(self->position.z, self->destz)) / (videomodes.hRes + videomodes.vRes) * move_noatk_factor);
+    chance2 = MIN(1.0f, (count_ents(self->modeldata.type) - 1) * group_noatk_factor);
 
-    chance = (1.0 - chance1) * (1.0 - chance2);
+    chance = (1.0f - chance1) * (1.0f - chance2);
 
     if(chance > max)
     {
@@ -41468,14 +41251,14 @@ int common_try_normalattack(entity *target)
         }
         else
         {
-            if(!check_attack_chance(target, 1.0 - min_noatk_chance, 1.0 - min_noatk_chance))
+            if(!check_attack_chance(target, 1.0f - min_noatk_chance, 1.0f - min_noatk_chance))
             {
                 self->nextattack = _time + randf(self->modeldata.attackthrottletime);
                 return 0;
             }
             else
             {
-                self->stalltime = _time + (int)randf((simulation_real_t)MAX(1, global_config.game_speed * 3 / 4 - self->modeldata.aggression));
+                self->stalltime = _time + (int)randf((float)MAX(1, global_config.game_speed * 3 / 4 - self->modeldata.aggression));
             }
         }
 
@@ -41524,7 +41307,7 @@ int common_try_jumpattack(entity *target)
             }
             else
             {
-                if(!check_attack_chance(target, 0.05, 0.4))
+                if(!check_attack_chance(target, 0.05f, 0.4f))
                 {
                     self->nextattack = _time + randf(self->modeldata.attackthrottletime);
                     return 0;
@@ -41533,11 +41316,11 @@ int common_try_jumpattack(entity *target)
                 ani = ANI_JUMPATTACK;
                 if(self->direction == DIRECTION_RIGHT)
                 {
-                    self->velocity.x = (simulation_real_t)1.3;
+                    self->velocity.x = (float)1.3;
                 }
                 else
                 {
-                    self->velocity.x = (simulation_real_t) - 1.3;
+                    self->velocity.x = (float) - 1.3;
                 }
                 self->velocity.z = 0;
             }
@@ -41557,7 +41340,7 @@ int common_try_jumpattack(entity *target)
             }
             else
             {
-                if(!check_attack_chance(target, 0.05, 0.5))
+                if(!check_attack_chance(target, 0.05f, 0.5f))
                 {
                     self->nextattack = _time + randf(self->modeldata.attackthrottletime);
                     return 0;
@@ -41650,14 +41433,14 @@ int common_try_upper(entity *target)
         // Don't waste any time!
         ent_set_anim(self, ANI_UPPER, 0);*/
 
-        if(!check_attack_chance(target, 1.0 - min_noatk_chance, 1.0 - min_noatk_chance))
+        if(!check_attack_chance(target, 1.0f - min_noatk_chance, 1.0f - min_noatk_chance))
         {
             self->nextattack = _time + randf(self->modeldata.attackthrottletime);
             return 0;
         }
         else
         {
-            self->stalltime = _time + (int)randf((simulation_real_t)MAX(1, global_config.game_speed * 3 / 4 - self->modeldata.aggression));
+            self->stalltime = _time + (int)randf((float)MAX(1, global_config.game_speed * 3 / 4 - self->modeldata.aggression));
         }
 
         self->takeaction = upper_prepare;
@@ -41709,14 +41492,14 @@ int common_try_duckattack(entity *other)
         return 0;
     }
 
-    if(!check_attack_chance(target, 1.0 - min_noatk_chance, 1.0 - min_noatk_chance))
+    if(!check_attack_chance(target, 1.0f - min_noatk_chance, 1.0f - min_noatk_chance))
     {
         self->nextattack = _time + randf(self->modeldata.attackthrottletime);
         return 0;
     }
     else
     {
-        self->stalltime = _time + (int)randf((simulation_real_t)MAX(1, global_config.game_speed * 3 / 4 - self->modeldata.aggression));
+        self->stalltime = _time + (int)randf((float)MAX(1, global_config.game_speed * 3 / 4 - self->modeldata.aggression));
     }
 
     // finally attack!
@@ -41894,13 +41677,13 @@ void npc_recall()
     }
 }
 
-int adjust_grabposition(entity *ent, entity *other, simulation_real_t dist, int grabin)
+int adjust_grabposition(entity *ent, entity *other, float dist, int grabin)
 {
-	simulation_real_t x1;
-	simulation_real_t z1;
-	simulation_real_t x2;
-	simulation_real_t z2;
-	simulation_real_t x;
+	float x1;
+	float z1;
+	float x2;
+	float z2;
+	float x;
 
     if(diff(ent->position.y,other->position.y) > T_WALKOFF)
     {
@@ -42067,11 +41850,11 @@ int trygrab(entity *other)
     return result;
 }
 
-int common_trymove(simulation_real_t xdir, simulation_real_t zdir)
+int common_trymove(float xdir, float zdir)
 {
     entity *other = NULL, *te = NULL;
     int wall, heightvar, t, needcheckhole = 0;
-    simulation_real_t x, z, oxdir, ozdir;
+    float x, z, oxdir, ozdir;
 
     if(!xdir && !zdir)
     {
@@ -42324,7 +42107,7 @@ int common_trymove(simulation_real_t xdir, simulation_real_t zdir)
     /* Mesh terrain accepts partial movement and step/ramp Y adjustments.
      * The legacy tests above retain their established event and platform
      * policy. Query the mesh only once on this actual movement path. */
-    const simulation_real_t original_mesh_y = self->position.y;
+    const float original_mesh_y = self->position.y;
     meshmap_events_runtime_move(self, &xdir, &zdir);
     if(!xdir && !zdir) return 0;
 
@@ -42571,13 +42354,13 @@ int common_try_jump()
     const int COMMON_TRY_JUMP_DEFAULT = 1;
     const int COMMON_TRY_JUMP_RUN = 2;
 
-    simulation_real_t xdir = 0.0;
-    simulation_real_t zdir = 0.0;
+    float xdir = 0.0;
+    float zdir = 0.0;
     int wall = 0;
     int to_jump = 0;
-    simulation_real_t rmin = 0.0;
-    simulation_real_t rmax = 0.0;
-    simulation_real_t initial_z_velocity = 0.0;
+    float rmin = 0.0;
+    float rmax = 0.0;
+    float initial_z_velocity = 0.0;
 
     animation_id_t jump_animation = ANI_JUMP;
 
@@ -42594,8 +42377,8 @@ int common_try_jump()
     {        
         xdir = 0;
         wall = -1;
-        rmin = (simulation_real_t)self->modeldata.animation[ANI_JUMP]->range.x.min;
-        rmax = (simulation_real_t)self->modeldata.animation[ANI_JUMP]->range.x.max;
+        rmin = (float)self->modeldata.animation[ANI_JUMP]->range.x.min;
+        rmax = (float)self->modeldata.animation[ANI_JUMP]->range.x.max;
         
         if(self->direction == DIRECTION_RIGHT)
         {
@@ -42651,8 +42434,8 @@ int common_try_jump()
     {
         xdir = 0;
         wall = -1;
-        rmin = (simulation_real_t)self->modeldata.animation[ANI_RUNJUMP]->range.x.min;
-        rmax = (simulation_real_t)self->modeldata.animation[ANI_RUNJUMP]->range.x.max;
+        rmin = (float)self->modeldata.animation[ANI_RUNJUMP]->range.x.min;
+        rmax = (float)self->modeldata.animation[ANI_RUNJUMP]->range.x.max;
         
         if(self->direction == DIRECTION_RIGHT)
         {
@@ -42745,9 +42528,9 @@ int common_try_jump()
 }
 
 //test if direction is available for anim_up
-static int testup(simulation_real_t xd, simulation_real_t zd)
+static int testup(float xd, float zd)
 {
-    simulation_real_t f;
+    float f;
     if(zd < 0)
     {
         if(!xd)
@@ -42761,9 +42544,9 @@ static int testup(simulation_real_t xd, simulation_real_t zd)
 }
 
 //test if direction is available for anim_down
-static int testdown(simulation_real_t xd, simulation_real_t zd)
+static int testdown(float xd, float zd)
 {
-    simulation_real_t f;
+    float f;
     if(zd > 0)
     {
         if(!xd)
@@ -42828,9 +42611,9 @@ void adjust_walk_animation(entity *other)
 int common_try_pick(entity *other)
 {
     // if there's an item to pick up, move towards it.
-    simulation_real_t maxspeed = self->modeldata.speed.x * 1.5;
-    simulation_real_t dx = diff(self->position.x, other->position.x);
-    simulation_real_t dz = diff(self->position.z, other->position.z);
+    float maxspeed = self->modeldata.speed.x * 1.5;
+    float dx = diff(self->position.x, other->position.x);
+    float dz = diff(self->position.z, other->position.z);
 
     if(other == NULL || self->modeldata.move_config_flags & MOVE_CONFIG_NO_MOVE)
     {
@@ -42874,29 +42657,25 @@ int common_try_pick(entity *other)
 // it should be fairly slow due to the complicacy of terrain checking
 // and it doesn't always work since walking from wall to wall
 // requires jump.
-int astar(entity *ent, simulation_real_t destx, simulation_real_t destz, simulation_real_t step, s_axis_plane_lateral_real **wp)
+int astar(entity *ent, float destx, float destz, float step, s_axis_plane_lateral_float **wp)
 {
     int (*came_from)[astarw][astarh][2] = malloc(sizeof(*came_from));
     unsigned char (*closed)[astarw][astarh] = malloc(sizeof(*closed));
     int (*openset)[starts][2] = malloc(sizeof(*openset));
-    simulation_real_t (*gscore)[astarw][astarh] = malloc(sizeof(*gscore));
-    simulation_real_t (*hscore)[astarw][astarh] = malloc(sizeof(*hscore));
-    simulation_real_t (*fscore)[astarw][astarh] = malloc(sizeof(*fscore));
+    float (*gscore)[astarw][astarh] = malloc(sizeof(*gscore));
+    float (*hscore)[astarw][astarh] = malloc(sizeof(*hscore));
+    float (*fscore)[astarw][astarh] = malloc(sizeof(*fscore));
     int opensize = 0;
     int result = 0, mi = 0;
-    simulation_real_t tg, minf;
+    float tg, minf;
     int x, z, i, j, tx, tz, better;
     static int vx[8] = {0, 1, 1, 1, 0, -1, -1, -1}, vz[8] = { -1, -1, 0, 1, 1, 1, 0, -1};
-    static simulation_real_t score[8] = {1.0, 1.4, 1.0, 1.4, 1.0, 1.4, 1.0, 1.4};
+    static float score[8] = {1.0, 1.4, 1.0, 1.4, 1.0, 1.4, 1.0, 1.4};
 
     int sx = astarw / 2, sz = astarh / 2;
     int dx = sx + (destx - ent->position.x) / step, dz = sz + (destz - ent->position.z) / step;
 
     *wp = NULL;
-    if(!came_from || !closed || !openset || !gscore || !hscore || !fscore)
-    {
-        goto pfclearup;
-    }
     if(dx < 0 || dx >= astarw || dz < 0 || dz >= astarh)
     {
         goto pfclearup;
@@ -42939,14 +42718,7 @@ int astar(entity *ent, simulation_real_t destx, simulation_real_t destz, simulat
                 z = tz;
             }
             while(x >= 0);
-            /* Size each complete coordinate pair, rather than its pointer.
-             * Binary64 waypoints contain two independently retained values. */
-            *wp = malloc(sizeof(**wp) * (size_t)result);
-            if(!*wp)
-            {
-                result = 0;
-                goto pfclearup;
-            }
+            *wp = malloc(sizeof(*wp) * result);
             tx = (*came_from)[dx][dz][0];
             tz = (*came_from)[dx][dz][1];
             j = 0;
@@ -43068,11 +42840,11 @@ pfclearup:
 //      0
 //  1       3
 //      2
-int adjustdirection(simulation_real_t coords[], simulation_real_t offx, simulation_real_t offz, simulation_real_t ox, simulation_real_t oz, simulation_real_t xdir, simulation_real_t zdir, simulation_real_t *cxdir, simulation_real_t *czdir)
+int adjustdirection(float coords[], float offx, float offz, float ox, float oz, float xdir, float zdir, float *cxdir, float *czdir)
 {
-    simulation_real_t x[4], z[4];
+    float x[4], z[4];
     int whichside, i;
-    simulation_real_t a;
+    float a;
 
     for(i = 0; i < 4; i++)
     {
@@ -43138,11 +42910,11 @@ int adjustdirection(simulation_real_t coords[], simulation_real_t offx, simulati
 // tx, tz - target position
 // speed - max speed
 // xdir, zdir - return values
-void adjustspeed(simulation_real_t speed, simulation_real_t x, simulation_real_t z, simulation_real_t tx, simulation_real_t tz, simulation_real_t *xdir, simulation_real_t *zdir)
+void adjustspeed(float speed, float x, float z, float tx, float tz, float *xdir, float *zdir)
 {
-    simulation_real_t xd, zd;
-    simulation_real_t dx = diff(tx, x);
-    simulation_real_t dz = diff(tz, z) * 2;
+    float xd, zd;
+    float dx = diff(tx, x);
+    float dz = diff(tz, z) * 2;
 
     if(dx > dz)
     {
@@ -43181,10 +42953,10 @@ void adjustspeed(simulation_real_t speed, simulation_real_t x, simulation_real_t
 
 int checkpathblocked()
 {
-    simulation_real_t x, z, r;
+    float x, z, r;
     int aitype, wpc;
     entity *target;
-	s_axis_plane_lateral_real *wp;
+	s_axis_plane_lateral_float *wp;
     if(self->modeldata.move_config_flags & MOVE_CONFIG_NO_MOVE)
     {
         return 0;
@@ -43255,20 +43027,20 @@ int checkpathblocked()
                 z = -self->modeldata.speed.x / 2;
             }
             r = randf(1);
-            if(r > 0.6)
+            if(r > 0.6f)
             {
                 self->velocity.z = x;
                 self->velocity.x = -z;
             }
-            else if(r > 0.2)
+            else if(r > 0.2f)
             {
                 self->velocity.z = -x;
                 self->velocity.x = z;
             }
             else
             {
-                self->velocity.z = (1.0 - randf(2)) * self->modeldata.speed.x / 2;
-                self->velocity.x = (1.0 - randf(2)) * self->modeldata.speed.x;
+                self->velocity.z = (1.0f - randf(2)) * self->modeldata.speed.x / 2;
+                self->velocity.x = (1.0f - randf(2)) * self->modeldata.speed.x;
             }
             self->running = RUN_STATE_NONE; // TODO: re-adjust walk speed
             self->stalltime = _time + global_config.game_speed / 2;
@@ -43314,7 +43086,7 @@ int checkpathblocked()
 int common_try_chase(entity* acting_entity, const entity *target, const bool axis_x, const bool axis_z)
 {
     // start chasing the target
-    simulation_real_t dx, dz, range;
+    float dx, dz, range;
     int randomatk;
 
     acting_entity->running = RUN_STATE_NONE;
@@ -43444,7 +43216,7 @@ int common_try_follow(entity* const acting_entity, const entity *target, const b
         FOLLOW_STATE_Z = (1 << 3)
     } follow_state = FOLLOW_STATE_NONE;
 
-    simulation_real_t follow_speed = 0;
+    float follow_speed = 0;
     e_run_state run_state = RUN_STATE_NONE;
     
     /*
@@ -43453,14 +43225,14 @@ int common_try_follow(entity* const acting_entity, const entity *target, const b
     * facing the target.
     */
 
-    const s_axis_principal_real target_pos = {
+    const s_axis_principal_float target_pos = {
         .x = target->position.x + (target->direction == DIRECTION_RIGHT ? child_follow->follow_offset.x : -child_follow->follow_offset.x),
         .y = target->position.y + child_follow->follow_offset.y,
         .z = target->position.z + child_follow->follow_offset.z
     };
     
-    const simulation_real_t distance_x = diff(acting_entity->position.x, target_pos.x);
-    const simulation_real_t distance_z = diff(acting_entity->position.z, target_pos.z);
+    const float distance_x = diff(acting_entity->position.x, target_pos.x);
+    const float distance_z = diff(acting_entity->position.z, target_pos.z);
 
     const int facing_target = (acting_entity->direction == DIRECTION_RIGHT ? acting_entity->position.x < target_pos.x : acting_entity->position.x > target_pos.x);
 
@@ -43714,8 +43486,8 @@ int common_try_follow(entity* const acting_entity, const entity *target, const b
 // Basic logic: the entity walk within a min distance and a max distance from the target
 int common_try_avoid(entity *target, int dox, int doz)
 {
-    simulation_real_t dx, dz;
-    simulation_real_t maxdz, mindz, maxdx, mindx;
+    float dx, dz;
+    float maxdz, mindz, maxdx, mindx;
     int randomatk;
 
     if(target == NULL || self->modeldata.move_config_flags & MOVE_CONFIG_NO_MOVE)
@@ -43965,7 +43737,7 @@ int common_try_wander(entity *target, int dox, int doz)
 {
     int walk = 0, behind, grabd, mod;
 
-    simulation_real_t diffx, diffz, //distance from target
+    float diffx, diffz, //distance from target
           returndx, returndz, //how far should keep from target
           borderdx, borderdz, //how far should keep offscreen
           mindx, mindz;// don't walk into the target
@@ -44255,7 +44027,7 @@ int biker_move()
     {
         self->direction = !self->direction;
         self->attack_id_outgoing = 0;
-        self->position.z = (simulation_real_t)(PLAYER_MIN_Z + randf((simulation_real_t)(PLAYER_MAX_Z - PLAYER_MIN_Z)));
+        self->position.z = (float)(PLAYER_MIN_Z + randf((float)(PLAYER_MAX_Z - PLAYER_MIN_Z)));
         
         if(global_sample_list.bike >= 0)
         {
@@ -44268,7 +44040,7 @@ int biker_move()
         }
         else
         {
-            self->velocity.x = (self->direction == DIRECTION_RIGHT) ? ((simulation_real_t)1.7 + randf((simulation_real_t)0.6)) : (-((simulation_real_t)1.7 + randf((simulation_real_t)0.6)));
+            self->velocity.x = (self->direction == DIRECTION_RIGHT) ? ((float)1.7 + randf((float)0.6)) : (-((float)1.7 + randf((float)0.6)));
         }
     }
 
@@ -44278,9 +44050,9 @@ int biker_move()
 // for common arrow types
 int arrow_move(entity* acting_entity)
 {
-    simulation_real_t dx;
-    simulation_real_t dz;
-    simulation_real_t maxspeed;
+    float dx;
+    float dz;
+    float maxspeed;
     entity *target = NULL;
     
     // new subtype chase
@@ -44675,11 +44447,11 @@ entity *check_block_obstacle(entity *ent)
 int projectile_wall_deflect(entity *acting_entity)
 {
     const int RICHOCHET_FALL_FORCE           = 10000;
-    const simulation_real_t RICHOCHET_VELOCITY_X_FACTOR  = 0.25; // This value is multiplied by current velocity to get an X velocity value to bounce off wall..
-    const simulation_real_t RICHOCHET_VELOCITY_Y         = 2.5;  // Base Y velocity applied when projectile bounces off wall.
+    const float RICHOCHET_VELOCITY_X_FACTOR  = 0.25; // This value is multiplied by current velocity to get an X velocity value to bounce off wall..
+    const float RICHOCHET_VELOCITY_Y         = 2.5;  // Base Y velocity applied when projectile bounces off wall.
     const int RICHOCHET_VELOCITY_Y_RAND      = 1;    // Random seed for Y variance added to base Y velocity when bouncing off wall.
 
-    simulation_real_t richochet_velocity_x;
+    float richochet_velocity_x;
     s_attack attack = emptyattack;
 
     //printf("\n\n projectile_wall_deflect(%p)", acting_entity);
@@ -45272,7 +45044,7 @@ void decide_stalker()
     entity *ent, *furthest = NULL;
     int i;
     int l = 0, r = 0;
-    simulation_real_t maxz = 0.0, z;
+    float maxz = 0.0f, z;
 
     if(stalker && stalking)
     {
@@ -45334,7 +45106,7 @@ void plan()
 
 void checkstalker()
 {
-    simulation_real_t maxspeed;
+    float maxspeed;
     e_run_state running = RUN_STATE_NONE;
 
     if(self != stalker)
@@ -45538,8 +45310,8 @@ int ai_check_ducking()
 {
     int indirect;
     entity *target = NULL;
-    simulation_real_t t_rangex = 60.0;
-    simulation_real_t t_rangez = 30.0;
+    float t_rangex = 60.0f;
+    float t_rangez = 30.0f;
 
     if ((self->ducking & DUCK_PREPARED) || (self->ducking & DUCK_RISE))
     {
@@ -45856,7 +45628,7 @@ void player_die(void)
 
 
 
-int player_trymove(simulation_real_t xdir, simulation_real_t zdir)
+int player_trymove(float xdir, float zdir)
 {
     return common_trymove(xdir, zdir);
 }
@@ -46490,7 +46262,7 @@ void common_prejump()
 }
 
 
-void tryjump(simulation_real_t jumpv, simulation_real_t jumpx, simulation_real_t jumpz, animation_id_t animation_id)
+void tryjump(float jumpv, float jumpx, float jumpz, animation_id_t animation_id)
 {
     self->jump.velocity.y = jumpv;
     self->jump.velocity.x = jumpx;
@@ -46513,7 +46285,7 @@ void tryjump(simulation_real_t jumpv, simulation_real_t jumpx, simulation_real_t
 }
 
 
-void dojump(simulation_real_t jumpv, simulation_real_t jumpx, simulation_real_t jumpz, animation_id_t animation_id)
+void dojump(float jumpv, float jumpx, float jumpz, animation_id_t animation_id)
 {
     entity *dust;
 
@@ -48598,7 +48370,7 @@ void player_think()
     bool back_walk = false;   //backwalk
       
     entity *other = NULL;
-    simulation_real_t initial_jump_velocity_z = 0.0;
+    float initial_jump_velocity_z = 0.0;
 
     entity* acting_entity = self;
 
@@ -48722,7 +48494,7 @@ void player_think()
         goto endthinkcheck;
     }*/
 
-    const simulation_real_t altdiff = diff(acting_entity->position.y, acting_entity->base);
+    const float altdiff = diff(acting_entity->position.y, acting_entity->base);
     const bool notinair = (acting_entity->landed_on_platform ? altdiff < 5 : altdiff < 2);
 
     if(acting_player->playkeys & FLAG_MOVEUP) {
@@ -50415,7 +50187,7 @@ entity *knife_spawn(entity *parent, s_projectile *projectile)
 {
     entity *projectile_entity = NULL;
 
-	s_axis_principal_real position;
+	s_axis_principal_float position;
 	e_direction direction = DIRECTION_RIGHT;
 	e_projectile_prime projectile_prime = PROJECTILE_PRIME_NONE;
 	
@@ -50710,7 +50482,7 @@ void bomb_explode()
 entity *bomb_spawn(entity *parent, s_projectile *projectile)
 {
 	entity* ent = NULL;
-	s_axis_principal_real position;
+	s_axis_principal_float position;
 	e_direction direction = DIRECTION_RIGHT;
 	e_projectile_prime projectile_prime = PROJECTILE_PRIME_NONE;
 
@@ -50912,7 +50684,7 @@ int star_spawn(entity *parent, s_projectile *projectile)
 	int index = MODEL_INDEX_NONE;
     int first_sortid = 0;
 
-	s_axis_principal_real position;
+	s_axis_principal_float position;
 	e_direction direction = DIRECTION_RIGHT;
 	e_projectile_prime projectile_prime = PROJECTILE_PRIME_NONE;
 
@@ -51089,7 +50861,7 @@ void trap_think()
 
 
 
-void steam_spawn(simulation_real_t x, simulation_real_t z, simulation_real_t a)
+void steam_spawn(float x, float z, float a)
 {
     entity *e = NULL;
 
@@ -51544,7 +51316,7 @@ entity *smartspawn(s_spawn_entry *props)      // 7-1-2005 Entire section replace
     return e;
 }   // 7-1-2005 replaced section ends here
 
-int is_incam(simulation_real_t x, simulation_real_t z, simulation_real_t a, simulation_real_t threshold)
+int is_incam(float x, float z, float a, float threshold)
 {
     if (level)
     {
@@ -51584,22 +51356,22 @@ void spawnplayer(int index)
     {
         if(level->spawn && level->spawn[index].x)
         {
-            p.position.x = (simulation_real_t)(videomodes.hRes - level->spawn[index].x);
+            p.position.x = (float)(videomodes.hRes - level->spawn[index].x);
         }
         else
         {
-            p.position.x = (simulation_real_t)((videomodes.hRes - 20) - 30 * index);
+            p.position.x = (float)((videomodes.hRes - 20) - 30 * index);
         }
     }
     else
     {
         if(level->spawn && level->spawn[index].x)
         {
-            p.position.x = (simulation_real_t)(level->spawn[index].x);
+            p.position.x = (float)(level->spawn[index].x);
         }
         else
         {
-            p.position.x = (simulation_real_t)(20 + 30 * index);
+            p.position.x = (float)(20 + 30 * index);
         }
         p.flip = 1;
     }
@@ -51608,20 +51380,20 @@ void spawnplayer(int index)
     {
         if(level->scrolldir & (SCROLL_INWARD | SCROLL_OUTWARD))
         {
-            p.position.z = (simulation_real_t)(level->spawn[index].z);
+            p.position.z = (float)(level->spawn[index].z);
         }
         else
         {
-            p.position.z = (simulation_real_t)(PLAYER_MIN_Z + level->spawn[index].z);
+            p.position.z = (float)(PLAYER_MIN_Z + level->spawn[index].z);
         }
     }
     else if(PLAYER_MAX_Z - PLAYER_MIN_Z > 5)
     {
-        p.position.z = (simulation_real_t)(PLAYER_MIN_Z + 5);
+        p.position.z = (float)(PLAYER_MIN_Z + 5);
     }
     else
     {
-        p.position.z = (simulation_real_t)PLAYER_MIN_Z;
+        p.position.z = (float)PLAYER_MIN_Z;
     }
 
     if(p.position.z < PLAYER_MIN_Z)
@@ -51874,11 +51646,11 @@ void time_over()
 
 void update_scroller()
 {
-    simulation_real_t to = 0;
+    float to = 0;
     int i, againstend = 0;
     int numplay = 0; //4player
-    simulation_real_t tx = advancex, ty = advancey;
-    simulation_real_t rm = -9999, lm = 999999, bm = -9999, tm = 999999; //player boundary box
+    float tx = advancex, ty = advancey;
+    float rm = -9999, lm = 999999, bm = -9999, tm = 999999; //player boundary box
     scrolldx = scrolldy = 0;
     int p_alive = 0;
 
@@ -51953,8 +51725,8 @@ void update_scroller()
             }
             else if(level->spawnpoints[current_spawn].scrollminz & 0x80000000)
             {
-                scrollminz = (simulation_real_t)(level->spawnpoints[current_spawn].scrollminz & 0x7fffffff);
-                scrollmaxz = (simulation_real_t)level->spawnpoints[current_spawn].scrollmaxz;
+                scrollminz = (float)(level->spawnpoints[current_spawn].scrollminz & 0x7fffffff);
+                scrollmaxz = (float)level->spawnpoints[current_spawn].scrollmaxz;
                 if(!_time)
                 {
                     advancey = scrollminz;    // reset y if spawn at very beginning
@@ -51962,8 +51734,8 @@ void update_scroller()
             }
             else if(level->spawnpoints[current_spawn].scrollminx & 0x80000000)
             {
-                scrollminx = (simulation_real_t)(level->spawnpoints[current_spawn].scrollminx & 0x7fffffff);
-                scrollmaxx = (simulation_real_t)level->spawnpoints[current_spawn].scrollmaxx;
+                scrollminx = (float)(level->spawnpoints[current_spawn].scrollminx & 0x7fffffff);
+                scrollmaxx = (float)level->spawnpoints[current_spawn].scrollmaxx;
             }
             else if(level->spawnpoints[current_spawn].blockade)
             {
@@ -51972,7 +51744,7 @@ void update_scroller()
                 {
                     level->spawnpoints[current_spawn].blockade = 0;
                 }
-                blockade = (simulation_real_t)level->spawnpoints[current_spawn].blockade;
+                blockade = (float)level->spawnpoints[current_spawn].blockade;
             }
             else if(level->spawnpoints[current_spawn].palette != 0)
             {
@@ -52126,7 +51898,7 @@ void update_scroller()
             }
             if(advancex >= level->width - videomodes.hRes)
             {
-                advancex = (simulation_real_t)level->width - videomodes.hRes;
+                advancex = (float)level->width - videomodes.hRes;
                 againstend = 1;
             }
 
@@ -52188,7 +51960,7 @@ void update_scroller()
 
             if(advancex > level->width - videomodes.hRes)
             {
-                advancex = (simulation_real_t)level->width - videomodes.hRes;
+                advancex = (float)level->width - videomodes.hRes;
             }
             if(advancex <= 0)
             {
@@ -52250,7 +52022,7 @@ void update_scroller()
 
             if(advancey > panel_height - videomodes.vRes)
             {
-                advancey = (simulation_real_t)panel_height - videomodes.vRes;
+                advancey = (float)panel_height - videomodes.vRes;
                 againstend = 1;
             }
             if(advancey < 0)
@@ -52311,7 +52083,7 @@ void update_scroller()
 
             if(advancey > panel_height - videomodes.vRes)
             {
-                advancey = (simulation_real_t)panel_height - videomodes.vRes;
+                advancey = (float)panel_height - videomodes.vRes;
             }
             if(advancey <= 0)
             {
@@ -52397,12 +52169,12 @@ void update_scroller()
             {
                 to = advancey - level->scrollspeed;
             }
-            advancey = (simulation_real_t)to;
+            advancey = (float)to;
         }
 
         if(advancey > panel_height - (level->rocking ? 16 : 12) - videomodes.vRes)
         {
-            advancey = (simulation_real_t)(panel_height - (level->rocking ? 16 : 12) - videomodes.vRes);
+            advancey = (float)(panel_height - (level->rocking ? 16 : 12) - videomodes.vRes);
         }
         if(advancey < 0)
         {
@@ -52441,12 +52213,12 @@ void update_scroller()
             {
                 to = advancex - level->scrollspeed;
             }
-            advancex = (simulation_real_t)to;
+            advancex = (float)to;
         }
 
         if(advancex > level->width - videomodes.hRes)
         {
-            advancex = (simulation_real_t)(level->width - videomodes.hRes);
+            advancex = (float)(level->width - videomodes.hRes);
         }
         if(advancex < 0)
         {
@@ -52462,7 +52234,7 @@ void update_scroller()
 
 void update_scrolled_bg()
 {
-    simulation_real_t rocktravel;
+    float rocktravel;
     unsigned char neonp[32];//3*8
     static int rockpos = 0;
     static int rockoffssine[32] =
@@ -52500,7 +52272,7 @@ void update_scrolled_bg()
 
     if(!freezeall)
     {
-        rocktravel = (level->rocking) ? ((_time - traveltime) / ((simulation_real_t)global_config.game_speed / 30)) : 0; // no like in real life, maybe
+        rocktravel = (level->rocking) ? ((_time - traveltime) / ((float)global_config.game_speed / 30)) : 0; // no like in real life, maybe
         if(level->bgspeed < 0)
         {
             rocktravel = -rocktravel;
@@ -55605,17 +55377,17 @@ static entity *spawnexample(int player_index)
 	s_model *model;
 	s_set_entry *set;
 
-	simulation_real_t pos_x;
-	simulation_real_t pos_y;
-	simulation_real_t pos_z;
+	float pos_x;
+	float pos_y;
+	float pos_z;
 	int direction;
 		
 	set = levelsets + current_set;
 
 	// Get spawn attributes and spawn entity.
-	pos_x = (simulation_real_t)psmenu[player_index][0];
+	pos_x = (float)psmenu[player_index][0];
 	pos_y = 0;
-	pos_z = (simulation_real_t)psmenu[player_index][1];
+	pos_z = (float)psmenu[player_index][1];
 	direction = spdirection[player_index];
 
 	// Next selectable model in cycle. We'll use this
@@ -56468,7 +56240,7 @@ int menu_difficulty()
     int selector = 0;
     int maxdisplay = 5;
     int i, j, t;
-    //simulation_real_t slider = 0;
+    //float slider = 0;
     int barx, bary, barw, barh;
     s_drawmethod drawmethod = plainmethod;
     drawmethod.alpha = BLEND_MODE_ALPHA;

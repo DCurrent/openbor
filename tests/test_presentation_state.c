@@ -30,7 +30,7 @@ static entity entities[ENTITY_COUNT];
 static entity *entity_list[ENTITY_COUNT], *entity_stack[ENTITY_COUNT];
 static s_anim animations[ENTITY_COUNT];
 static int64_t sprite_ids[ENTITY_COUNT][1];
-static simulation_real_t platforms[ENTITY_COUNT][1][8];
+static float platforms[ENTITY_COUNT][1][8];
 static s_scripts scripts[ENTITY_COUNT];
 static Script draw_scripts[ENTITY_COUNT];
 static s_drawmethod methods[ENTITY_COUNT];
@@ -47,7 +47,7 @@ s_level *level = &fixture_level;
 int ent_max, ent_list_size, ent_stack_size;
 uint64_t _time, sprites_loaded;
 s_global_config global_config;
-simulation_real_t advancex, advancey;
+float advancex, advancey;
 int gfx_x_offset, gfx_y_offset, PLAYER_MIN_Z, PLAYER_MAX_Z;
 int current_palette;
 unsigned char pal[1024];
@@ -176,10 +176,10 @@ unsigned char *model_get_colourmap(s_model *model, unsigned index)
 {
     (void)model; (void)index; CHECK(0); return NULL;
 }
-int checkwall_index(simulation_real_t x, simulation_real_t z) { (void)x; (void)z; return WALL_INDEX_NONE; }
-int checkwall_below(simulation_real_t x, simulation_real_t z, simulation_real_t y) { (void)x; (void)z; (void)y; return WALL_INDEX_NONE; }
-int checkhole(simulation_real_t x, simulation_real_t z) { (void)x; (void)z; return 0; }
-simulation_real_t check_basemap(int x, int z) { (void)x; (void)z; return 0.0f; }
+int checkwall_index(float x, float z) { (void)x; (void)z; return WALL_INDEX_NONE; }
+int checkwall_below(float x, float z, float y) { (void)x; (void)z; (void)y; return WALL_INDEX_NONE; }
+int checkhole(float x, float z) { (void)x; (void)z; return 0; }
+float check_basemap(int x, int z) { (void)x; (void)z; return 0.0f; }
 
 static void queue_reset(void)
 {
@@ -266,10 +266,10 @@ static void set_text(int index, uint64_t deadline, const char *value)
     }
 }
 
-static void set_platform(int index, simulation_real_t y, int64_t sortid)
+static void set_platform(int index, float y, int64_t sortid)
 {
     entity *e = &entities[index];
-    simulation_real_t *platform = platforms[index][0];
+    float *platform = platforms[index][0];
     e->exists = 1;
     e->position.y = y;
     e->position.z = 200;
@@ -455,7 +455,7 @@ static void platform_geometry_and_sort_contract(void)
 static void sort_width_and_invalid_arithmetic(void)
 {
     size_t index;
-    static const struct { int64_t base; simulation_real_t offset; int valid; int64_t expected; } cases[] =
+    static const struct { int64_t base; float offset; int valid; int64_t expected; } cases[] =
     {
         {INT64_C(1) << 50, 1.75f, 1, (INT64_C(1) << 50) + 1},
         {10, -0.75f, 1, 9}, {-10, 0.75f, 1, -9},

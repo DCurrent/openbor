@@ -448,61 +448,24 @@ static void check_pointer_property(void)
     assert(entity_pool_set(overhead.pool_id, NULL));
 }
 
-/*
- * Function: check_decimal_property
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Purpose: Verify actual simulation property maps retain complete binary64 values.
- * Parameters: None.
- * Returns: Nothing; whole-entity images expose truncated or oversized writes.
- */
 static void check_decimal_property(void)
 {
-    static const DOUBLE values[] = {-4.25, 0, 17.75, 16777216.25, 0x1.0000000000001p0, 0x1p128};
-    static const struct
-    {
-        int property;
-        size_t offset;
-    } fields[] = {
-        {ENTITY_PROPERTY_KNOCKDOWN_COUNT, offsetof(entity, knockdowncount)},
-        {ENTITY_PROPERTY_POSITION_X, offsetof(entity, position.x)},
-        {ENTITY_PROPERTY_POSITION_Y, offsetof(entity, position.y)},
-        {ENTITY_PROPERTY_POSITION_Z, offsetof(entity, position.z)},
-        {ENTITY_PROPERTY_VELOCITY_X, offsetof(entity, velocity.x)},
-        {ENTITY_PROPERTY_VELOCITY_Y, offsetof(entity, velocity.y)},
-        {ENTITY_PROPERTY_VELOCITY_Z, offsetof(entity, velocity.z)},
-        {ENTITY_PROPERTY_POSITION_BASE, offsetof(entity, base)},
-        {ENTITY_PROPERTY_POSITION_BASE_ALTERNATE, offsetof(entity, altbase)},
-        {ENTITY_PROPERTY_DESTINATION_X, offsetof(entity, destx)},
-        {ENTITY_PROPERTY_DESTINATION_Z, offsetof(entity, destz)},
-        {ENTITY_PROPERTY_JUMP_VELOCITY_X, offsetof(entity, jump.velocity.x)},
-        {ENTITY_PROPERTY_JUMP_VELOCITY_Y, offsetof(entity, jump.velocity.y)},
-        {ENTITY_PROPERTY_JUMP_VELOCITY_Z, offsetof(entity, jump.velocity.z)},
-        {ENTITY_PROPERTY_MOVE_X, offsetof(entity, movex)},
-        {ENTITY_PROPERTY_MOVE_Z, offsetof(entity, movez)},
-        {ENTITY_PROPERTY_SPEED_MULTIPLIER, offsetof(entity, speedmul)}
-    };
+    static const DOUBLE values[] = {-4.25, 0, 17.75};
     entity baseline, expected;
-    size_t field, value;
+    unsigned value;
     seed_entity(&baseline, 1);
-
-    /* Every listed gameplay property must announce and write eight bytes.
-     * Values beyond float precision/range expose a stale binary32 map. */
-    for(field = 0; field < sizeof(fields) / sizeof(fields[0]); ++field)
+    for(value = 0; value < sizeof(values) / sizeof(values[0]); ++value)
     {
-        for(value = 0; value < sizeof(values) / sizeof(values[0]); ++value)
-        {
-            memcpy(&tested_entity, &baseline, sizeof(tested_entity));
-            memcpy(&expected, &baseline, sizeof(expected));
-            memcpy((unsigned char *)&expected + fields[field].offset, &values[value], sizeof(values[value]));
-            set_decimal(fields[field].property, values[value]);
-            prepare_property(fields[field].property);
-            assert(openbor_get_entity_property((const ScriptVariant *const *)argument_pointers,
-                                              &result_pointer, 2) == S_OK);
-            assert(result_pointer == &result && result.vt == VT_DECIMAL);
-            assert(memcmp(&result.dblVal, &values[value], sizeof(values[value])) == 0);
-            check_entity(&expected);
-        }
+        memcpy(&tested_entity, &baseline, sizeof(tested_entity));
+        memcpy(&expected, &baseline, sizeof(expected));
+        expected.knockdowncount = values[value];
+        set_decimal(ENTITY_PROPERTY_KNOCKDOWN_COUNT, values[value]);
+        prepare_property(ENTITY_PROPERTY_KNOCKDOWN_COUNT);
+        assert(openbor_get_entity_property((const ScriptVariant *const *)argument_pointers,
+                                          &result_pointer, 2) == S_OK);
+        assert(result_pointer == &result && result.vt == VT_DECIMAL);
+        assert(result.dblVal == (double)expected.knockdowncount);
+        check_entity(&expected);
     }
 }
 

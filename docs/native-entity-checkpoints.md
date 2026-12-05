@@ -6,12 +6,6 @@ for one fixed population and resource window. The
 same transaction as input, script variables, compiled interpreters and RNG.
 Declarations are in `engine/source/native_entity_checkpoint.h`.
 
-Authoritative fractional fields now use binary64 `simulation_real_t`, including
-motion vectors, base/support heights and model/combat factors. Snapshots retain
-all eight bytes of these values. The widened native layout increases retained
-memory but does not add a script floating-point type or a serialized checkpoint
-format. See the [native numerical contract](native-numeric-contract.md).
-
 This is an in-process checkpoint for surviving native entities. It neither
 spawns nor resurrects entities, replaces their resources, serializes a world,
 nor introduces a script command or network format. Recording and ordinary

@@ -17,8 +17,6 @@ if [[ -n ${OPENBOR_TEST_CFLAGS:-} ]]; then
     read -r -a test_extra_flags <<< "$OPENBOR_TEST_CFLAGS"
     test_flags+=("${test_extra_flags[@]}")
 fi
-# Match the production simulation contract after any caller-supplied flags.
-test_flags+=(-fno-fast-math -ffp-contract=off -frounding-math -ftrapping-math)
 if [[ -n ${OPENBOR_TEST_SDL_CFLAGS:-} ]]; then
     read -r -a test_sdl_flags <<< "$OPENBOR_TEST_SDL_CFLAGS"
 elif command -v sdl2-config >/dev/null 2>&1; then

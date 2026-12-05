@@ -268,13 +268,13 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_DESTINATION_X,
 	.id_string = "ENTITY_PROPERTY_DESTINATION_X",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, destx),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_DESTINATION_Z,
 	.id_string = "ENTITY_PROPERTY_DESTINATION_Z",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, destz),
 	.type = VT_DECIMAL },
 
@@ -466,25 +466,25 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_JUMP_VELOCITY_X,
 	.id_string = "ENTITY_PROPERTY_JUMP_VELOCITY_X",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, jump.velocity.x),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_JUMP_VELOCITY_Y,
 	.id_string = "ENTITY_PROPERTY_JUMP_VELOCITY_Y",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, jump.velocity.y),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_JUMP_VELOCITY_Z,
 	.id_string = "ENTITY_PROPERTY_JUMP_VELOCITY_Z",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, jump.velocity.z),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_KNOCKDOWN_COUNT,
 	.id_string = "ENTITY_PROPERTY_KNOCKDOWN_COUNT",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, knockdowncount),
 	.type = VT_DECIMAL },
 
@@ -544,13 +544,13 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_MOVE_X,
 	.id_string = "ENTITY_PROPERTY_MOVE_X",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, movex),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_MOVE_Z,
 	.id_string = "ENTITY_PROPERTY_MOVE_Z",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, movez),
 	.type = VT_DECIMAL },
 
@@ -670,13 +670,13 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_POSITION_BASE,
 	.id_string = "ENTITY_PROPERTY_POSITION_BASE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, base),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_POSITION_BASE_ALTERNATE,
 	.id_string = "ENTITY_PROPERTY_POSITION_BASE_ALTERNATE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, altbase),
 	.type = VT_DECIMAL },
 
@@ -688,19 +688,19 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_POSITION_X,
 	.id_string = "ENTITY_PROPERTY_POSITION_X",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, position.x),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_POSITION_Y,
 	.id_string = "ENTITY_PROPERTY_POSITION_Y",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, position.y),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_POSITION_Z,
 	.id_string = "ENTITY_PROPERTY_POSITION_Z",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, position.z),
 	.type = VT_DECIMAL },
 
@@ -808,7 +808,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_SPEED_MULTIPLIER,
 	.id_string = "ENTITY_PROPERTY_SPEED_MULTIPLIER",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, speedmul),
 	.type = VT_DECIMAL },
 
@@ -868,19 +868,19 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_VELOCITY_X,
 	.id_string = "ENTITY_PROPERTY_VELOCITY_X",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, velocity.x),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_VELOCITY_Y,
 	.id_string = "ENTITY_PROPERTY_VELOCITY_Y",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, velocity.y),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_VELOCITY_Z,
 	.id_string = "ENTITY_PROPERTY_VELOCITY_Z",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, velocity.z),
 	.type = VT_DECIMAL },
 
@@ -922,13 +922,13 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_MESHMAP_MAX_SLOPE,
 	.id_string = "ENTITY_PROPERTY_MESHMAP_MAX_SLOPE",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, meshmap.max_slope_degrees),
 	.type = VT_DECIMAL },
 
 	{.property = ENTITY_PROPERTY_MESHMAP_STEP_HEIGHT,
 	.id_string = "ENTITY_PROPERTY_MESHMAP_STEP_HEIGHT",
-	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, meshmap.max_step_height),
 	.type = VT_DECIMAL },
 
@@ -958,7 +958,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_MESHMAP_SUPPORT_Y,
 	.id_string = "ENTITY_PROPERTY_MESHMAP_SUPPORT_Y",
-	.config_flags = PROPERTY_ACCESS_CONFIG_READ | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_READ,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, meshmap.support_y),
 	.type = VT_DECIMAL },
 
@@ -988,7 +988,7 @@ static const entity_property_info entity_properties[] = {
 
 	{.property = ENTITY_PROPERTY_MESHMAP_DROP_Y,
 	.id_string = "ENTITY_PROPERTY_MESHMAP_DROP_Y",
-	.config_flags = PROPERTY_ACCESS_CONFIG_READ | PROPERTY_ACCESS_CONFIG_BINARY64,
+	.config_flags = PROPERTY_ACCESS_CONFIG_READ,
 	.offset = PROPERTY_MEMBER_OFFSET(entity, meshmap.drop_y),
 	.type = VT_DECIMAL },
 
@@ -1213,12 +1213,12 @@ HRESULT openbor_set_entity_property(ScriptVariant** varlist, ScriptVariant** con
         case ENTITY_PROPERTY_MESHMAP_MAX_SLOPE:
             if(FAILED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &number))
                || !isfinite(number) || number < 0.0 || number > 90.0) return E_FAIL;
-            mutable_entity->meshmap.max_slope_degrees = (simulation_real_t)number;
+            mutable_entity->meshmap.max_slope_degrees = (float)number;
             return S_OK;
         case ENTITY_PROPERTY_MESHMAP_STEP_HEIGHT:
             if(FAILED(ScriptVariant_DecimalValue(varlist[ARG_VALUE], &number))
-               || !isfinite(number) || number < 0.0) return E_FAIL;
-            mutable_entity->meshmap.max_step_height = (simulation_real_t)number;
+               || !isfinite(number) || number < 0.0 || number > FLT_MAX) return E_FAIL;
+            mutable_entity->meshmap.max_step_height = (float)number;
             return S_OK;
         case ENTITY_PROPERTY_MESHMAP_MOVEMENT_PLANE:
             if(!(varlist[ARG_VALUE]->vt & VT_INTANY)

@@ -76,8 +76,8 @@ int native_input_checkpoint_idle(void) { return idle; }
 
 static void action_before(void) {}
 static void action_after(void) {}
-static int move_before(simulation_real_t x, simulation_real_t z) { return x == z; }
-static int move_after(simulation_real_t x, simulation_real_t z) { return x != z; }
+static int move_before(float x, float z) { return x == z; }
+static int move_after(float x, float z) { return x != z; }
 
 typedef struct test_world
 {
@@ -319,67 +319,6 @@ static void assert_original(const test_world *world)
     ++contract_checks;
 }
 
-/*
- * Function: test_binary64_state_roundtrip
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Verify that entity snapshots retain fractions below binary32 resolution,
- * signed zero and binary64 subnormals across the connected gameplay fields.
- */
-static void test_binary64_state_roundtrip(void)
-{
-    static const uint64_t representations[] =
-    {
-        UINT64_C(0x4170000002000000), UINT64_C(0x8000000000000000),
-        UINT64_C(0x3ff0000000000001), UINT64_C(0x0000000000000001),
-        UINT64_C(0x3d70000000000000), UINT64_C(0xbfe0000000000001),
-        UINT64_C(0x4170000004000000), UINT64_C(0x4170000006000000),
-        UINT64_C(0x4170000008000000), UINT64_C(0x3ff0000000000001),
-        UINT64_C(0x3ff0000000000002), UINT64_C(0x3ff0000000000003),
-        UINT64_C(0x417000000a000000), UINT64_C(0x417000000c000000)
-    };
-    test_world world;
-    s_native_entity_checkpoint *checkpoint = NULL;
-    entity *object;
-    size_t index;
-
-    world_initialize(&world);
-    object = world.actors[0];
-    void *fields[] =
-    {
-        &object->position.x, &object->position.y, &object->position.z,
-        &object->velocity.x, &object->velocity.y, &object->velocity.z,
-        &object->base, &object->base_old, &object->altbase,
-        &object->modeldata.speed.x, &object->defense[0].factor,
-        &object->offense[0].factor, &object->meshmap.support_y,
-        &object->meshmap.drop_y
-    };
-    assert(sizeof(fields) / sizeof(fields[0]) ==
-        sizeof(representations) / sizeof(representations[0]));
-
-    /* Use byte copies because native owners can contain packed fields. */
-    for(index = 0; index < sizeof(fields) / sizeof(fields[0]); ++index)
-    {
-        memcpy(fields[index], &representations[index], sizeof(representations[index]));
-    }
-    assert(native_entity_checkpoint_capture(&checkpoint));
-    for(index = 0; index < sizeof(fields) / sizeof(fields[0]); ++index)
-    {
-        memset(fields[index], 0, sizeof(representations[index]));
-    }
-
-    /* Restoring the owner must publish all eight bytes of each saved value. */
-    assert(native_entity_checkpoint_restore(checkpoint));
-    for(index = 0; index < sizeof(fields) / sizeof(fields[0]); ++index)
-    {
-        assert(memcmp(fields[index], &representations[index],
-            sizeof(representations[index])) == 0);
-    }
-    native_entity_checkpoint_free(&checkpoint);
-    world_destroy(&world);
-    ++contract_checks;
-}
-
 static void test_roundtrip_and_retained_plan(void)
 {
     test_world world;
@@ -484,7 +423,7 @@ static void test_boundaries_and_capture_preservation(void)
     object->modeldata.meta_data = &metadata;
     assert(!native_entity_checkpoint_capture(&checkpoint));
     object->modeldata.meta_data = NULL;
-    object->waypoints = (s_axis_plane_lateral_real *)(uintptr_t)1;
+    object->waypoints = (s_axis_plane_lateral_float *)(uintptr_t)1;
     assert(!native_entity_checkpoint_capture(&checkpoint));
     object->waypoints = NULL;
     object->numwaypoints = 1;
@@ -715,14 +654,13 @@ static void test_retained_collision_and_animation_catalogs(void)
     ++contract_checks;
 }
 
-static void property_write(void *object, void *field, VARTYPE type, ScriptVariant value,
-    e_property_access_config_flags storage)
+static void property_write(void *object, void *field, VARTYPE type, ScriptVariant value)
 {
     s_property_access_map map;
     memset(&map, 0, sizeof(map));
     map.field = field;
     map.type = type;
-    map.config_flags = PROPERTY_ACCESS_CONFIG_WRITE | storage;
+    map.config_flags = PROPERTY_ACCESS_CONFIG_WRITE;
     map.id_string = "native checkpoint fixture";
     assert(property_access_set_member(object, &map, &value) == S_OK);
 }
@@ -739,33 +677,28 @@ static void test_property_resource_guards(void)
     object = world.actors[0];
     assert(native_entity_checkpoint_capture(&checkpoint));
     epoch = entity_checkpoint_resource_epoch();
-    property_write(&object->modeldata, &object->modeldata.speed.x, VT_DECIMAL, scalar,
-        PROPERTY_ACCESS_CONFIG_BINARY64);
-    property_write(object->defense, &object->defense[max_attack_types].factor, VT_DECIMAL, scalar,
-        PROPERTY_ACCESS_CONFIG_BINARY64);
-    property_write(object->offense, &object->offense[max_attack_types].factor, VT_DECIMAL, scalar,
-        PROPERTY_ACCESS_CONFIG_BINARY64);
-    property_write(object->drawmethod, &object->drawmethod->rotate, VT_DECIMAL, scalar,
-        PROPERTY_ACCESS_CONFIG_NONE);
+    property_write(&object->modeldata, &object->modeldata.speed.x, VT_DECIMAL, scalar);
+    property_write(object->defense, &object->defense[max_attack_types].factor, VT_DECIMAL, scalar);
+    property_write(object->offense, &object->offense[max_attack_types].factor, VT_DECIMAL, scalar);
+    property_write(object->drawmethod, &object->drawmethod->rotate, VT_DECIMAL, scalar);
     pointer.ptrVal = object;
-    property_write(object, &object->opponent, VT_PTR, pointer, PROPERTY_ACCESS_CONFIG_NONE);
-    property_write(&object->binding, &object->binding.target, VT_PTR, pointer, PROPERTY_ACCESS_CONFIG_NONE);
+    property_write(object, &object->opponent, VT_PTR, pointer);
+    property_write(&object->binding, &object->binding.target, VT_PTR, pointer);
     property_write(object->recursive_effect_collection,
-        &object->recursive_effect_collection[0].owner, VT_PTR, pointer, PROPERTY_ACCESS_CONFIG_NONE);
+        &object->recursive_effect_collection[0].owner, VT_PTR, pointer);
     assert(entity_checkpoint_resource_epoch() == epoch);
     assert(native_entity_checkpoint_restore(checkpoint));
     assert_original(&world);
-    property_write(&world.model, &world.model.speed.x, VT_DECIMAL, scalar,
-        PROPERTY_ACCESS_CONFIG_BINARY64);
+    property_write(&world.model, &world.model.speed.x, VT_DECIMAL, scalar);
     assert(entity_checkpoint_resource_epoch() != epoch);
     assert(!native_entity_checkpoint_restore(checkpoint));
     native_entity_checkpoint_free(&checkpoint);
     assert(native_entity_checkpoint_capture(&checkpoint));
     epoch = entity_checkpoint_resource_epoch();
     pointer.ptrVal = world.alternate;
-    property_write(object->drawmethod, &object->drawmethod->table, VT_PTR, pointer, PROPERTY_ACCESS_CONFIG_NONE);
+    property_write(object->drawmethod, &object->drawmethod->table, VT_PTR, pointer);
     pointer.ptrVal = world.palette;
-    property_write(object->drawmethod, &object->drawmethod->table, VT_PTR, pointer, PROPERTY_ACCESS_CONFIG_NONE);
+    property_write(object->drawmethod, &object->drawmethod->table, VT_PTR, pointer);
     assert(entity_checkpoint_resource_epoch() != epoch);
     assert(!native_entity_checkpoint_restore(checkpoint));
     native_entity_checkpoint_free(&checkpoint);
@@ -793,7 +726,6 @@ static void test_empty_world(void)
 
 int main(void)
 {
-    test_binary64_state_roundtrip();
     test_roundtrip_and_retained_plan();
     test_capture_and_prepare_allocation_failures();
     test_boundaries_and_capture_preservation();

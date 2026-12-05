@@ -1416,51 +1416,6 @@ static void test_entity_and_draw(void)
     entity_pool_reset();
 }
 
-/*
- * Damon V. Caskey
- * 2026-12-03
- * Terrain capability setters and read-only contact getters must retain the
- * binary64 values used by the solver, without a float-sized property bridge.
- */
-static void test_binary64_entity_terrain_properties(void)
-{
-    const double slope = 30.0 + 0x1p-30;
-    const double step_height = 0x1p24 + 0.125;
-    const double support_height = 0x1p24 + 0.375;
-    const double drop_height = -0x1p24 - 0.125;
-    entity subject = {0};
-    subject.object_type = OBJECT_TYPE_ENTITY;
-
-    /* A capability value can require more precision than native float even
-     * when its physical range is small. Both directions must agree exactly. */
-    prepare();
-    pointer(0, &subject);
-    integer(1, ENTITY_PROPERTY_MESHMAP_MAX_SLOPE);
-    decimal(2, slope);
-    expect(1, openbor_set_entity_property(argument_pointers, &result, 3));
-    assert(subject.meshmap.max_slope_degrees == slope);
-    expect(1, openbor_get_entity_property((const ScriptVariant *const *)argument_pointers, &result, 2));
-    assert(returned.vt == VT_DECIMAL && returned.dblVal == slope);
-
-    integer(1, ENTITY_PROPERTY_MESHMAP_STEP_HEIGHT);
-    decimal(2, step_height);
-    expect(1, openbor_set_entity_property(argument_pointers, &result, 3));
-    assert(subject.meshmap.max_step_height == step_height);
-    expect(1, openbor_get_entity_property((const ScriptVariant *const *)argument_pointers, &result, 2));
-    assert(returned.vt == VT_DECIMAL && returned.dblVal == step_height);
-
-    /* Read-only support and drop coordinates use the same property metadata
-     * as writable quantities, while preserving their native ownership rules. */
-    subject.meshmap.support_y = support_height;
-    subject.meshmap.drop_y = drop_height;
-    integer(1, ENTITY_PROPERTY_MESHMAP_SUPPORT_Y);
-    expect(1, openbor_get_entity_property((const ScriptVariant *const *)argument_pointers, &result, 2));
-    assert(returned.vt == VT_DECIMAL && returned.dblVal == support_height);
-    integer(1, ENTITY_PROPERTY_MESHMAP_DROP_Y);
-    expect(1, openbor_get_entity_property((const ScriptVariant *const *)argument_pointers, &result, 2));
-    assert(returned.vt == VT_DECIMAL && returned.dblVal == drop_height);
-}
-
 static void test_depth_authoring(const char *directory)
 {
     s_level scratch_stage = {0};
@@ -1692,7 +1647,6 @@ int main(int argc, char **argv)
     test_native_authoring_contexts();
     test_native_definition_transactions(argv[1]);
     test_entity_and_draw();
-    test_binary64_entity_terrain_properties();
     test_depth_authoring(argv[1]);
     test_world_surface_properties();
     test_mesh_events();

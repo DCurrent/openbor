@@ -189,9 +189,9 @@ static void independent_continuation_contract(void)
     continuation = getseed();
     CHECK(randf(0.0f) == 0.0f && getseed() == continuation);
     {
-        simulation_real_t expected_float = randf(7.25f);
+        float expected_float = randf(7.25f);
         uint32_t expected_integer = rand32();
-        simulation_real_t expected_negative = randf(-3.5f);
+        float expected_negative = randf(-3.5f);
         uint64_t expected_end = getseed();
         CHECK(expected_float >= 0.0f && expected_float < 7.25f);
         CHECK(expected_negative <= 0.0f && expected_negative > -3.5f);
@@ -202,51 +202,6 @@ static void independent_continuation_contract(void)
         CHECK(getseed() == expected_end);
     }
     random_node_clear_dynamic();
-}
-
-/*
- * Function: simulation_fraction_contract
- * Author: Damon V. Caskey
- * Date: 2026-12-03
- * Check fixed binary64 samples, including endpoints outside binary32 range,
- * without changing the existing gameplay generator's draw count or sequence.
- */
-static void simulation_fraction_contract(void)
-{
-    static const struct
-    {
-        simulation_real_t maximum;
-        uint64_t expected_bits;
-    } vectors[] =
-    {
-        {1.0, UINT64_C(0x3fe7aee631f8a090)},
-        {0x1.0000002p24, UINT64_C(0x4167aee634ee7d56)},
-        {-0x1.0000002p24, UINT64_C(0xc167aee634ee7d56)},
-        {0x1.fffffffffffffp1023, UINT64_C(0x7fe7aee631f8a08f)},
-        {0x1p-1022, UINT64_C(0x000bd77318fc5048)},
-        {0x0.0000000000001p-1022, UINT64_C(0x0000000000000001)}
-    };
-    size_t index;
-
-    /* Seed zero selects bucket 7401. These constants encode a nearest/even
-     * binary64 7401/10000 followed by one binary64 endpoint multiplication.
-     */
-    for(index = 0; index < sizeof(vectors) / sizeof(vectors[0]); ++index)
-    {
-        simulation_real_t sample;
-        uint64_t bits;
-        srand32(0);
-        sample = randf(vectors[index].maximum);
-        memcpy(&bits, &sample, sizeof(bits));
-        CHECK(bits == vectors[index].expected_bits);
-        CHECK(rand32() == UINT32_C(0x48e34a73));
-    }
-
-    /* Even negative zero keeps the historical non-consuming zero interval. */
-    srand32(0);
-    CHECK(randf(-0.0) == 0.0);
-    CHECK(getseed() == 0);
-    CHECK(rand32() == UINT32_C(0x36c78ce9));
 }
 
 static void rejected_operation_contract(void)
@@ -447,7 +402,7 @@ static void checkpoint_continuation_contract(void)
     s_registry_image original, changed;
     uint64_t ids[4], restored_end[6];
     uint32_t values[12][6];
-    simulation_real_t floats[12];
+    float floats[12];
     size_t index, step, pass;
     unsigned calls, owned;
 
@@ -788,7 +743,6 @@ int main(void)
 {
     legacy_vector_contract();
     independent_continuation_contract();
-    simulation_fraction_contract();
     rejected_operation_contract();
     lifecycle_contract();
     allocation_failure_contract();

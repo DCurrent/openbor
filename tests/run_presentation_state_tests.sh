@@ -75,7 +75,7 @@ extract(r'(?m)^const s_drawmethod plainmethod\s*=\s*\{', 'plainmethod', True)
 for name in ('diff', 'inair', 'testplatform', 'check_platform_below',
              'entity_sort_id_add_offset', 'update_entity_sort_ids',
              'expire_textobjs', 'draw_textobjs', 'bar', 'display_ents'):
-    extract(r'(?m)^(?:static )?(?:int|void|float|simulation_real_t|entity\s*\*)\s*' + re.escape(name)
+    extract(r'(?m)^(?:static )?(?:int|void|float|entity\s*\*)\s*' + re.escape(name)
             + r'\([^;{}]*\)\s*\{', name)
 pathlib.Path(sys.argv[1]).write_text('\n'.join(parts))
 PY

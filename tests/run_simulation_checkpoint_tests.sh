@@ -115,7 +115,7 @@ source = pathlib.Path('engine/openbor.c').read_text()
 tokens = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*[\s\S]*?\*/|//[^\n]*|[{}]')
 parts = []
 def function(name):
-    matches = list(re.finditer(r'(?m)^(?:static )?(?:void|int|uint64_t|key_mask_t|float|simulation_real_t|bool|int64_t|e_direction) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
+    matches = list(re.finditer(r'(?m)^(?:static )?(?:void|int|uint64_t|key_mask_t|float|bool|int64_t|e_direction) ' + re.escape(name) + r'\([^;{}]*\)\s*\{', source))
     if len(matches) != 1:
         raise SystemExit(f'Expected one production definition of {name}, found {len(matches)}')
     match = matches[0]

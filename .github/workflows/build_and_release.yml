@@ -64,7 +64,6 @@ jobs:
         bash tests/run_entity_property_script_tests.sh
         bash tests/run_property_storage_script_tests.sh
         bash tests/run_legacy_native_float_tests.sh
-        bash tests/run_simulation_real_tests.sh
         bash tests/run_spawn_hud_script_tests.sh
         bash tests/run_script_integer_consumer_tests.sh
     - name: Script numeric contract regression tests

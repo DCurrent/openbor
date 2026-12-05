@@ -22,12 +22,10 @@
     X(int, texttime) X(int, timevar) X(int, gfx_x_offset) X(int, gfx_y_offset) \
     X(int, gfx_y_offset_adj) X(int, shadowcolor) X(int, shadowalpha) \
     X(int, shadowopacity) X(int, native_world_scroll_phase) \
-    X(simulation_real_t, advancex) X(simulation_real_t, advancey) \
-    X(simulation_real_t, scrolldx) X(simulation_real_t, scrolldy) \
-    X(simulation_real_t, scrollminx) X(simulation_real_t, scrollmaxx) \
-    X(simulation_real_t, scrollminz) X(simulation_real_t, scrollmaxz) \
-    X(simulation_real_t, blockade) X(simulation_real_t, bgtravelled) \
-    X(simulation_real_t, vbgtravelled) X(s_axis_plane_vertical_int, light) \
+    X(float, advancex) X(float, advancey) X(float, scrolldx) X(float, scrolldy) \
+    X(float, scrollminx) X(float, scrollmaxx) X(float, scrollminz) \
+    X(float, scrollmaxz) X(float, blockade) X(float, bgtravelled) \
+    X(float, vbgtravelled) X(s_axis_plane_vertical_int, light) \
     X(s_global_config, global_config)
 
 #define NATIVE_WORLD_GLOBAL_ARRAY_FIELDS(X) \

@@ -3,7 +3,6 @@
 #define OPENBOR_MESHMAP_EVENTS_RUNTIME_H
 
 #include "meshmap_events.h"
-#include "../simulation_types.h"
 
 struct entity;
 
@@ -19,8 +18,8 @@ void meshmap_events_runtime_refresh(struct entity *entity, unsigned reason);
 void meshmap_events_runtime_remove(struct entity *entity);
 void meshmap_events_runtime_update(void);
 void meshmap_events_runtime_discard(s_meshmap_store *store);
-void meshmap_events_runtime_move(struct entity *entity, simulation_real_t *x, simulation_real_t *z);
-simulation_real_t meshmap_events_runtime_vertical(struct entity *entity, simulation_real_t destination_y);
+void meshmap_events_runtime_move(struct entity *entity, float *x, float *z);
+float meshmap_events_runtime_vertical(struct entity *entity, float destination_y);
 void meshmap_events_runtime_land(struct entity *entity);
 
 #endif

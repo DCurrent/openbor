@@ -220,7 +220,7 @@ static void terrain_set_support(entity *e, const s_meshmap_hit *hit)
     e->meshmap.support_id = (int)hit->id;
     e->meshmap.support_group = hit->support_group;
     e->meshmap.support_generation = hit->generation;
-    e->meshmap.support_y = hit->position.y;
+    e->meshmap.support_y = (float)hit->position.y;
 }
 
 void meshmap_entity_initialize(entity *e)
@@ -228,8 +228,8 @@ void meshmap_entity_initialize(entity *e)
     if(!e) return;
     memset(&e->meshmap, 0, sizeof(e->meshmap));
     e->meshmap.enabled = 1;
-    e->meshmap.max_slope_degrees = 45.0;
-    e->meshmap.max_step_height = 4.0;
+    e->meshmap.max_slope_degrees = 45.0f;
+    e->meshmap.max_step_height = 4.0f;
     e->meshmap.movement_plane = MESHMAP_PLANE_NONE;
     e->meshmap.support_id = e->meshmap.drop_id = -1;
     e->meshmap.support_group = e->meshmap.drop_group = MESHMAP_GROUP_NONE;
@@ -256,7 +256,7 @@ int meshmap_entity_drop(entity *e)
     e->meshmap.drop_y = e->meshmap.support_y;
     terrain_clear_support(e);
     e->base = MESHMAP_ENTITY_VOID_BASE;
-    if(e->velocity.y >= 0.0) e->velocity.y = -0.5;
+    if(e->velocity.y >= 0.0f) e->velocity.y = -0.5f;
     return 1;
 }
 
@@ -358,7 +358,7 @@ static int terrain_support(const s_meshmap_query *snapshot,
  * Only inspect the current fall distance plus a small resting interval: an
  * actor in midair need not search an entire tall side map every update.
  */
-void meshmap_entity_adjust_base(entity *e, simulation_real_t legacy_base)
+void meshmap_entity_adjust_base(entity *e, float legacy_base)
 {
     s_meshmap_query query;
     s_meshmap_hit hit;
@@ -372,7 +372,7 @@ void meshmap_entity_adjust_base(entity *e, simulation_real_t legacy_base)
          * a fall against an unreachable mesh support. */
         terrain_clear_support(e);
         e->base = e->position.y;
-        e->velocity.y = 0.0;
+        e->velocity.y = 0.0f;
         return;
     }
     query = terrain_query(e);
@@ -380,13 +380,13 @@ void meshmap_entity_adjust_base(entity *e, simulation_real_t legacy_base)
     distance = fmax(8.0, -e->velocity.y * velocity_scale + TERRAIN_REST_DISTANCE);
     terrain_clear_support(e);
     e->base = legacy_base;
-    if(e->velocity.y > 0.0) return;
+    if(e->velocity.y > 0.0f) return;
     if(terrain_support(&query, e->position.x, e->position.z,
                        e->position.y + TERRAIN_SKIN,
                        e->position.y - distance, &hit) > 0 &&
        hit.walkable && hit.position.y >= legacy_base)
     {
-        e->base = hit.position.y;
+        e->base = (float)hit.position.y;
         if(fabs(e->position.y - hit.position.y) <= TERRAIN_REST_DISTANCE)
             terrain_set_support(e, &hit);
     }
@@ -418,7 +418,7 @@ void meshmap_entity_land_result(entity *e, s_meshmap_entity_result *result)
     if(terrain_support(&query, e->position.x, e->position.z,
                        e->position.y + TERRAIN_SKIN,
                        e->position.y - TERRAIN_REST_DISTANCE, &hit) > 0 &&
-       hit.walkable && hit.position.y == e->base)
+       hit.walkable && (float)hit.position.y == e->base)
     {
         terrain_set_support(e, &hit);
         if(e->position.y == e->base)
@@ -426,8 +426,8 @@ void meshmap_entity_land_result(entity *e, s_meshmap_entity_result *result)
     }
 }
 
-simulation_real_t meshmap_entity_check_base(entity *e, simulation_real_t x, simulation_real_t z,
-                               simulation_real_t ceiling, simulation_real_t legacy_base)
+float meshmap_entity_check_base(entity *e, float x, float z,
+                               float ceiling, float legacy_base)
 {
     s_meshmap_query query;
     s_meshmap_hit hit;
@@ -437,7 +437,7 @@ simulation_real_t meshmap_entity_check_base(entity *e, simulation_real_t x, simu
     if(terrain_support(&query, x, z, ceiling + TERRAIN_SKIN,
                        ceiling - fmax(8.0, e->meshmap.max_step_height), &hit) > 0 &&
        hit.walkable && hit.position.y > legacy_base)
-        return hit.position.y;
+        return (float)hit.position.y;
     return legacy_base;
 }
 
@@ -446,12 +446,12 @@ simulation_real_t meshmap_entity_check_base(entity *e, simulation_real_t x, simu
  * or explicit body snapshot still decides bank admission; the movement
  * segment is used only after entering the detailed terrain query.
  */
-simulation_real_t meshmap_entity_vertical(entity *e, simulation_real_t destination_y)
+float meshmap_entity_vertical(entity *e, float destination_y)
 {
     return meshmap_entity_vertical_result(e, destination_y, NULL);
 }
 
-simulation_real_t meshmap_entity_vertical_result(entity *e, simulation_real_t destination_y,
+float meshmap_entity_vertical_result(entity *e, float destination_y,
                                      s_meshmap_entity_result *report)
 {
     s_meshmap_query query;
@@ -459,7 +459,7 @@ simulation_real_t meshmap_entity_vertical_result(entity *e, simulation_real_t de
     s_meshmap_hit hit;
     double height;
     int result, descending;
-    simulation_real_t accepted_y = destination_y;
+    float accepted_y = destination_y;
     meshmap_entity_result_reset(report);
     if(!e) return destination_y;
     feet_start = terrain_position(e);
@@ -471,7 +471,7 @@ simulation_real_t meshmap_entity_vertical_result(entity *e, simulation_real_t de
     if(!terrain_enabled(e) || destination_y == e->position.y) goto finished;
     if(e->meshmap.movement_plane == MESHMAP_AXIS_Y)
     {
-        e->velocity.y = 0.0;
+        e->velocity.y = 0.0f;
         accepted_y = e->position.y;
         goto finished;
     }
@@ -497,17 +497,17 @@ simulation_real_t meshmap_entity_vertical_result(entity *e, simulation_real_t de
     {
         if(hit.walkable)
         {
-            e->base = hit.position.y;
+            e->base = (float)hit.position.y;
             terrain_set_support(e, &hit);
         }
-        else e->velocity.y = 0.0;
-        accepted_y = hit.position.y;
+        else e->velocity.y = 0.0f;
+        accepted_y = (float)hit.position.y;
         terrain_report_contact(report, &hit, MESHMAP_AXIS_Y, MESHMAP_CONTACT_LANDING);
     }
     else
     {
-        e->velocity.y = 0.0;
-        accepted_y = (hit.position.y - height);
+        e->velocity.y = 0.0f;
+        accepted_y = (float)(hit.position.y - height);
         terrain_report_contact(report, &hit, MESHMAP_AXIS_Y, MESHMAP_CONTACT_CEILING);
     }
 finished:
@@ -551,10 +551,10 @@ static double terrain_accept_support(entity *e, e_meshmap_axis axis,
                                       s_meshmap_vec3 end, double delta,
                                       const s_meshmap_hit *support)
 {
-    e->position.y = e->base = support->position.y;
+    e->position.y = e->base = (float)support->position.y;
     terrain_set_support(e, support);
-    if(axis == MESHMAP_AXIS_X) e->position.x = end.x;
-    else e->position.z = end.z;
+    if(axis == MESHMAP_AXIS_X) e->position.x = (float)end.x;
+    else e->position.z = (float)end.z;
     return delta;
 }
 
@@ -578,24 +578,25 @@ static double terrain_move_axis_part(entity *e, const s_meshmap_query *snapshot,
     const double height = terrain_height(e);
     const double step = fmax(0.0, e->meshmap.max_step_height);
     const int had_support = e->meshmap.support_id >= 0;
-    const int grounded = e->velocity.y <= 0.0 &&
+    const int grounded = e->velocity.y <= 0.0f &&
         (had_support || fabs(e->position.y - e->base) <= TERRAIN_REST_DISTANCE);
     double fraction = 1.0, lift = 0.0;
     int blocked, support_result = 0, subdivide = 0;
     if(delta == 0.0 || e->meshmap.movement_plane == (int)axis) return 0.0;
-    /* Damon V. Caskey - 2026-12-03
-     * Entity storage and terrain queries now share binary64 coordinates. Form
-     * the endpoint once in that precision, then use it for every route and
-     * support query. The accepted delta must describe that stored endpoint,
-     * including the ordinary binary64 rounding at very large coordinates. */
+    /* Entity coordinates are stored as floats. Query the endpoint that can
+     * actually be stored, then return its matching displacement. Sampling an
+     * unrounded double endpoint gives a slightly different support Y on the
+     * next base refresh, which legacy gravity interprets as a fresh landing
+     * and uses to stop horizontal motion. Large worlds expose this even on
+     * extremely shallow slopes. Keep all later route tests on this endpoint. */
     if(axis == MESHMAP_AXIS_X)
     {
-        end.x += delta;
+        end.x = (float)(end.x + delta);
         delta = end.x - start.x;
     }
     else
     {
-        end.z += delta;
+        end.z = (float)(end.z + delta);
         delta = end.z - start.z;
     }
     if(delta == 0.0) return 0.0;
@@ -675,8 +676,8 @@ static double terrain_move_axis_part(entity *e, const s_meshmap_query *snapshot,
 
     if(blocked) fraction = fmax(0.0, obstruction.fraction - TERRAIN_SKIN / fabs(delta));
     delta *= fraction;
-    if(axis == MESHMAP_AXIS_X) e->position.x += delta;
-    else e->position.z += delta;
+    if(axis == MESHMAP_AXIS_X) e->position.x += (float)delta;
+    else e->position.z += (float)delta;
     if(blocked && fraction < 1.0)
         terrain_report_contact(report, &obstruction, axis, MESHMAP_CONTACT_SIDE);
     if(grounded && had_support)
@@ -689,7 +690,7 @@ static double terrain_move_axis_part(entity *e, const s_meshmap_query *snapshot,
                              e->position.y - TERRAIN_REST_DISTANCE, &resting);
         if(result > 0 && resting.walkable)
         {
-            e->base = resting.position.y;
+            e->base = (float)resting.position.y;
             terrain_set_support(e, &resting);
         }
         else
@@ -709,17 +710,17 @@ static double terrain_move_axis(entity *e, const s_meshmap_query *snapshot,
     return terrain_move_axis_part(e, snapshot, axis, delta, 0, report);
 }
 
-void meshmap_entity_move(entity *e, simulation_real_t *move_x, simulation_real_t *move_z)
+void meshmap_entity_move(entity *e, float *move_x, float *move_z)
 {
     meshmap_entity_move_result(e, move_x, move_z, NULL);
 }
 
-void meshmap_entity_move_result(entity *e, simulation_real_t *move_x, simulation_real_t *move_z,
+void meshmap_entity_move_result(entity *e, float *move_x, float *move_z,
                                s_meshmap_entity_result *report)
 {
     s_meshmap_query snapshot;
     s_meshmap_vec3 start, end;
-    simulation_real_t original_x, original_z, requested_x, requested_z;
+    float original_x, original_z, requested_x, requested_z;
     meshmap_entity_result_reset(report);
     if(!e || !move_x || !move_z) return;
     start = terrain_position(e);
@@ -727,8 +728,8 @@ void meshmap_entity_move_result(entity *e, simulation_real_t *move_x, simulation
     if(!terrain_enabled(e))
     {
         end = start;
-        end.x = (end.x + *move_x);
-        end.z = (end.z + *move_z);
+        end.x = (float)(end.x + *move_x);
+        end.z = (float)(end.z + *move_z);
         if(report) report->accepted = (s_meshmap_vec3){end.x - start.x, 0.0, end.z - start.z};
         terrain_report_segment(report, start, end);
         return;
@@ -739,15 +740,15 @@ void meshmap_entity_move_result(entity *e, simulation_real_t *move_x, simulation
     original_z = e->position.z;
     requested_x = *move_x;
     requested_z = *move_z;
-    *move_x = terrain_move_axis(e, &snapshot, MESHMAP_AXIS_X, *move_x, report);
-    *move_z = terrain_move_axis(e, &snapshot, MESHMAP_AXIS_Z, *move_z, report);
+    *move_x = (float)terrain_move_axis(e, &snapshot, MESHMAP_AXIS_X, *move_x, report);
+    *move_z = (float)terrain_move_axis(e, &snapshot, MESHMAP_AXIS_Z, *move_z, report);
     /* Legacy trymove compares the accepted delta to its exact request when
-     * reporting blocked movement. Coordinate rounding is not a wall:
+     * reporting blocked movement. Float coordinate rounding is not a wall:
      * retain that request when it reaches the same stored endpoint. Partial
      * moves still report the delta to their actual stored position. */
-    *move_x = e->position.x == (original_x + requested_x)
+    *move_x = e->position.x == (float)(original_x + requested_x)
         ? requested_x : e->position.x - original_x;
-    *move_z = e->position.z == (original_z + requested_z)
+    *move_z = e->position.z == (float)(original_z + requested_z)
         ? requested_z : e->position.z - original_z;
     if(report)
     {
@@ -771,11 +772,11 @@ void meshmap_entity_move_result(entity *e, simulation_real_t *move_x, simulation
     e->position.z = original_z;
 }
 
-int meshmap_entity_test_move(const entity *e, simulation_real_t start_x, simulation_real_t start_z,
-                            simulation_real_t x, simulation_real_t z)
+int meshmap_entity_test_move(const entity *e, float start_x, float start_z,
+                            float x, float z)
 {
     entity preview;
-    simulation_real_t dx, dz, requested_x, requested_z;
+    float dx, dz, requested_x, requested_z;
     if(!terrain_enabled(e)) return 1;
     preview = *e;
     /* Pathfinding supplies hypothetical node origins. Resolve the copied
@@ -797,8 +798,8 @@ int meshmap_entity_test_move(const entity *e, simulation_real_t start_x, simulat
 /* Pit death follows the authored world's vertical extent. The core caches
  * this metadata and invalidates it when terrain changes; ordinary entity
  * updates do not scan every map to obtain the cutoff. */
-simulation_real_t meshmap_entity_pit_depth(const entity *e)
+float meshmap_entity_pit_depth(const entity *e)
 {
     if(!terrain_enabled(e)) return PIT_DEPTH;
-    return (fmin(0.0, meshmap_store_minimum_y(level->meshmaps, 0.0)) + PIT_DEPTH);
+    return (float)(fmin(0.0, meshmap_store_minimum_y(level->meshmaps, 0.0)) + PIT_DEPTH);
 }
