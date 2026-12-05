@@ -292,18 +292,18 @@ static void dc_legacy_toss_cases(void)
  * Function: dc_legacy_integer_route
  * Author: Damon V. Caskey
  * Date: 2026-12-03
- * Purpose: Preserve the legacy two-stage rounding of a large integer input.
+ * Purpose: Round large integer input directly to the native float carrier.
  * Parameters: None.
- * Returns: Nothing; position and toss both retain integer-to-decimal promotion.
+ * Returns: Nothing; position and toss both round once from the original integer.
  */
 static void dc_legacy_integer_route(void)
 {
     ScriptVariant arguments[LEGACY_ARGUMENT_COUNT], *pointers[LEGACY_ARGUMENT_COUNT], *output = &result;
-    uint32_t expected_bits = UINT32_C(0x5f000000), zero_bits = 0;
+    uint32_t expected_bits = UINT32_C(0x5f000001), zero_bits = 0;
     s_native_float_test_environment environment = dc_native_float_test_environment();
 
-    /* This is one integer unit above a float halfway point. The established
-     * decimal promotion first removes that unit, making the float tie even. */
+    /* One integer unit above a float halfway point must round upward.
+     * Passing through binary64 first would incorrectly remove that unit. */
     dc_legacy_initialize(arguments, pointers);
     arguments[1].lVal = _ep_x;
     arguments[2].vt = VT_UINTEGER64;

@@ -22,3 +22,8 @@ fi
     engine/source/scriptlib/NativeFloat.c "${test_links[@]}" \
     -o "$test_build_dir/test_native_float"
 "$test_build_dir/test_native_float"
+
+"$test_compiler" "${test_flags[@]}" tests/test_real_conversion.c \
+    engine/source/scriptlib/NativeFloat.c "${test_links[@]}" \
+    -o "$test_build_dir/test_real_conversion"
+"$test_build_dir/test_real_conversion"

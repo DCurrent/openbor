@@ -238,6 +238,15 @@ static void storage_conversion_contract(void)
     map.config_flags = PROPERTY_ACCESS_CONFIG_MACRO_DEFAULT;
     value.vt = VT_DECIMAL; value.dblVal = (double)FLT_MAX;
     assert(property_access_set_member(NULL, &map, &value) == S_OK && storage.decimal == FLT_MAX);
+    /* The original integer lies one unit above the binary32 midpoint. */
+    {
+        uint32_t bits;
+        value.vt = VT_UINTEGER64;
+        value.ullVal = UINT64_C(0x8000008000000001);
+        assert(property_access_set_member(NULL, &map, &value) == S_OK);
+        memcpy(&bits, &storage.decimal, sizeof(bits));
+        assert(bits == UINT32_C(0x5f000001));
+    }
     value.vt = VT_PTR; value.ptrVal = pointer_value;
     storage_reject(&map, &value, &storage, sizeof(storage));
 

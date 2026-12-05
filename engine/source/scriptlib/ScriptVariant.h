@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "NumericConversion.h"
+#include "RealConversion.h"
+#include <string.h>
 #include "ScriptProfiler.h"
 #include "../gamelib/entity_pool.h"
 #include "../openborscript/varlist_reference.h"
@@ -232,5 +234,50 @@ void ScriptVariant_Pos( ScriptVariant *svar);
 void ScriptVariant_Neg( ScriptVariant *svar);
 void ScriptVariant_Boolean_Not(ScriptVariant *svar );
 void ScriptVariant_Bitwise_Not(ScriptVariant *svar );
+
+/*
+ * Damon V. Caskey
+ * 2026-12-05
+ * Validate a native binary32 argument without changing its destination.
+ * Integers round directly to binary32, never through binary64. The current
+ * default VT_DECIMAL is still stored as binary64 during the migration; the
+ * tag split will change this legacy branch to a checked binary32 identity.
+ * This boundary never clamps. Explicit conversion is the only clamp policy.
+ * A NULL output is a side-effect-free probe.
+ */
+static inline ScriptConversionStatus ScriptVariant_NativeFloatBits(
+    const ScriptVariant *value, uint32_t *output)
+{
+    if(!value)
+    {
+        return CONVERSION_REJECTED_TYPE;
+    }
+    switch(value->vt)
+    {
+    case VT_DECIMAL:
+    {
+        uint64_t bits;
+        memcpy(&bits, &value->dblVal, sizeof(bits));
+        if(output)
+        {
+            ScriptVariant_ProfileCarrier("native float input", value);
+        }
+        return ScriptReal_DoubleToFloatBits(bits, 0, output);
+    }
+    case VT_INTEGER:
+    case VT_INTEGER64:
+    {
+        int64_t signed_value = value->vt == VT_INTEGER ? value->lVal : value->llVal;
+        int negative = signed_value < 0;
+        uint64_t magnitude = negative ? UINT64_C(0) - (uint64_t)signed_value :
+            (uint64_t)signed_value;
+        return ScriptReal_IntegerToFloat(magnitude, negative, output);
+    }
+    case VT_UINTEGER64:
+        return ScriptReal_IntegerToFloat(value->ullVal, 0, output);
+    default:
+        return CONVERSION_REJECTED_TYPE;
+    }
+}
 
 #endif

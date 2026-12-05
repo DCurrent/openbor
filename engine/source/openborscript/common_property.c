@@ -434,7 +434,6 @@ HRESULT property_access_get_member(const s_property_access_map* property_map, Sc
 HRESULT property_access_set_member(const void* const acting_object, const s_property_access_map* property_map, ScriptVariant* acting_value) {
 
     LONG    temp_int;
-    DOUBLE decimal_value;
     char temp_buffer[MAX_NAME_LEN] = {0};
     int64_t temp_int64;
     uint64_t temp_uint64;
@@ -494,17 +493,15 @@ HRESULT property_access_set_member(const void* const acting_object, const s_prop
 
         case VT_DECIMAL:
         {
-            uint64_t decimal_bits;
             uint32_t native_bits;
+            ScriptConversionStatus status = ScriptVariant_NativeFloatBits(acting_value, &native_bits);
 
-            /* Preserve the established integer-to-decimal promotion before
-             * narrowing once to the native field's precision. */
-            if(FAILED(ScriptVariant_DecimalValue(acting_value, &decimal_value)))
+            /* Reject before announcing a mutation or publishing any bytes. */
+            if(status == CONVERSION_REJECTED_TYPE)
             {
                 goto invalid_value;
             }
-            memcpy(&decimal_bits, &decimal_value, sizeof(decimal_bits));
-            if(NativeFloat_Narrow(decimal_bits, &native_bits) != NATIVE_FLOAT_OK)
+            if(!ScriptConversion_IsAccepted(status))
             {
                 ScriptVariant_NumericError("property float conversion",
                     "decimal cannot be represented by the finite native float field",

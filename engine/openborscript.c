@@ -5943,26 +5943,22 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
 static HRESULT dc_native_float_argument(ScriptVariant *value,
     const char *operation, uint32_t *native_bits)
 {
-    DOUBLE promoted;
-    uint64_t decimal_bits;
-    NativeFloatStatus status;
-
-    /* Preserve the established integer-to-decimal promotion before narrowing.
-     * Wrong types reject the whole caller operation without publishing a value. */
-    if(FAILED(ScriptVariant_DecimalValue(value, &promoted)))
+    ScriptConversionStatus status;
+    if(!native_bits)
+    {
+        return E_FAIL;
+    }
+    status = ScriptVariant_NativeFloatBits(value, native_bits);
+    if(status == CONVERSION_REJECTED_TYPE)
     {
         printf("Script error: %s requires an integer or decimal component; "
             "received variant type %u.\n", operation, value ? (unsigned)value->vt : 0u);
         return E_FAIL;
     }
-    memcpy(&decimal_bits, &promoted, sizeof(decimal_bits));
-    status = NativeFloat_Narrow(decimal_bits, native_bits);
-    if(status != NATIVE_FLOAT_OK)
+    if(!ScriptConversion_IsAccepted(status))
     {
-        /* The numeric diagnostic includes the operation, original variant
-         * type, and value. No entity or result bytes have changed yet. */
         ScriptVariant_NumericError(operation,
-            status == NATIVE_FLOAT_NONFINITE
+            status == CONVERSION_REJECTED_NONFINITE
                 ? "native float component must be finite"
                 : "native float component exceeds the finite binary32 range",
             value, NULL);

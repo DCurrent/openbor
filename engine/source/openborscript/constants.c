@@ -2448,6 +2448,7 @@ bool mapstrings_transconst(ScriptVariant **varlist, int paramCount)
         ICMPCONST(CONVERSION_REJECTED_NONFINITE)
         ICMPCONST(CONVERSION_REJECTED_TYPE)
         ICMPCONST(CONVERSION_REJECTED_RESOURCE)
+        ICMPCONST(CONVERSION_CLAMPED)
 
         /* Creator script diagnostics, independent of engine timing profiling. */
         ICMPCONST(SCRIPT_PROFILER_NONE)

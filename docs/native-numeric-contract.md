@@ -120,10 +120,19 @@ floating storage boundaries so unaligned fields and signaling NaNs do not
 require a floating-point load/conversion.
 
 Generic mapped `VT_DECIMAL` properties use this core for reads and writes.
-Integer inputs retain their existing two-stage promotion: the script integer
-first becomes a nearest/even binary64 value, then that value narrows to
-binary32. Direct integer-to-binary32 rounding would change some existing large
-integer results, so this contract does not substitute it.
+Integer inputs now round directly to binary32 from their original signed or
+unsigned magnitude, using the same integer-only conversion core as script
+numeric promotion. This deliberately corrects double-rounding errors in the
+previous two-stage integer-to-binary64-to-binary32 route.
+
+`RealConversion.h` exposes shared width-specific validation and conversion
+primitives for the script carrier migration. Probes can use a null destination
+and report the same status without publishing a value. The ordinary policy
+rejects finite magnitudes outside the destination range; the explicit clamp
+policy alone returns `CONVERSION_CLAMPED` and the signed maximum finite float.
+NaN and infinity reject under both policies. The current `VT_DECIMAL` tag
+still uses binary64 storage pending the carrier split; the native float
+adapter does not yet reject a separately tagged double.
 
 Conversion validation precedes both the native field write and any checkpoint
 resource notification. Rejection cannot partly write a field, overwrite its

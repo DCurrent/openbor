@@ -31,7 +31,8 @@ typedef enum ScriptConversionStatus
     CONVERSION_REJECTED_NONFINITE,
     CONVERSION_REJECTED_TYPE,
     /* Appended to preserve every existing script-visible status value. */
-    CONVERSION_REJECTED_RESOURCE
+    CONVERSION_REJECTED_RESOURCE,
+    CONVERSION_CLAMPED
 } ScriptConversionStatus;
 
 #define SCRIPT_CONVERSION_NO_OFFSET SIZE_MAX
@@ -49,7 +50,8 @@ typedef struct ScriptConversionInfo
 static inline int ScriptConversion_IsAccepted(ScriptConversionStatus status)
 {
     return status == CONVERSION_EXACT || status == CONVERSION_ROUNDED ||
-           status == CONVERSION_TRUNCATED || status == CONVERSION_WRAPPED;
+           status == CONVERSION_TRUNCATED || status == CONVERSION_WRAPPED ||
+           status == CONVERSION_CLAMPED;
 }
 
 #endif

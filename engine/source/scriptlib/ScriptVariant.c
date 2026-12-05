@@ -19,6 +19,7 @@
 #include "ScriptVariantInteger.h"
 #include "NumericText.h"
 #include "ScriptDecimal.h"
+#include "RealInteger.h"
 #include "ScriptProfiler.inc"
 
 /* Engine-owned fatal exit, also supplied by standalone interpreter hosts. */
@@ -898,44 +899,14 @@ static const char *ScriptVariant_ConversionTypeName(VARTYPE type)
  * No intermediate float, host cast rounding, or floating environment access
  * is needed, including when UINT64_MAX rounds up to exactly 2^64. */
 static DOUBLE ScriptVariant_UnsignedDecimal(uint64_t value, int negative,
-                                           ScriptConversionStatus *status)
+                                            ScriptConversionStatus *status)
 {
-    uint64_t significant, bits, discarded = 0;
-    unsigned exponent = 0;
+    int exact;
+    uint64_t bits = ScriptReal_IntegerToDoubleBits(value, negative, &exact);
     DOUBLE result;
-    if(value) {
-        significant = value;
-        /* Find the highest bit in six integer steps. Small numeric native
-         * arguments must not acquire a bit-at-a-time conversion loop. */
-        if(significant >> 32) { significant >>= 32; exponent += 32; }
-        if(significant >> 16) { significant >>= 16; exponent += 16; }
-        if(significant >> 8) { significant >>= 8; exponent += 8; }
-        if(significant >> 4) { significant >>= 4; exponent += 4; }
-        if(significant >> 2) { significant >>= 2; exponent += 2; }
-        if(significant >> 1) ++exponent;
-        if(exponent <= 52) {
-            significant = value << (52 - exponent);
-        } else {
-            unsigned shift = exponent - 52;
-            uint64_t halfway = UINT64_C(1) << (shift - 1);
-            discarded = value & ((UINT64_C(1) << shift) - 1);
-            significant = value >> shift;
-            if(discarded > halfway || (discarded == halfway && (significant & 1))) {
-                ++significant;
-                if(significant == (UINT64_C(1) << 53)) {
-                    significant >>= 1;
-                    ++exponent;
-                }
-            }
-        }
-        bits = ((uint64_t)(exponent + 1023) << 52) |
-               (significant & UINT64_C(0x000fffffffffffff));
-    } else {
-        bits = 0;
-    }
-    if(negative) bits |= UINT64_C(0x8000000000000000);
+
     memcpy(&result, &bits, sizeof(result));
-    if(status) *status = discarded ? CONVERSION_ROUNDED : CONVERSION_EXACT;
+    if(status) *status = exact ? CONVERSION_EXACT : CONVERSION_ROUNDED;
     return result;
 }
 
@@ -1949,13 +1920,13 @@ static HRESULT ScriptVariant_CompareIntegerValues(ScriptVariant *left, ScriptVar
     if(!ScriptVariant_IsIntegerType(left) || !ScriptVariant_IsIntegerType(right) || !result) return E_FAIL;
     if(ScriptVariant_IsUnsignedMath(left, right)) {
         uint64_t a, b;
-        ScriptVariant_Unsigned64Value(left, &a);
-        ScriptVariant_Unsigned64Value(right, &b);
+        if(FAILED(ScriptVariant_Unsigned64Value(left, &a)) ||
+           FAILED(ScriptVariant_Unsigned64Value(right, &b))) return E_FAIL;
         *result = (a > b) - (a < b);
     } else {
         int64_t a, b;
-        ScriptVariant_Integer64Value(left, &a);
-        ScriptVariant_Integer64Value(right, &b);
+        if(FAILED(ScriptVariant_Integer64Value(left, &a)) ||
+           FAILED(ScriptVariant_Integer64Value(right, &b))) return E_FAIL;
         *result = (a > b) - (a < b);
     }
     return S_OK;
@@ -2492,8 +2463,11 @@ static void ScriptVariant_Arithmetic(ScriptVariant *out, ScriptVariant *left,
         ScriptVariant_ProfileCarrier("arithmetic result", out);
     } else if(ScriptVariant_IsUnsignedMath(left, right)) {
         uint64_t a, b, result = 0;
-        ScriptVariant_Unsigned64Value(left, &a);
-        ScriptVariant_Unsigned64Value(right, &b);
+        if(FAILED(ScriptVariant_Unsigned64Value(left, &a)) ||
+           FAILED(ScriptVariant_Unsigned64Value(right, &b)))
+        {
+            ScriptVariant_NumericError(name, "unsigned integer conversion rejected", left, right);
+        }
         if((operation == '/' || operation == '%') && b == 0) {
             ScriptVariant_NumericError(name, "division or remainder by zero", left, right);
         }
@@ -2511,8 +2485,11 @@ static void ScriptVariant_Arithmetic(ScriptVariant *out, ScriptVariant *left,
         int64_t minimum = wide ? INT64_MIN : INT32_MIN;
         int64_t maximum = wide ? INT64_MAX : INT32_MAX;
         int valid = 0;
-        ScriptVariant_Integer64Value(left, &a);
-        ScriptVariant_Integer64Value(right, &b);
+        if(FAILED(ScriptVariant_Integer64Value(left, &a)) ||
+           FAILED(ScriptVariant_Integer64Value(right, &b)))
+        {
+            ScriptVariant_NumericError(name, "signed integer conversion rejected", left, right);
+        }
         if(operation == '/' || operation == '%') {
             if(b == 0) ScriptVariant_NumericError(name, "division or remainder by zero", left, right);
             /* Remainder is also undefined when the quotient cannot fit. */

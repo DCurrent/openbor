@@ -9,6 +9,7 @@
  * of the host floating-point environment and cannot round twice.
  */
 #include "ScriptFloat.h"
+#include "RealInteger.h"
 
 #include <limits.h>
 #include <stddef.h>
@@ -350,38 +351,5 @@ ScriptDecimalOrder ScriptFloat_Compare(uint32_t left_bits, uint32_t right_bits)
  */
 uint32_t ScriptFloat_FromInteger(uint64_t magnitude, int negative, int *exact)
 {
-    uint64_t remaining = magnitude;
-    uint64_t extended;
-    int exponent = 0;
-    uint32_t result = 0;
-
-    if(exact)
-    {
-        *exact = 1;
-    }
-    if(!magnitude)
-    {
-        return 0;
-    }
-    while(remaining >>= 1)
-    {
-        ++exponent;
-    }
-    if(exact && exponent > SCRIPT_FLOAT_FRACTION_BITS)
-    {
-        unsigned discarded = (unsigned)(exponent - SCRIPT_FLOAT_FRACTION_BITS);
-        *exact = (magnitude & ((UINT64_C(1) << discarded) - 1)) == 0;
-    }
-    if(exponent <= SCRIPT_FLOAT_EXTENDED_TOP)
-    {
-        extended = magnitude << (SCRIPT_FLOAT_EXTENDED_TOP - exponent);
-    }
-    else
-    {
-        extended = script_float_shift_sticky(magnitude,
-            (unsigned)(exponent - SCRIPT_FLOAT_EXTENDED_TOP));
-    }
-    /* Every uint64_t magnitude rounds within the finite binary32 range. */
-    script_float_round(negative ? SCRIPT_FLOAT_SIGN_MASK : 0, exponent, extended, &result);
-    return result;
+    return ScriptReal_IntegerToFloatBits(magnitude, negative, exact);
 }
