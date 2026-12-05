@@ -134,32 +134,34 @@ static void dc_native_float_property_write(ScriptVariant *source,
  * Function: dc_native_float_integer_route
  * Author: Damon V. Caskey
  * Date: 2026-12-03
- * Purpose: Preserve integer-to-binary64-to-binary32 compatibility.
+ * Purpose: Verify direct integer-to-binary32 rounding.
  * Parameters: None.
- * Returns: Nothing; halfway integers distinguish the two-stage legacy route.
+ * Returns: Nothing; midpoint neighbors distinguish direct from double rounding.
  */
 static void dc_native_float_integer_route(void)
 {
     ScriptVariant source = {0};
 
-    /* Ordinary int32 precision loss happens only at binary32 publication. */
+    /* Round the original int32 directly to binary32. */
     source.vt = VT_INTEGER;
     source.lVal = INT32_C(16777217);
     dc_native_float_property_write(&source, UINT32_C(0x4b800000), UINT64_C(0x4170000000000000));
     source.lVal = -INT32_C(16777217);
     dc_native_float_property_write(&source, UINT32_C(0xcb800000), UINT64_C(0xc170000000000000));
 
-    /* These integers sit one unit above a binary32 halfway value. Promotion
-     * first rounds that unit away in binary64, then the binary32 tie chooses
-     * the even lower magnitude. Direct integer-to-float would choose higher. */
+    /* Damon V. Caskey - 2026-12-05
+     * These integers sit one unit above a binary32 halfway magnitude.
+     * Round directly to the higher magnitude; an intermediate binary64
+     * conversion would lose that unit and incorrectly select the even lower
+     * magnitude. The getter must then widen the corrected float exactly. */
     source.vt = VT_INTEGER64;
     source.llVal = INT64_C(0x4000004000000001);
-    dc_native_float_property_write(&source, UINT32_C(0x5e800000), UINT64_C(0x43d0000000000000));
+    dc_native_float_property_write(&source, UINT32_C(0x5e800001), UINT64_C(0x43d0000020000000));
     source.llVal = -INT64_C(0x4000004000000001);
-    dc_native_float_property_write(&source, UINT32_C(0xde800000), UINT64_C(0xc3d0000000000000));
+    dc_native_float_property_write(&source, UINT32_C(0xde800001), UINT64_C(0xc3d0000020000000));
     source.vt = VT_UINTEGER64;
     source.ullVal = UINT64_C(0x8000008000000001);
-    dc_native_float_property_write(&source, UINT32_C(0x5f000000), UINT64_C(0x43e0000000000000));
+    dc_native_float_property_write(&source, UINT32_C(0x5f000001), UINT64_C(0x43e0000020000000));
     source.ullVal = UINT64_MAX;
     dc_native_float_property_write(&source, UINT32_C(0x5f800000), UINT64_C(0x43f0000000000000));
 }
