@@ -36124,7 +36124,7 @@ int death_try_sequence_damage(entity* acting_entity, e_death_config_flags death_
         * control back over to the damage function 
         * and letting it handle fall routines.
         */
-        if ((death_sequence & DEATH_CONFIG_FALL_LAND_AIR && acting_event != DEATH_TRY_SEQUENCE_ACTING_EVENT_LIE) || (death_sequence & DEATH_CONFIG_FALL_LIE_AIR && acting_entity->animating))
+        if ((death_sequence & DEATH_CONFIG_FALL_LAND_AIR && acting_event != DEATH_TRY_SEQUENCE_ACTING_EVENT_LIE) || (death_sequence & DEATH_CONFIG_FALL_LIE_AIR && acting_entity->animating && !(death_sequence & DEATH_CONFIG_DEATH_AIR)))
         {
             /* Turn on blinking? */
             if (death_sequence & DEATH_CONFIG_BLINK_FALL_AIR)
@@ -36200,7 +36200,7 @@ int death_try_sequence_damage(entity* acting_entity, e_death_config_flags death_
     }
     else
     {
-        if ((death_sequence & DEATH_CONFIG_FALL_LAND_GROUND && acting_event != DEATH_TRY_SEQUENCE_ACTING_EVENT_LIE) || (death_sequence & DEATH_CONFIG_FALL_LIE_GROUND && acting_entity->animating))
+        if ((death_sequence & DEATH_CONFIG_FALL_LAND_GROUND && acting_event != DEATH_TRY_SEQUENCE_ACTING_EVENT_LIE) || (death_sequence & DEATH_CONFIG_FALL_LIE_GROUND && acting_entity->animating && !(death_sequence & DEATH_CONFIG_DEATH_GROUND)))
         {
             result = 0;
             return result;
