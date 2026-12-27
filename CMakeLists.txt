@@ -171,6 +171,10 @@ if(USE_SDL)
     SDL2
     SDL2main
   )
+  # Static SDL on Windows requires the character conversion library.
+  if(BUILD_WIN AND ENABLE_STATIC_SDL)
+    target_link_libraries(${PROJECT_NAME} PRIVATE iconv)
+  endif()
 endif()
 
 # General Static Linkage
