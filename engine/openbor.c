@@ -34777,11 +34777,17 @@ int set_idle(entity *ent)
 int set_death(entity *iDie, int type, int reset)
 {
     int die = 0;
+    s_anim *previous_animation = iDie->animation;
 
-    //iDie->velocity.x = iDie->velocity.z = iDie->velocity.y = 0; // stop the target
     if((iDie->blocking & BLOCK_STATE_ACTIVE) && validanim(iDie, ANI_CHIPDEATH))
     {
         ent_set_anim(iDie, ANI_CHIPDEATH, reset);
+        if(iDie->animation != previous_animation)
+        {
+            iDie->velocity.x = 0;
+            iDie->velocity.y = 0;
+            iDie->velocity.z = 0;
+        }
         iDie->idling = IDLING_NONE;
         iDie->getting = 0;
         iDie->jumping = 0;
@@ -34826,6 +34832,15 @@ int set_death(entity *iDie, int type, int reset)
     else
     {
         return 0;
+    }
+
+    /* Stop existing motion only when entering a new death animation.
+     * Repeated death-state processing must not overwrite script velocity. */
+    if(iDie->animation != previous_animation)
+    {
+        iDie->velocity.x = 0;
+        iDie->velocity.y = 0;
+        iDie->velocity.z = 0;
     }
 
     iDie->idling = IDLING_NONE;
@@ -36145,10 +36160,6 @@ int death_try_sequence_damage(entity* acting_entity, e_death_config_flags death_
                 acting_entity->blink = 1;
             }
 
-            acting_entity->velocity.x = 0;
-            acting_entity->velocity.y = 0;
-            acting_entity->velocity.z = 0;
-
             set_death(acting_entity, attack_type, 0);
 
             result = 1;
@@ -36214,10 +36225,6 @@ int death_try_sequence_damage(entity* acting_entity, e_death_config_flags death_
             {
                 acting_entity->blink = 1;
             }
-
-            acting_entity->velocity.x = 0;
-            acting_entity->velocity.y = 0;
-            acting_entity->velocity.z = 0;
 
             set_death(acting_entity, attack_type, 0);
 
