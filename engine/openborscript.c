@@ -5332,7 +5332,7 @@ HRESULT openbor_getentityproperty(ScriptVariant **varlist , ScriptVariant **pret
         {
             ScriptVariant_ChangeType(*pretvar, VT_PTR);
             spr = sprite_map[i].node->sprite;
-            spr->centerx = sprite_map[i].centery;
+            spr->centerx = sprite_map[i].centerx;
             spr->centery = sprite_map[i].centery;
             (*pretvar)->ptrVal = (VOID *)(spr);
             break;
