@@ -51785,6 +51785,19 @@ void fade_out(int type, int speed)
                 video_copy_screen(vscreen);
             }
         }
+        // Keep input state current during the fade, but consume presses here
+        // so input made during the transition cannot skip the scene or video
+        // that follows. Held-key state remains synchronised.
+        {
+            int p;
+            control_update(playercontrolpointers, MAX_PLAYERS);
+            for(p = 0; p < MAX_PLAYERS; p++)
+            {
+                playercontrolpointers[p]->newkeyflags = 0;
+            }
+            bothnewkeys = 0;
+        }
+
         if(!type || type == 2)
         {
             sound_update_music();
@@ -51820,6 +51833,23 @@ void fade_out(int type, int speed)
         vga_vwait();
         //the black screen, so we return to normal palette
         set_color_correction(savedata.gamma, savedata.brightness);
+    }
+
+    // Synchronise player input with the physical state at the end of the
+    // fade, without generating a press or release event for the next screen.
+    {
+        int p;
+        control_update(playercontrolpointers, MAX_PLAYERS);
+        bothkeys = 0;
+        bothnewkeys = 0;
+        for(p = 0; p < MAX_PLAYERS; p++)
+        {
+            player[p].keys = playercontrolpointers[p]->keyflags & ~player[p].disablekeys;
+            player[p].newkeys = 0;
+            player[p].releasekeys = 0;
+            bothkeys |= player[p].keys;
+            playercontrolpointers[p]->newkeyflags = 0;
+        }
     }
 
     if(fbuffer)
